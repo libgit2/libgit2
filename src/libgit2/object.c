@@ -658,7 +658,7 @@ static int id_from_fd(
 	git_object_id_options *opts)
 {
 	size_t hdr_len;
-	char hdr[64], buffer[GIT_BUFSIZE_FILEIO];
+	char hdr[GIT_OBJECT_HEADER_MAX_LEN], buffer[GIT_BUFSIZE_FILEIO];
 	git_hash_ctx ctx;
 	git_hash_algorithm_t algorithm;
 	ssize_t read_len = 0;
@@ -844,7 +844,7 @@ static int id_from_buffer(
 	const git_object_id_options *opts)
 {
 	git_str_vec vec[2];
-	char header[64];
+	char header[GIT_OBJECT_HEADER_MAX_LEN];
 	size_t hdrlen;
 	git_hash_algorithm_t algorithm;
 	int error;

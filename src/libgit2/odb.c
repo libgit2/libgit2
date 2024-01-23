@@ -1453,7 +1453,7 @@ int git_odb_write(
 
 static int hash_header(git_hash_ctx *ctx, git_object_size_t size, git_object_t type)
 {
-	char header[64];
+	char header[GIT_OBJECT_HEADER_MAX_LEN];
 	size_t hdrlen;
 	int error;
 
