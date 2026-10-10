@@ -13,7 +13,7 @@ else()
 	file(GLOB SRC_NTLMCLIENT_UNICODE "unicode_builtin.c" "unicode_builtin.h")
 endif()
 
-if(USE_HTTPS STREQUAL "securetransport")
+if(USE_HTTPS STREQUAL "securetransport" OR USE_HTTPS STREQUAL "networkframework")
 	add_definitions(-DCRYPT_COMMONCRYPTO)
 	set(SRC_NTLMCLIENT_CRYPTO "crypt_commoncrypto.c" "crypt_commoncrypto.h")
 	# CC_MD4 has been deprecated in macOS 10.15.

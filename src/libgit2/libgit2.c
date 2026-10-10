@@ -143,6 +143,8 @@ const char *git_libgit2_feature_backend(git_feature_t feature)
 		return "mbedtls";
 #elif defined(GIT_HTTPS_SECURETRANSPORT)
 		return "securetransport";
+#elif defined(GIT_HTTPS_NETWORKFRAMEWORK)
+		return "networkframework";
 #elif defined(GIT_HTTPS_SCHANNEL)
 		return "schannel";
 #elif defined(GIT_HTTPS_WINHTTP)

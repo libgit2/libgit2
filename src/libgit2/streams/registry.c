@@ -14,6 +14,7 @@
 #include "streams/mbedtls.h"
 #include "streams/openssl.h"
 #include "streams/stransport.h"
+#include "streams/networkframework.h"
 
 struct stream_registry {
 	git_rwlock lock;
