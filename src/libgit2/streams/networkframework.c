@@ -19,6 +19,9 @@
 #include "git2/transport.h"
 #include "streams/socket.h"
 
+/* Set via git_libgit2_opts(GIT_OPT_SET_SERVER_CONNECT_TIMEOUT, ...); see socket.c. */
+extern int git_socket_stream__connect_timeout;
+
 typedef struct {
 	git_stream parent;
 	nw_connection_t connection;
@@ -117,10 +120,21 @@ static int nf_connect(git_stream *stream)
 	dispatch_semaphore_t sem = dispatch_semaphore_create(0);
 	__block nw_connection_state_t final_state = nw_connection_state_invalid;
 	__block nw_error_t final_error = NULL;
+	dispatch_time_t deadline;
+	int connect_timeout_ms;
+	long timed_out;
 	int error;
 
 	nw_connection_set_state_changed_handler(st->connection,
 		^(nw_connection_state_t state, nw_error_t error) {
+			/*
+			 * Note that nw_connection_state_waiting is not a
+			 * terminal state: Network.framework will sit there
+			 * retrying indefinitely (eg. if a proxy keeps
+			 * rejecting our credentials), without ever reaching
+			 * ready/failed on its own. That's why we can't just
+			 * wait forever below.
+			 */
 			if (state == nw_connection_state_ready ||
 			    state == nw_connection_state_failed ||
 			    state == nw_connection_state_cancelled) {
@@ -135,7 +149,23 @@ static int nf_connect(git_stream *stream)
 
 	nw_connection_start(st->connection);
 
-	dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+	/* Same "0 means use the ~75s system default" convention as git_stream. */
+	connect_timeout_ms = st->parent.connect_timeout > 0 ? st->parent.connect_timeout : 75000;
+	deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)connect_timeout_ms * NSEC_PER_MSEC);
+
+	timed_out = dispatch_semaphore_wait(sem, deadline);
+
+	if (timed_out) {
+		/*
+		 * Cancel and wait (unbounded this time) for the guaranteed
+		 * terminal "cancelled" state. Our handler above closes over
+		 * this function's stack; we must not return - and let that
+		 * stack go away - until we're certain it can't fire again.
+		 */
+		nw_connection_cancel(st->connection);
+		dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+	}
+
 	dispatch_release(sem);
 
 	/*
@@ -144,6 +174,14 @@ static int nf_connect(git_stream *stream)
 	 * change can't call back into this stream after it's been freed.
 	 */
 	nw_connection_set_state_changed_handler(st->connection, NULL);
+
+	if (timed_out) {
+		if (final_error)
+			nw_release(final_error);
+
+		git_error_set(GIT_ERROR_NET, "failed to connect: operation timed out");
+		return GIT_TIMEOUT;
+	}
 
 	if (final_state != nw_connection_state_ready) {
 		error = nf_error_set(final_error, "connect");
@@ -295,7 +333,74 @@ static void nf_free(git_stream *stream)
 	git__free(st);
 }
 
-int git_networkframework_stream_new(git_stream **out, const char *host, const char *port)
+/*
+ * Attach an HTTP CONNECT proxy configuration to `parameters`, so that the
+ * connection we're about to create tunnels through the proxy itself
+ * instead of talking to `host`/`port` directly. This is only available
+ * from macOS 14.0 / iOS 17.0 (nw_proxy_config_create_http_connect and
+ * friends), which is why callers must check
+ * git_networkframework_stream_proxy_supported() first; we still check
+ * availability again here defensively.
+ */
+static int nf_apply_proxy(
+	nw_parameters_t parameters,
+	const char *proxy_host,
+	const char *proxy_port,
+	const char *proxy_username,
+	const char *proxy_password)
+{
+	if (__builtin_available(macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0, *)) {
+		nw_endpoint_t proxy_endpoint;
+		nw_proxy_config_t proxy_config;
+		nw_privacy_context_t privacy_context;
+
+		proxy_endpoint = nw_endpoint_create_host(proxy_host, proxy_port);
+
+		if (!proxy_endpoint) {
+			git_error_set(GIT_ERROR_NET, "failed to create proxy endpoint for '%s:%s'", proxy_host, proxy_port);
+			return -1;
+		}
+
+		proxy_config = nw_proxy_config_create_http_connect(proxy_endpoint, NULL);
+		nw_release(proxy_endpoint);
+
+		if (!proxy_config) {
+			git_error_set(GIT_ERROR_NET, "failed to create proxy configuration");
+			return -1;
+		}
+
+		if (proxy_username)
+			nw_proxy_config_set_username_and_password(proxy_config, proxy_username, proxy_password);
+
+		privacy_context = nw_privacy_context_create("org.libgit2.networkframework.proxy");
+
+		if (!privacy_context) {
+			nw_release(proxy_config);
+			git_error_set(GIT_ERROR_NET, "failed to create privacy context");
+			return -1;
+		}
+
+		nw_privacy_context_add_proxy(privacy_context, proxy_config);
+		nw_parameters_set_privacy_context(parameters, privacy_context);
+
+		nw_release(proxy_config);
+		nw_release(privacy_context);
+
+		return 0;
+	}
+
+	git_error_set(GIT_ERROR_SSL, "connecting through a proxy requires macOS 14.0 or later");
+	return -1;
+}
+
+static int nf_new(
+	git_stream **out,
+	const char *host,
+	const char *port,
+	const char *proxy_host,
+	const char *proxy_port,
+	const char *proxy_username,
+	const char *proxy_password)
 {
 	networkframework_stream *st;
 	nw_endpoint_t endpoint = NULL;
@@ -338,6 +443,9 @@ int git_networkframework_stream_new(git_stream **out, const char *host, const ch
 		goto on_error;
 	}
 
+	if (proxy_host && nf_apply_proxy(parameters, proxy_host, proxy_port, proxy_username, proxy_password) < 0)
+		goto on_error;
+
 	endpoint = nw_endpoint_create_host(host, port);
 
 	if (!endpoint) {
@@ -360,6 +468,7 @@ int git_networkframework_stream_new(git_stream **out, const char *host, const ch
 	st->parent.version = GIT_STREAM_VERSION;
 	st->parent.encrypted = 1;
 	st->parent.proxy_support = 0;
+	st->parent.connect_timeout = git_socket_stream__connect_timeout;
 	st->parent.connect = nf_connect;
 	st->parent.certificate = nf_certificate;
 	st->parent.read = nf_read;
@@ -381,6 +490,46 @@ on_error:
 	return -1;
 }
 
+int git_networkframework_stream_new(git_stream **out, const char *host, const char *port)
+{
+	return nf_new(out, host, port, NULL, NULL, NULL, NULL);
+}
+
+int git_networkframework_stream_proxy_supported(const char *proxy_scheme)
+{
+	/*
+	 * We tunnel through the proxy ourselves via nw_proxy_config_create_
+	 * http_connect(), which only speaks plaintext HTTP to the proxy
+	 * itself (TLS is still used for the connection to the ultimate
+	 * destination, after the tunnel is established). An HTTPS proxy
+	 * would need its own TLS options and its own certificate
+	 * verification/callback, which this entry point doesn't plumb
+	 * through, so we don't claim to support it here.
+	 */
+	if (!proxy_scheme || strcmp(proxy_scheme, "http") != 0)
+		return 0;
+
+	if (__builtin_available(macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0, *))
+		return 1;
+
+	return 0;
+}
+
+int git_networkframework_stream_new_with_proxy(
+	git_stream **out,
+	const char *host,
+	const char *port,
+	const char *proxy_host,
+	const char *proxy_port,
+	const char *proxy_username,
+	const char *proxy_password)
+{
+	GIT_ASSERT_ARG(proxy_host);
+	GIT_ASSERT_ARG(proxy_port);
+
+	return nf_new(out, host, port, proxy_host, proxy_port, proxy_username, proxy_password);
+}
+
 int git_networkframework_stream_wrap(
 	git_stream **out,
 	git_stream *in,
@@ -394,16 +543,15 @@ int git_networkframework_stream_wrap(
 	 * Network.framework's nw_connection owns its own socket (created
 	 * from an nw_endpoint_t); there is no public API to layer its TLS
 	 * implementation on top of an already-connected, arbitrary byte
-	 * stream. That's exactly what's needed here: this entry point only
-	 * gets used to wrap TLS around an established HTTP CONNECT tunnel
-	 * when talking to an HTTPS remote through a proxy. Until that gap is
-	 * closed (eg. by teaching the http transport to let this backend
-	 * configure the proxy itself via nw_proxy_config_create_http_connect
-	 * instead of tunneling manually) HTTPS-over-proxy isn't supported
-	 * with this backend.
+	 * stream. HTTPS-over-proxy is handled separately (see
+	 * git_networkframework_stream_new_with_proxy) by letting
+	 * Network.framework tunnel through the proxy itself rather than
+	 * wrapping TLS around a tunnel libgit2 built by hand; this entry
+	 * point remains unsupported for the (rarer) case of a custom stream
+	 * registration wrapping a non-Network.framework transport.
 	 */
 	git_error_set(GIT_ERROR_SSL,
-		"the networkframework TLS backend does not support HTTPS over a proxy connection");
+		"the networkframework TLS backend does not support wrapping an existing stream");
 	return -1;
 }
 

@@ -120,6 +120,7 @@ struct git_http_client {
 	unsigned request_count;
 	unsigned connected : 1,
 	         proxy_connected : 1,
+	         proxy_native : 1,
 	         keepalive : 1,
 	         request_chunked : 1;
 
@@ -1041,10 +1042,18 @@ static int server_connect(git_http_client *client)
 
 	client->current_server = SERVER;
 
-	if (client->proxy.stream)
+	if (client->proxy_native) {
+		git_net_url *proxy_url = &client->proxy.url;
+
+		error = git_tls_stream_new_with_proxy(&client->server.stream,
+			url->host, url->port,
+			proxy_url->host, proxy_url->port,
+			proxy_url->username, proxy_url->password);
+	} else if (client->proxy.stream) {
 		error = git_tls_stream_wrap(&client->server.stream, client->proxy.stream, url->host);
-	else
+	} else {
 		error = server_create_stream(&client->server);
+	}
 
 	if (error < 0)
 		goto done;
@@ -1093,7 +1102,22 @@ static int http_client_connect(
 	/* Reconnect to the proxy if necessary. */
 	use_proxy = use_connect_proxy(client);
 
-	if (use_proxy) {
+	/*
+	 * Some TLS backends (eg. Network.framework on macOS 14+) can tunnel
+	 * through an HTTP CONNECT proxy themselves; in that case we skip
+	 * our own manual CONNECT handshake entirely and let
+	 * server_connect() hand the proxy information straight to the TLS
+	 * stream below.
+	 */
+	client->proxy_native = use_proxy &&
+		git_tls_stream_proxy_supported(client->proxy.url.scheme);
+
+	if (client->proxy_native) {
+		close_stream(&client->proxy);
+		reset_auth_connection(&client->proxy);
+
+		client->proxy_connected = 0;
+	} else if (use_proxy) {
 		if (!client->proxy_connected || !client->keepalive ||
 		    (client->state != NONE && client->state != DONE)) {
 			close_stream(&client->proxy);

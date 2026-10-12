@@ -28,4 +28,29 @@ extern int git_tls_stream_new(git_stream **out, const char *host, const char *po
  */
 extern int git_tls_stream_wrap(git_stream **out, git_stream *in, const char *host);
 
+/**
+ * Returns non-zero if the selected TLS backend can establish a connection
+ * through an HTTP CONNECT proxy itself, given a proxy with the given
+ * scheme ("http" or "https"). When this returns non-zero, callers should
+ * prefer git_tls_stream_new_with_proxy() over manually tunneling a
+ * connection through the proxy and calling git_tls_stream_wrap() on the
+ * result.
+ */
+extern int git_tls_stream_proxy_supported(const char *proxy_scheme);
+
+/**
+ * Like git_tls_stream_new, but connects to `host`:`port` through the
+ * given HTTP CONNECT proxy. Only valid when git_tls_stream_proxy_supported()
+ * returns non-zero for the proxy's scheme. `proxy_username` and
+ * `proxy_password` may be NULL.
+ */
+extern int git_tls_stream_new_with_proxy(
+	git_stream **out,
+	const char *host,
+	const char *port,
+	const char *proxy_host,
+	const char *proxy_port,
+	const char *proxy_username,
+	const char *proxy_password);
+
 #endif
