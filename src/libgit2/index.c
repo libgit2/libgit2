@@ -2647,7 +2647,7 @@ static int read_entry(
 	size_t minimal_entry_size = index_entry_path_offset(index->oid_type, 0);
 
 	if (checksum_size + minimal_entry_size > buffer_size)
-		return -1;
+		return index_error_invalid("invalid entry");
 
 	/* buffer is not guaranteed to be aligned */
 	switch (index->oid_type) {
@@ -2760,10 +2760,8 @@ static int read_entry(
 	if (entry_size == 0)
 		return -1;
 
-	if (checksum_size + entry_size > buffer_size) {
-		git_error_set(GIT_ERROR_INTERNAL, "invalid index checksum");
-		return -1;
-	}
+	if (checksum_size + entry_size > buffer_size)
+		return index_error_invalid("invalid entry");
 
 	if (index_entry_dup(out, index, &entry) < 0) {
 		git__free(tmp_path);
@@ -2896,7 +2894,6 @@ static int parse_index(git_index *index, const char *buffer, size_t buffer_size)
 		size_t entry_size;
 
 		if ((error = read_entry(&entry, &entry_size, index, checksum_size, buffer, buffer_size, last)) < 0) {
-			error = index_error_invalid("invalid entry");
 			goto done;
 		}
 
