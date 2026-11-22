@@ -1046,6 +1046,31 @@ void git_net_url_swap(git_net_url *a, git_net_url *b)
 	memcpy(b, &tmp, sizeof(git_net_url));
 }
 
+/*
+ * Userinfo is percent-decoded when parsed, so it must be re-encoded
+ * when formatted; otherwise a decoded delimiter (eg, `@`, `:` or `/`)
+ * would change the meaning of the resulting URL. Only the RFC 3986
+ * unreserved and sub-delims characters are left unencoded.
+ */
+static void puts_userinfo(git_str *buf, const char *str)
+{
+	static const char *hex = "0123456789ABCDEF";
+	const unsigned char *c;
+
+	for (c = (const unsigned char *)str; *c; c++) {
+		if ((*c >= 'A' && *c <= 'Z') ||
+		    (*c >= 'a' && *c <= 'z') ||
+		    (*c >= '0' && *c <= '9') ||
+		    strchr("-._~!$&'()*+,;=", *c)) {
+			git_str_putc(buf, *c);
+		} else {
+			git_str_putc(buf, '%');
+			git_str_putc(buf, hex[*c >> 4]);
+			git_str_putc(buf, hex[*c & 0x0f]);
+		}
+	}
+}
+
 int git_net_url_fmt(git_str *buf, git_net_url *url)
 {
 	GIT_ASSERT_ARG(url);
@@ -1056,11 +1081,11 @@ int git_net_url_fmt(git_str *buf, git_net_url *url)
 	git_str_puts(buf, "://");
 
 	if (url->username) {
-		git_str_puts(buf, url->username);
+		puts_userinfo(buf, url->username);
 
 		if (url->password) {
-			git_str_puts(buf, ":");
-			git_str_puts(buf, url->password);
+			git_str_putc(buf, ':');
+			puts_userinfo(buf, url->password);
 		}
 
 		git_str_putc(buf, '@');
