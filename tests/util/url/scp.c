@@ -348,3 +348,15 @@ void test_url_scp__invalid_addresses(void)
 	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse_scp(&conndata,
 		"[git@[fe80::dcad:beff:fe00:0001:42]:/resource"));
 }
+
+void test_url_scp__control_characters_are_rejected(void)
+{
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse_scp(&conndata,
+		"git\r\nX@github.com:libgit2/libgit2.git"));
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse_scp(&conndata,
+		"git@git\nhub.com:libgit2/libgit2.git"));
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse_scp(&conndata,
+		"git@github.com:libgit2/libgit2.git\r\nX: y"));
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse_scp(&conndata,
+		"[git@github.com:4\n2]:libgit2/libgit2.git"));
+}
