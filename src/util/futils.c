@@ -405,8 +405,14 @@ GIT_INLINE(int) mkdir_validate_dir(
 		return GIT_EEXISTS;
 	}
 
+	if (S_ISLNK(st->st_mode) && (flags & GIT_MKDIR_REJECT_SYMLINKS)) {
+		git_error_set(GIT_ERROR_FILESYSTEM,
+			"path component '%s' is a symbolic link", path);
+		return GIT_EEXISTS;
+	}
+
 	if ((S_ISREG(st->st_mode) && (flags & GIT_MKDIR_REMOVE_FILES)) ||
-		(S_ISLNK(st->st_mode) && (flags & GIT_MKDIR_REMOVE_SYMLINKS))) {
+	    (S_ISLNK(st->st_mode) && (flags & GIT_MKDIR_REMOVE_SYMLINKS))) {
 		if (p_unlink(path) < 0) {
 			git_error_set(GIT_ERROR_OS, "failed to remove %s '%s'",
 				S_ISLNK(st->st_mode) ? "symlink" : "file", path);
