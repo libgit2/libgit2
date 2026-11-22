@@ -443,12 +443,18 @@ static int url_parse_finalize(git_net_url *url, git_net_url_parser *parser)
 	if (error < 0)
 		goto done;
 
+	/*
+	 * Like the path, the query and fragment are kept in their
+	 * encoded form: decoding is lossy (eg, `%26` and `&` are
+	 * indistinguishable once decoded), so a decoded query could not
+	 * be formatted back into an equivalent URL.
+	 */
 	if (parser->query_len &&
-	    (error = git_str_decode_percent(&query, parser->query, parser->query_len)) < 0)
+	    (error = git_str_put(&query, parser->query, parser->query_len)) < 0)
 		goto done;
 
 	if (parser->fragment_len &&
-	    (error = git_str_decode_percent(&fragment, parser->fragment, parser->fragment_len)) < 0)
+	    (error = git_str_put(&fragment, parser->fragment, parser->fragment_len)) < 0)
 		goto done;
 
 	if ((error = reject_control_chars(user.ptr, user.size, "username")) < 0 ||
@@ -1046,31 +1052,6 @@ void git_net_url_swap(git_net_url *a, git_net_url *b)
 	memcpy(b, &tmp, sizeof(git_net_url));
 }
 
-/*
- * Userinfo is percent-decoded when parsed, so it must be re-encoded
- * when formatted; otherwise a decoded delimiter (eg, `@`, `:` or `/`)
- * would change the meaning of the resulting URL. Only the RFC 3986
- * unreserved and sub-delims characters are left unencoded.
- */
-static void puts_userinfo(git_str *buf, const char *str)
-{
-	static const char *hex = "0123456789ABCDEF";
-	const unsigned char *c;
-
-	for (c = (const unsigned char *)str; *c; c++) {
-		if ((*c >= 'A' && *c <= 'Z') ||
-		    (*c >= 'a' && *c <= 'z') ||
-		    (*c >= '0' && *c <= '9') ||
-		    strchr("-._~!$&'()*+,;=", *c)) {
-			git_str_putc(buf, *c);
-		} else {
-			git_str_putc(buf, '%');
-			git_str_putc(buf, hex[*c >> 4]);
-			git_str_putc(buf, hex[*c & 0x0f]);
-		}
-	}
-}
-
 int git_net_url_fmt(git_str *buf, git_net_url *url)
 {
 	GIT_ASSERT_ARG(url);
@@ -1081,11 +1062,11 @@ int git_net_url_fmt(git_str *buf, git_net_url *url)
 	git_str_puts(buf, "://");
 
 	if (url->username) {
-		puts_userinfo(buf, url->username);
+		git_str_encode_percent(buf, url->username, strlen(url->username));
 
 		if (url->password) {
 			git_str_putc(buf, ':');
-			puts_userinfo(buf, url->password);
+			git_str_encode_percent(buf, url->password, strlen(url->password));
 		}
 
 		git_str_putc(buf, '@');

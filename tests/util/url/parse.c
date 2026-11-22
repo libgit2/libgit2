@@ -842,10 +842,35 @@ void test_url_parse__control_characters_in_path_are_rejected(void)
 
 void test_url_parse__control_characters_in_query_are_rejected(void)
 {
-	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse(&conndata,
+	/*
+	 * The query and fragment are not percent-decoded, so encoded
+	 * control characters are safe: they remain encoded.
+	 */
+	cl_git_pass(git_net_url_parse(&conndata,
 		"https://validhost/r.git?a=%0d%0aX-Injected:%20v"));
-	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse(&conndata,
+	cl_assert_equal_s(conndata.query, "a=%0d%0aX-Injected:%20v");
+	git_net_url_dispose(&conndata);
+
+	cl_git_pass(git_net_url_parse(&conndata,
 		"https://validhost/r.git?a=b#%0d%0a"));
+	cl_assert_equal_s(conndata.query, "a=b");
+	cl_assert_equal_s(conndata.fragment, "%0d%0a");
+	git_net_url_dispose(&conndata);
+
+	/* Literal control characters are rejected. */
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse(&conndata,
+		"https://validhost/r.git?a=\r\nX-Injected: v"));
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse(&conndata,
+		"https://validhost/r.git?a=b#\r\n"));
+}
+
+void test_url_parse__query_and_fragment_are_not_decoded(void)
+{
+	cl_git_pass(git_net_url_parse(&conndata,
+		"https://validhost/r.git?a=b%26c&d=%0d%0a#f%23g"));
+	cl_assert_equal_s(conndata.path, "/r.git");
+	cl_assert_equal_s(conndata.query, "a=b%26c&d=%0d%0a");
+	cl_assert_equal_s(conndata.fragment, "f%23g");
 }
 
 void test_url_parse__control_characters_http_style(void)

@@ -230,6 +230,9 @@ int git_str_encode_base85(git_str *str, const char *data, size_t len);
 /* Decode the given "base85" and write the result to the string buffer */
 int git_str_decode_base85(git_str *str, const char *base64, size_t len, size_t output_len);
 
+/* Encode the data with percent-encoding where necessary. */
+int git_str_encode_percent(git_str *str, const char *data, size_t len);
+
 /*
  * Decode the given percent-encoded string and write the result to the
  * string buffer.
