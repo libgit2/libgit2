@@ -82,6 +82,50 @@ typedef struct {
 	git_index *index;
 } workdir_reader;
 
+/*
+ * Ensure that none of the leading path components of `filename`
+ * (within the working directory) are symbolic links; reading through
+ * them would read contents from outside of the working directory.
+ */
+static int workdir_reader_validate_path(
+	git_str *path,
+	size_t workdir_len)
+{
+	struct stat st;
+	size_t i;
+	int error = 0;
+
+	for (i = workdir_len; i < path->size; i++) {
+		if (path->ptr[i] != '/')
+			continue;
+
+		path->ptr[i] = '\0';
+		error = p_lstat(path->ptr, &st);
+
+		if (error < 0) {
+			path->ptr[i] = '/';
+
+			/* the path does not exist; let the caller report it */
+			if (errno == ENOENT || errno == ENOTDIR)
+				return 0;
+
+			git_error_set(GIT_ERROR_OS, "could not stat '%s'", path->ptr);
+			return -1;
+		}
+
+		if (S_ISLNK(st.st_mode)) {
+			git_error_set(GIT_ERROR_FILESYSTEM,
+				"path '%s' is beyond a symbolic link", path->ptr + workdir_len);
+			path->ptr[i] = '/';
+			return GIT_EINVALID;
+		}
+
+		path->ptr[i] = '/';
+	}
+
+	return 0;
+}
+
 static int workdir_reader_read(
 	git_str *out,
 	git_oid *out_id,
@@ -98,7 +142,9 @@ static int workdir_reader_read(
 	git_oid id;
 	int error;
 
-	if ((error = git_repository_workdir_path(&path, reader->repo, filename)) < 0)
+	if ((error = git_repository_workdir_path(&path, reader->repo, filename)) < 0 ||
+	    (error = workdir_reader_validate_path(&path,
+			strlen(git_repository_workdir(reader->repo)))) < 0)
 		goto done;
 
 	if ((error = p_lstat(path.ptr, &st)) < 0) {
