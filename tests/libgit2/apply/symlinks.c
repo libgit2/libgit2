@@ -200,3 +200,33 @@ void test_apply_symlinks__check_does_not_read_through_final_symlink(void)
 	cl_git_fail(apply_buf(DIFF_MODIFY_LINK, GIT_APPLY_LOCATION_WORKDIR, GIT_APPLY_CHECK));
 	cl_assert_equal_file("hunter2\n", 0, OUTSIDE_PATH "/secret.txt");
 }
+
+#define DIFF_RETARGET_LINK \
+	"diff --git a/link b/link\n" \
+	"index f79a655..002d2d5 120000\n" \
+	"--- a/link\n" \
+	"+++ b/link\n" \
+	"@@ -1 +1 @@\n" \
+	"-target-a\n" \
+	"\\ No newline at end of file\n" \
+	"+target-b\n" \
+	"\\ No newline at end of file\n"
+
+/* Patches to the symlink itself (its target) are still applied. */
+void test_apply_symlinks__retarget_symlink(void)
+{
+	git_str target = GIT_STR_INIT;
+	char buf[64];
+	ssize_t len;
+
+	cl_must_pass(p_symlink("target-a", REPO_PATH "/link"));
+	commit_symlink("link");
+
+	cl_git_pass(apply_buf(DIFF_RETARGET_LINK, GIT_APPLY_LOCATION_WORKDIR, GIT_APPLY_CHECK));
+	cl_git_pass(apply_buf(DIFF_RETARGET_LINK, GIT_APPLY_LOCATION_WORKDIR, 0));
+
+	cl_assert((len = p_readlink(REPO_PATH "/link", buf, sizeof(buf))) > 0);
+	cl_git_pass(git_str_put(&target, buf, (size_t)len));
+	cl_assert_equal_s("target-b", target.ptr);
+	git_str_dispose(&target);
+}
