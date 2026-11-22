@@ -10,7 +10,9 @@
 #include "commit.h"
 #include "git2/repository.h"
 #include "git2/object.h"
+#include "object.h"
 #include "futils.h"
+#include "hashmap_str.h"
 #include "tree-cache.h"
 #include "index.h"
 #include "path.h"
@@ -393,6 +395,8 @@ int git_tree__parse_raw(void *_tree, const char *data, size_t size, git_oid_t oi
 	const char *buffer;
 	const char *buffer_end;
 	const long oid_size = (long)git_oid_size(oid_type);
+	git_hashset_str names = GIT_HASHSET_INIT;
+	int error = 0;
 
 	buffer = data;
 	buffer_end = buffer + size;
@@ -407,20 +411,41 @@ int git_tree__parse_raw(void *_tree, const char *data, size_t size, git_oid_t oi
 		const char *nul;
 		uint16_t attr;
 
-		if (parse_mode(&attr, buffer, buffer_end - buffer, &buffer) < 0 || !buffer)
-			return tree_parse_error("failed to parse tree: can't parse filemode", NULL);
+		if (parse_mode(&attr, buffer, buffer_end - buffer, &buffer) < 0 || !buffer) {
+			error = tree_parse_error("failed to parse tree: can't parse filemode", NULL);
+			goto done;
+		}
 
-		if (buffer >= buffer_end || (*buffer++) != ' ')
-			return tree_parse_error("failed to parse tree: missing space after filemode", NULL);
+		if (buffer >= buffer_end || (*buffer++) != ' ') {
+			error = tree_parse_error("failed to parse tree: missing space after filemode", NULL);
+			goto done;
+		}
 
-		if ((nul = memchr(buffer, 0, buffer_end - buffer)) == NULL)
-			return tree_parse_error("failed to parse tree: object is corrupted", NULL);
+		if ((nul = memchr(buffer, 0, buffer_end - buffer)) == NULL) {
+			error = tree_parse_error("failed to parse tree: object is corrupted", NULL);
+			goto done;
+		}
 
-		if ((filename_len = nul - buffer) == 0 || filename_len > UINT16_MAX)
-			return tree_parse_error("failed to parse tree: can't parse filename", NULL);
+		if ((filename_len = nul - buffer) == 0 || filename_len > UINT16_MAX) {
+			error = tree_parse_error("failed to parse tree: can't parse filename", NULL);
+			goto done;
+		}
 
-		if ((buffer_end - (nul + 1)) < (long)oid_size)
-			return tree_parse_error("failed to parse tree: can't parse OID", NULL);
+		if ((buffer_end - (nul + 1)) < (long)oid_size) {
+			error = tree_parse_error("failed to parse tree: can't parse OID", buffer);
+			goto done;
+		}
+
+		/* Reject duplicate tree entries */
+		if (git_object__strict_input_validation) {
+			if (git_hashset_str_contains(&names, buffer)) {
+				error = tree_parse_error("failed to parse tree: duplicate entries", buffer);
+				goto done;
+			}
+
+			if ((error = git_hashset_str_add(&names, buffer)) < 0)
+				goto done;
+		}
 
 		/* Allocate the entry */
 		entry = git_array_alloc(tree->entries);
@@ -435,7 +460,9 @@ int git_tree__parse_raw(void *_tree, const char *data, size_t size, git_oid_t oi
 		buffer += oid_size;
 	}
 
-	return 0;
+done:
+	git_hashset_str_dispose(&names);
+	return error;
 }
 
 int git_tree__parse(void *_tree, git_odb_object *odb_obj, git_oid_t oid_type)
