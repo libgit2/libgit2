@@ -162,3 +162,78 @@ void test_object_tree_parse__truncated_oid_fails(void)
 	const char data[] = " 100644 bar\x00" OID1_HEX;
 	assert_tree_fails(data, ARRAY_SIZE(data) - 2);
 }
+
+/*
+ * A tree with two entries of the same name is malformed and must be
+ * rejected: used with a symlink + subtree of the same name, it enables
+ * an arbitrary file write during checkout (GHSA-9346-3g96-rxw8).
+ */
+void test_object_tree_parse__duplicate_entries_fail(void)
+{
+	const char data[] =
+	    "100644 bar\x00" OID1_HEX
+	    "100644 bar\x00" OID2_HEX;
+	assert_tree_fails(data, ARRAY_SIZE(data) - 1);
+	cl_assert_equal_s(git_error_last()->message,
+		"failed to parse tree: duplicate entries - bar");
+}
+
+/* the same name as both a symlink and a subtree (the PoC shape) */
+void test_object_tree_parse__symlink_and_tree_same_name_fail(void)
+{
+	const char data[] =
+	    "120000 link\x00" OID1_HEX
+	    "040000 link\x00" OID2_HEX;
+	assert_tree_fails(data, ARRAY_SIZE(data) - 1);
+	cl_assert_equal_s(git_error_last()->message,
+		"failed to parse tree: duplicate entries - link");
+}
+
+/*
+ * Duplicates are caught wherever they appear, not only when adjacent: here a
+ * third entry (validly) sorts between the two colliding `link` entries, yet
+ * the collision must still be rejected.
+ */
+void test_object_tree_parse__non_adjacent_duplicate_entries_fail(void)
+{
+	const char data[] =
+	    "120000 link\x00"  OID1_HEX
+	    "100644 link!\x00" OID2_HEX
+	    "040000 link\x00"  OID1_HEX;
+	assert_tree_fails(data, ARRAY_SIZE(data) - 1);
+	cl_assert_equal_s(git_error_last()->message,
+		"failed to parse tree: duplicate entries - link");
+}
+
+/*
+ * A blob whose name shares a prefix with a tree at the slash boundary is
+ * legitimately sorted after the tree in canonical git order (`link/` sorts
+ * before `link.c`); such a tree must still parse.
+ */
+void test_object_tree_parse__directory_aware_sort_parses(void)
+{
+	expected_entry entries[] = {
+		{ "link.c", 0100644, OID1_STR },
+		{ "link",   040000,  OID2_STR },
+	};
+	const char data[] =
+	    "100644 link.c\x00" OID1_HEX
+	    "040000 link\x00" OID2_HEX;
+
+	assert_tree_parses(data, ARRAY_SIZE(data) - 1, entries, ARRAY_SIZE(entries));
+}
+
+/* when strict validation is disabled, malformed trees are tolerated */
+void test_object_tree_parse__duplicate_entries_allowed_without_strict(void)
+{
+	const char data[] =
+	    "100644 bar\x00" OID1_HEX
+	    "100644 bar\x00" OID2_HEX;
+	git_object *object;
+
+	cl_git_pass(git_libgit2_opts(GIT_OPT_ENABLE_STRICT_OBJECT_CREATION, 0));
+	cl_git_pass(git_object__from_raw(&object, data, ARRAY_SIZE(data) - 1,
+		GIT_OBJECT_TREE, GIT_OID_SHA1));
+	git_object_free(object);
+	cl_git_pass(git_libgit2_opts(GIT_OPT_ENABLE_STRICT_OBJECT_CREATION, 1));
+}
