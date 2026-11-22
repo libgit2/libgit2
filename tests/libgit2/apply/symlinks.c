@@ -163,3 +163,40 @@ void test_apply_symlinks__check_does_not_read_through_symlink_parent(void)
 	cl_git_fail(apply_buf(DIFF_MODIFY_OUTSIDE, GIT_APPLY_LOCATION_WORKDIR, GIT_APPLY_CHECK));
 	cl_assert_equal_file("hunter2\n", 0, OUTSIDE_PATH "/secret.txt");
 }
+
+#define DIFF_MODIFY_LINK \
+	"diff --git a/link b/link\n" \
+	"index 1d6a8d1..4bd6dc2 100644\n" \
+	"--- a/link\n" \
+	"+++ b/link\n" \
+	"@@ -1 +1 @@\n" \
+	"-hunter2\n" \
+	"+overwritten\n"
+
+/*
+ * A patch that treats a symlink as a regular file must not be applied
+ * against the symlink's target.
+ *
+ * Note: like `modify_through_symlink_parent`, this currently fails (as
+ * desired) only incidentally -- the preimage is read through the
+ * symlink, but checkout reports a conflict on `link`.
+ */
+void test_apply_symlinks__modify_symlink_as_file(void)
+{
+	cl_git_mkfile(OUTSIDE_PATH "/secret.txt", "hunter2\n");
+	cl_must_pass(p_symlink("../" OUTSIDE_PATH "/secret.txt", REPO_PATH "/link"));
+	commit_symlink("link");
+
+	cl_git_fail(apply_buf(DIFF_MODIFY_LINK, GIT_APPLY_LOCATION_WORKDIR, 0));
+	cl_assert_equal_file("hunter2\n", 0, OUTSIDE_PATH "/secret.txt");
+}
+
+void test_apply_symlinks__check_does_not_read_through_final_symlink(void)
+{
+	cl_git_mkfile(OUTSIDE_PATH "/secret.txt", "hunter2\n");
+	cl_must_pass(p_symlink("../" OUTSIDE_PATH "/secret.txt", REPO_PATH "/link"));
+	commit_symlink("link");
+
+	cl_git_fail(apply_buf(DIFF_MODIFY_LINK, GIT_APPLY_LOCATION_WORKDIR, GIT_APPLY_CHECK));
+	cl_assert_equal_file("hunter2\n", 0, OUTSIDE_PATH "/secret.txt");
+}
