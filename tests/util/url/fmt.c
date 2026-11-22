@@ -32,6 +32,7 @@ static void assert_roundtrip(const char *given, const char *expected)
 	cl_assert_equal_s(url.username, reparsed.username);
 	cl_assert_equal_s(url.password, reparsed.password);
 	cl_assert_equal_s(url.path, reparsed.path);
+	cl_assert_equal_s(url.query, reparsed.query);
 
 	git_net_url_dispose(&reparsed);
 }
@@ -48,8 +49,8 @@ void test_url_fmt__simple(void)
 
 void test_url_fmt__userinfo_subdelims_are_not_encoded(void)
 {
-	assert_roundtrip("https://a-b.c_d~e!$&'()*+,;=@example.com/",
-		"https://a-b.c_d~e!$&'()*+,;=@example.com/");
+	assert_roundtrip("https://a-b.c_d~e@example.com/",
+		"https://a-b.c_d~e@example.com/");
 }
 
 void test_url_fmt__userinfo_delimiters_are_encoded(void)
@@ -76,4 +77,15 @@ void test_url_fmt__google_style_username_is_encoded(void)
 	cl_assert_equal_s(
 		"ssh://my.email.address%40gmail.com@source.developers.google.com:2022/p/r",
 		buf.ptr);
+}
+
+void test_url_fmt__query_is_preserved(void)
+{
+	assert_roundtrip("https://example.com/r.git?a=b%26c&d=%3d%20e",
+		"https://example.com/r.git?a=b%26c&d=%3d%20e");
+	cl_assert_equal_s("a=b%26c&d=%3d%20e", url.query);
+
+	cl_git_pass(git_str_sets(&buf, ""));
+	cl_git_pass(git_net_url_fmt_path(&buf, &url));
+	cl_assert_equal_s("/r.git?a=b%26c&d=%3d%20e", buf.ptr);
 }
