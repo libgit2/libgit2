@@ -292,11 +292,18 @@ static int revwalk_enqueue_unsorted(git_revwalk *walk, git_commit_list_node *com
 	return git_commit_list_insert(commit, &walk->iterator_rand) ? 0 : -1;
 }
 
+static int add_parents_to_list(git_revwalk *walk, git_commit_list_node *commit, git_commit_list **list);
+
 static int revwalk_next_timesort(git_commit_list_node **object_out, git_revwalk *walk)
 {
 	git_commit_list_node *next;
+	int error;
 
 	while ((next = git_pqueue_pop(&walk->iterator_time)) != NULL) {
+		/* A NULL list makes add_parents_to_list() push onto iterator_time */
+		if (!walk->limited && (error = add_parents_to_list(walk, next, NULL)) < 0)
+			return error;
+
 		/* Some commits might become uninteresting after being added to the list */
 		if (!next->uninteresting) {
 			*object_out = next;
@@ -378,6 +385,14 @@ static void mark_parents_uninteresting(git_commit_list_node *commit)
 	}
 }
 
+static int insert_parent(git_revwalk *walk, git_commit_list_node *p, git_commit_list **list)
+{
+	if (!list)
+		return git_pqueue_insert(&walk->iterator_time, p);
+
+	return git_commit_list_insert_by_date(p, list) ? 0 : -1;
+}
+
 static int add_parents_to_list(git_revwalk *walk, git_commit_list_node *commit, git_commit_list **list)
 {
 	unsigned short i;
@@ -409,7 +424,8 @@ static int add_parents_to_list(git_revwalk *walk, git_commit_list_node *commit, 
 				mark_parents_uninteresting(p);
 
 			p->seen = 1;
-			git_commit_list_insert_by_date(p, list);
+			if ((error = insert_parent(walk, p, list)) < 0)
+				return error;
 		}
 
 		return 0;
@@ -431,7 +447,8 @@ static int add_parents_to_list(git_revwalk *walk, git_commit_list_node *commit, 
 
 		if (!p->seen) {
 			p->seen = 1;
-			git_commit_list_insert_by_date(p, list);
+			if ((error = insert_parent(walk, p, list)) < 0)
+				return error;
 		}
 
 		if (walk->first_parent)
@@ -1095,7 +1112,7 @@ int git_revwalk_sorting(git_revwalk *walk, unsigned int sort_mode)
 		walk->enqueue = &revwalk_enqueue_unsorted;
 	}
 
-	if (walk->sorting != GIT_SORT_NONE)
+	if (walk->sorting & GIT_SORT_TOPOLOGICAL)
 		walk->limited = 1;
 
 	return 0;
