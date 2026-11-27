@@ -123,6 +123,18 @@ void test_apply_symlinks__tracked_symlink_parent_into_gitdir_both(void)
 	cl_assert(!git_fs_path_exists(REPO_PATH "/.git/hooks/post-checkout"));
 }
 
+void test_apply_symlinks__symlink_parent_into_gitdir_ignorecase(void)
+{
+	cl_repo_set_bool(repo, "core.ignorecase", 1);
+
+	cl_must_pass(p_symlink(".git/hooks", REPO_PATH "/h"));
+	commit_symlink("h");
+
+	cl_git_fail(apply_buf(DIFF_ADD_HOOK, GIT_APPLY_LOCATION_WORKDIR, 0));
+	cl_assert(!git_fs_path_exists(REPO_PATH "/.git/hooks/post-checkout"));
+	cl_assert(git_fs_path_islink(REPO_PATH "/h"));
+}
+
 void test_apply_symlinks__tracked_symlink_parent_outside_workdir(void)
 {
 	cl_must_pass(p_symlink("../" OUTSIDE_PATH, REPO_PATH "/ext"));

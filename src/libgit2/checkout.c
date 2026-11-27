@@ -1421,7 +1421,7 @@ static bool should_remove_existing(checkout_data *data)
 #define MKDIR_NORMAL \
 	MKDIR_BASE | GIT_MKDIR_REJECT_SYMLINKS
 #define MKDIR_REMOVE_EXISTING \
-	MKDIR_BASE | GIT_MKDIR_REMOVE_FILES | GIT_MKDIR_REMOVE_SYMLINKS
+	MKDIR_BASE | GIT_MKDIR_REMOVE_FILES | GIT_MKDIR_REJECT_SYMLINKS
 
 static int checkout_mkdir(
 	checkout_data *data,
