@@ -20,6 +20,7 @@
 #include "reader.h"
 #include "index.h"
 #include "repository.h"
+#include "path.h"
 #include "hashmap_str.h"
 #include "hashmap_str_icase.h"
 #include "apply.h"
@@ -76,6 +77,11 @@ static int apply_context_init(
 	const git_diff_delta *delta;
 	size_t i, count = git_diff_num_deltas(diff);
 	int error;
+
+	ctx->repo = repo;
+	ctx->path_flags = (location == GIT_APPLY_LOCATION_INDEX) ?
+		GIT_PATH_REJECT_INDEX_DEFAULTS :
+		GIT_PATH_REJECT_WORKDIR_DEFAULTS;
 
 	if (location == GIT_APPLY_LOCATION_INDEX ||
 	    location == GIT_APPLY_LOCATION_BOTH) {
@@ -180,10 +186,14 @@ static int apply_context_is_link(
 static int apply_context_check(
 	apply_context *ctx,
 	const char *path,
+	uint16_t mode,
 	bool postimage)
 {
 	const char *c;
 	int is_link;
+
+	if (!git_path_is_valid(ctx->repo, path, mode, ctx->path_flags))
+		return apply_err("invalid path '%s'", path);
 
 	for (c = strchr(path, '/'); c; c = strchr(c + 1, '/')) {
 		git_str_clear(&ctx->prefix);
@@ -210,9 +220,12 @@ static int apply_context_check(
 }
 
 /*
- * The preimage is always examined as it is (a symlink that the patch
- * removes is still on disk when we read); the postimage paths account
- * for symlinks that the patch creates or removes.
+ * Paths are validated before anything is read, so that (for example)
+ * check mode does not reveal whether a file outside of the working
+ * directory exists.  The preimage is always examined as it is (a
+ * symlink that the patch removes is still on disk when we read); the
+ * postimage paths account for symlinks that the patch creates or
+ * removes.
  */
 static int apply_context_check_delta(
 	apply_context *ctx,
@@ -221,13 +234,13 @@ static int apply_context_check_delta(
 	int error = 0;
 
 	if (delta->status != GIT_DELTA_ADDED &&
-	    (error = apply_context_check(ctx,
-			delta->old_file.path, false)) < 0)
+	    (error = apply_context_check(ctx, delta->old_file.path,
+			delta->old_file.mode, false)) < 0)
 		return error;
 
 	if (delta->status != GIT_DELTA_DELETED &&
-	    (error = apply_context_check(ctx,
-			delta->new_file.path, true)) < 0)
+	    (error = apply_context_check(ctx, delta->new_file.path,
+			delta->new_file.mode, true)) < 0)
 		return error;
 
 	return 0;
