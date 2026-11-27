@@ -1,5 +1,6 @@
 #include "clar_libgit2.h"
 #include "futils.h"
+#include "reader.h"
 
 /*
  * Applying a patch to the working directory must not follow symbolic
@@ -114,7 +115,8 @@ void test_apply_symlinks__tracked_symlink_parent_into_gitdir(void)
 	cl_must_pass(p_symlink(".git/hooks", REPO_PATH "/h"));
 	commit_symlink("h");
 
-	cl_git_fail(apply_buf(DIFF_ADD_HOOK, GIT_APPLY_LOCATION_WORKDIR, 0));
+	cl_git_fail_with(GIT_EAPPLYFAIL,
+		apply_buf(DIFF_ADD_HOOK, GIT_APPLY_LOCATION_WORKDIR, 0));
 	cl_assert(!git_fs_path_exists(REPO_PATH "/.git/hooks/post-checkout"));
 }
 
@@ -122,7 +124,8 @@ void test_apply_symlinks__untracked_symlink_parent_into_gitdir(void)
 {
 	cl_must_pass(p_symlink(".git/hooks", REPO_PATH "/h"));
 
-	cl_git_fail(apply_buf(DIFF_ADD_HOOK, GIT_APPLY_LOCATION_WORKDIR, 0));
+	cl_git_fail_with(GIT_EAPPLYFAIL,
+		apply_buf(DIFF_ADD_HOOK, GIT_APPLY_LOCATION_WORKDIR, 0));
 	cl_assert(!git_fs_path_exists(REPO_PATH "/.git/hooks/post-checkout"));
 }
 
@@ -131,7 +134,8 @@ void test_apply_symlinks__tracked_symlink_parent_into_gitdir_both(void)
 	cl_must_pass(p_symlink(".git/hooks", REPO_PATH "/h"));
 	commit_symlink("h");
 
-	cl_git_fail(apply_buf(DIFF_ADD_HOOK, GIT_APPLY_LOCATION_BOTH, 0));
+	cl_git_fail_with(GIT_EAPPLYFAIL,
+		apply_buf(DIFF_ADD_HOOK, GIT_APPLY_LOCATION_BOTH, 0));
 	cl_assert(!git_fs_path_exists(REPO_PATH "/.git/hooks/post-checkout"));
 }
 
@@ -142,7 +146,8 @@ void test_apply_symlinks__symlink_parent_into_gitdir_ignorecase(void)
 	cl_must_pass(p_symlink(".git/hooks", REPO_PATH "/h"));
 	commit_symlink("h");
 
-	cl_git_fail(apply_buf(DIFF_ADD_HOOK, GIT_APPLY_LOCATION_WORKDIR, 0));
+	cl_git_fail_with(GIT_EAPPLYFAIL,
+		apply_buf(DIFF_ADD_HOOK, GIT_APPLY_LOCATION_WORKDIR, 0));
 	cl_assert(!git_fs_path_exists(REPO_PATH "/.git/hooks/post-checkout"));
 	cl_assert(git_fs_path_islink(REPO_PATH "/h"));
 }
@@ -152,7 +157,8 @@ void test_apply_symlinks__tracked_symlink_parent_outside_workdir(void)
 	cl_must_pass(p_symlink("../" OUTSIDE_PATH, REPO_PATH "/ext"));
 	commit_symlink("ext");
 
-	cl_git_fail(apply_buf(DIFF_ADD_OUTSIDE, GIT_APPLY_LOCATION_WORKDIR, 0));
+	cl_git_fail_with(GIT_EAPPLYFAIL,
+		apply_buf(DIFF_ADD_OUTSIDE, GIT_APPLY_LOCATION_WORKDIR, 0));
 	cl_assert(!git_fs_path_exists(OUTSIDE_PATH "/planted.txt"));
 }
 
@@ -160,7 +166,8 @@ void test_apply_symlinks__untracked_symlink_parent_outside_workdir(void)
 {
 	cl_must_pass(p_symlink("../" OUTSIDE_PATH, REPO_PATH "/ext"));
 
-	cl_git_fail(apply_buf(DIFF_ADD_OUTSIDE, GIT_APPLY_LOCATION_WORKDIR, 0));
+	cl_git_fail_with(GIT_EAPPLYFAIL,
+		apply_buf(DIFF_ADD_OUTSIDE, GIT_APPLY_LOCATION_WORKDIR, 0));
 	cl_assert(!git_fs_path_exists(OUTSIDE_PATH "/planted.txt"));
 }
 
@@ -185,7 +192,9 @@ void test_apply_symlinks__check_does_not_read_through_symlink_parent(void)
 	cl_must_pass(p_symlink("../" OUTSIDE_PATH, REPO_PATH "/ext"));
 	commit_symlink("ext");
 
-	cl_git_fail(apply_buf(DIFF_MODIFY_OUTSIDE, GIT_APPLY_LOCATION_WORKDIR, GIT_APPLY_CHECK));
+	cl_git_fail_with(GIT_EAPPLYFAIL,
+		apply_buf(DIFF_MODIFY_OUTSIDE, GIT_APPLY_LOCATION_WORKDIR,
+			GIT_APPLY_CHECK));
 	cl_assert_equal_file("hunter2\n", 0, OUTSIDE_PATH "/secret.txt");
 }
 
@@ -205,20 +214,25 @@ void test_apply_symlinks__check_does_not_read_through_symlink_parent(void)
 void test_apply_symlinks__modify_symlink_as_file(void)
 {
 	cl_git_mkfile(OUTSIDE_PATH "/secret.txt", "hunter2\n");
-	cl_must_pass(p_symlink("../" OUTSIDE_PATH "/secret.txt", REPO_PATH "/link"));
+	cl_must_pass(p_symlink("../" OUTSIDE_PATH "/secret.txt",
+		REPO_PATH "/link"));
 	commit_symlink("link");
 
-	cl_git_fail(apply_buf(DIFF_MODIFY_LINK, GIT_APPLY_LOCATION_WORKDIR, 0));
+	cl_git_fail_with(GIT_EAPPLYFAIL,
+		apply_buf(DIFF_MODIFY_LINK, GIT_APPLY_LOCATION_WORKDIR, 0));
 	cl_assert_equal_file("hunter2\n", 0, OUTSIDE_PATH "/secret.txt");
 }
 
 void test_apply_symlinks__check_does_not_read_through_final_symlink(void)
 {
 	cl_git_mkfile(OUTSIDE_PATH "/secret.txt", "hunter2\n");
-	cl_must_pass(p_symlink("../" OUTSIDE_PATH "/secret.txt", REPO_PATH "/link"));
+	cl_must_pass(p_symlink("../" OUTSIDE_PATH "/secret.txt",
+		REPO_PATH "/link"));
 	commit_symlink("link");
 
-	cl_git_fail(apply_buf(DIFF_MODIFY_LINK, GIT_APPLY_LOCATION_WORKDIR, GIT_APPLY_CHECK));
+	cl_git_fail_with(GIT_EAPPLYFAIL,
+		apply_buf(DIFF_MODIFY_LINK, GIT_APPLY_LOCATION_WORKDIR,
+			GIT_APPLY_CHECK));
 	cl_assert_equal_file("hunter2\n", 0, OUTSIDE_PATH "/secret.txt");
 }
 
@@ -538,4 +552,23 @@ void test_apply_symlinks__check_rejects_traversal_without_reading(void)
 	assert_invalid_traversal(GIT_APPLY_CHECK);
 	assert_invalid_traversal(0);
 	cl_assert_equal_file("hunter2\n", 0, OUTSIDE_PATH "/secret.txt");
+}
+
+void test_apply_symlinks__workdir_reader_rejects_symlink_parent(void)
+{
+	git_reader *reader;
+	git_str buf = GIT_STR_INIT;
+	git_oid id;
+	git_filemode_t mode;
+
+	cl_git_mkfile(OUTSIDE_PATH "/secret.txt", "hunter2\n");
+	cl_must_pass(p_symlink("../" OUTSIDE_PATH, REPO_PATH "/ext"));
+
+	cl_git_pass(git_reader_for_workdir(&reader, repo, false));
+	cl_git_fail_with(GIT_EINVALID, git_reader_read(&buf, &id, &mode,
+		reader, "ext/secret.txt"));
+	cl_assert_equal_sz(0, buf.size);
+
+	git_str_dispose(&buf);
+	git_reader_free(reader);
 }
