@@ -98,9 +98,13 @@ void test_checkout_symlinkparents__cleanup(void)
 	/* clar cannot remove dangling directory symlinks on Windows */
 	remove_link(REPO_PATH "/h");
 	remove_link(REPO_PATH "/d/h");
+	remove_link(EXPORT_PATH "/h");
+	remove_link(EXPORT_PATH "/d/h");
+	remove_link(EXPORT_LINK);
 
 	cl_git_sandbox_cleanup();
 	cl_fixture_cleanup(OUTSIDE_PATH);
+	cl_fixture_cleanup(EXPORT_PATH);
 }
 
 static void create_link_to(const char *path, const char *target)
@@ -411,4 +415,80 @@ void test_checkout_symlinkparents__tracked_typechange_safe_paths(void)
 		"h/post-checkout"));
 	assert_replaced();
 	assert_index_has_only_dir();
+}
+
+static void assert_export_replaced(const char *dir)
+{
+	git_str path = GIT_STR_INIT;
+
+	assert_nothing_outside();
+	cl_assert(!git_fs_path_exists(EXPORT_PATH "/" EXPORT_PATH));
+
+	cl_git_pass(git_str_joinpath(&path, EXPORT_PATH, dir));
+	cl_assert(!git_fs_path_islink(path.ptr));
+	cl_assert(git_fs_path_isdir(path.ptr));
+
+	cl_git_pass(git_str_joinpath(&path, path.ptr, "post-checkout"));
+	cl_assert(git_fs_path_isfile(path.ptr));
+
+	git_str_dispose(&path);
+}
+
+void test_checkout_symlinkparents__relative_target_directory(void)
+{
+	cl_must_pass(p_mkdir(EXPORT_PATH, 0777));
+	cl_must_pass(p_symlink("../" OUTSIDE_PATH, EXPORT_PATH "/h"));
+
+	cl_git_pass(checkout_tree_to(dir_tree, GIT_CHECKOUT_FORCE, NULL,
+		EXPORT_PATH));
+	assert_export_replaced("h");
+}
+
+void test_checkout_symlinkparents__relative_target_directory_ignorecase(
+	void)
+{
+	cl_repo_set_bool(repo, "core.ignorecase", 1);
+
+	cl_must_pass(p_mkdir(EXPORT_PATH, 0777));
+	cl_must_pass(p_symlink("../" OUTSIDE_PATH, EXPORT_PATH "/h"));
+
+	cl_git_pass(checkout_tree_to(dir_tree, GIT_CHECKOUT_FORCE, NULL,
+		EXPORT_PATH));
+	assert_export_replaced("h");
+}
+
+void test_checkout_symlinkparents__relative_target_directory_nested(void)
+{
+	git_tree *tree = create_tree1("d/h/post-checkout",
+		GIT_FILEMODE_BLOB, "nested\n");
+
+	cl_must_pass(p_mkdir(EXPORT_PATH, 0777));
+	cl_must_pass(p_mkdir(EXPORT_PATH "/d", 0777));
+	cl_must_pass(p_symlink("../../" OUTSIDE_PATH,
+		EXPORT_PATH "/d/h"));
+
+	cl_git_pass(checkout_tree_to(tree, GIT_CHECKOUT_FORCE, NULL,
+		EXPORT_PATH));
+	assert_export_replaced("d/h");
+
+	git_tree_free(tree);
+}
+
+/* the target directory itself may be a symlink, as in git */
+void test_checkout_symlinkparents__relative_target_directory_symlink(
+	void)
+{
+	git_tree *tree = create_tree1("d/file",
+		GIT_FILEMODE_BLOB, "file\n");
+
+	cl_must_pass(p_mkdir(EXPORT_PATH, 0777));
+	cl_must_pass(p_symlink(EXPORT_PATH, EXPORT_LINK));
+
+	cl_git_pass(checkout_tree_to(tree, GIT_CHECKOUT_FORCE, NULL,
+		EXPORT_LINK));
+	cl_assert(git_fs_path_islink(EXPORT_LINK));
+	cl_assert_equal_file("file\n", 0, EXPORT_PATH "/d/file");
+	cl_assert(!git_fs_path_exists(EXPORT_PATH "/" EXPORT_LINK));
+
+	git_tree_free(tree);
 }

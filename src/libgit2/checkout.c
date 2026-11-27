@@ -1467,8 +1467,11 @@ static int mkpath2file(
 		GIT_MKDIR_SKIP_LAST;
 	int error;
 
-	if ((error = checkout_mkdir(
-			data, path, data->opts.target_directory, mode, flags)) < 0)
+	GIT_ASSERT(strncmp(path,
+		data->target_path.ptr, data->target_len) == 0);
+
+	if ((error = checkout_mkdir(data, path + data->target_len,
+			data->opts.target_directory, mode, flags)) < 0)
 		return error;
 
 	if (remove_existing) {
