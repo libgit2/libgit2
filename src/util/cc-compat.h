@@ -8,6 +8,7 @@
 #define INCLUDE_cc_compat_h__
 
 #include <stdarg.h>
+#include <stddef.h>
 
 /*
  * See if our compiler is known to support flexible array members.
