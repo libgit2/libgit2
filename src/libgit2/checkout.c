@@ -1428,9 +1428,9 @@ static bool should_remove_existing(checkout_data *data)
 }
 
 #define MKDIR_NORMAL \
-	GIT_MKDIR_PATH | GIT_MKDIR_VERIFY_DIR
+	GIT_MKDIR_PATH | GIT_MKDIR_VERIFY_DIR | GIT_MKDIR_REMOVE_SYMLINKS
 #define MKDIR_REMOVE_EXISTING \
-	MKDIR_NORMAL | GIT_MKDIR_REMOVE_FILES | GIT_MKDIR_REMOVE_SYMLINKS
+	MKDIR_NORMAL | GIT_MKDIR_REMOVE_FILES
 
 static int checkout_mkdir(
 	checkout_data *data,
