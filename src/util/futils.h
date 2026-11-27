@@ -84,7 +84,6 @@ extern int git_futils_mkdir_r(const char *path, const mode_t mode);
  * * GIT_MKDIR_VERIFY_DIR says confirm final item is a dir, not just EEXIST
  * * GIT_MKDIR_REMOVE_FILES says to remove files and recreate dirs
  * * GIT_MKDIR_REMOVE_SYMLINKS says to remove symlinks and recreate dirs
- * * GIT_MKDIR_REJECT_SYMLINKS says to reject symlinks in the path
  *
  * Note that the chmod options will be executed even if the directory already
  * exists, unless GIT_MKDIR_EXCL is given.
@@ -98,8 +97,7 @@ typedef enum {
 	GIT_MKDIR_SKIP_LAST2 = 32,
 	GIT_MKDIR_VERIFY_DIR = 64,
 	GIT_MKDIR_REMOVE_FILES = 128,
-	GIT_MKDIR_REMOVE_SYMLINKS = 256,
-	GIT_MKDIR_REJECT_SYMLINKS = 512
+	GIT_MKDIR_REMOVE_SYMLINKS = 256
 } git_futils_mkdir_flags;
 
 struct git_futils_mkdir_perfdata
