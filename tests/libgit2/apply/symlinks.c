@@ -50,6 +50,7 @@ void test_apply_symlinks__initialize(void)
 		cl_skip();
 
 	repo = cl_git_sandbox_init(REPO_PATH);
+	cl_repo_set_bool(repo, "core.symlinks", 1);
 
 	cl_must_pass(p_mkdir(REPO_PATH "/.git/hooks", 0777));
 	cl_must_pass(p_mkdir(OUTSIDE_PATH, 0777));
