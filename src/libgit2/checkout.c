@@ -1457,6 +1457,16 @@ static int checkout_mkdir(
 	return error;
 }
 
+/*
+ * The mkdir cache remembers directories by name; once a directory or
+ * symlink has been removed, a cached name may now refer to a symlink
+ * (eg, a case-folding alias).
+ */
+static void checkout_mkdir_cache_clear(checkout_data *data)
+{
+	git_hashset_str_clear(&data->mkdir_pathcache);
+}
+
 static int mkpath2file(
 	checkout_data *data, const char *path, unsigned int mode)
 {
@@ -1485,6 +1495,9 @@ static int mkpath2file(
 			 * to).  Remove the similarly named file to write the new.
 			 */
 			error = git_futils_rmdir_r(path, NULL, GIT_RMDIR_REMOVE_FILES);
+
+			if (!S_ISREG(st.st_mode))
+				checkout_mkdir_cache_clear(data);
 		} else if (errno != ENOENT) {
 			git_error_set(GIT_ERROR_OS, "failed to stat '%s'", path);
 			return GIT_EEXISTS;
