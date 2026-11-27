@@ -102,6 +102,10 @@ void test_checkout_symlinkparents__cleanup(void)
 	remove_link(EXPORT_PATH "/h");
 	remove_link(EXPORT_PATH "/d/h");
 	remove_link(EXPORT_LINK);
+	remove_link(REPO_PATH "/A");
+
+	if (git_fs_path_exists(REPO_PATH "/case_probe"))
+		cl_must_pass(p_unlink(REPO_PATH "/case_probe"));
 
 	cl_git_sandbox_cleanup();
 	cl_fixture_cleanup(OUTSIDE_PATH);
@@ -490,6 +494,47 @@ void test_checkout_symlinkparents__relative_target_directory_symlink(
 	cl_assert(git_fs_path_islink(EXPORT_LINK));
 	cl_assert_equal_file("file\n", 0, EXPORT_PATH "/d/file");
 	cl_assert(!git_fs_path_exists(EXPORT_PATH "/" EXPORT_LINK));
+
+	git_tree_free(tree);
+}
+
+static bool filesystem_is_case_insensitive(void)
+{
+	bool icase;
+
+	cl_git_mkfile(REPO_PATH "/case_probe", "");
+	icase = git_fs_path_exists(REPO_PATH "/CASE_PROBE");
+	cl_must_pass(p_unlink(REPO_PATH "/case_probe"));
+
+	return icase;
+}
+
+/*
+ * The files are written first, creating (and remembering) `a`; the
+ * symlink `A` then replaces that directory, and the submodule `a/sub`
+ * must not be created through it.
+ */
+void test_checkout_symlinkparents__case_alias_submodule(void)
+{
+	const char *paths[] = { "A", "a/file", "a/sub" };
+	unsigned int modes[] = {
+		GIT_FILEMODE_LINK, GIT_FILEMODE_BLOB, GIT_FILEMODE_COMMIT
+	};
+	const char *contents[] = { "../" OUTSIDE_PATH, "file\n", NULL };
+	git_tree *tree;
+
+	if (!filesystem_is_case_insensitive())
+		cl_skip();
+
+	cl_repo_set_bool(repo, "core.ignorecase", 1);
+
+	tree = create_tree(paths, modes, contents, 3);
+
+	cl_git_pass(checkout_tree(tree, GIT_CHECKOUT_SAFE, NULL));
+	cl_assert(!git_fs_path_exists(OUTSIDE_PATH "/sub"));
+	cl_assert(!git_fs_path_exists(OUTSIDE_PATH "/file"));
+	cl_assert(!git_fs_path_islink(REPO_PATH "/a"));
+	cl_assert(git_fs_path_isdir(REPO_PATH "/a/sub"));
 
 	git_tree_free(tree);
 }
