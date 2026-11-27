@@ -42,6 +42,244 @@ static int apply_err(const char *fmt, ...)
 	return GIT_EAPPLYFAIL;
 }
 
+/*
+ * Like git, refuse to apply a patch to a path that is beyond a symbolic
+ * link, either one in the preimage (on disk or in the index) or one that
+ * is created by the patch itself.
+ */
+typedef struct {
+	git_repository *repo;
+	git_index *index;
+	const char *workdir;
+	unsigned int path_flags;
+	int ignorecase;
+
+	bool revalidate;
+	bool *skipped;
+	git_vector links_added;
+	git_strmap *links_removed;
+
+	git_str prefix;
+	git_str fullpath;
+} apply_context;
+
+static int apply_context_init(
+	apply_context *ctx,
+	git_repository *repo,
+	git_diff *diff,
+	git_apply_location_t location)
+{
+	const git_diff_delta *delta;
+	size_t i, count = git_diff_num_deltas(diff);
+	int error;
+
+	if (location == GIT_APPLY_LOCATION_INDEX ||
+	    location == GIT_APPLY_LOCATION_BOTH) {
+		if ((error = git_repository_index(&ctx->index, repo)) < 0)
+			return error;
+	}
+
+	if (location == GIT_APPLY_LOCATION_WORKDIR ||
+	    location == GIT_APPLY_LOCATION_BOTH)
+		ctx->workdir = git_repository_workdir(repo);
+
+	if ((error = git_repository__configmap_lookup(&ctx->ignorecase,
+			repo, GIT_CONFIGMAP_IGNORECASE)) < 0)
+		return error;
+
+	ctx->skipped = git__calloc(count ? count : 1, sizeof(bool));
+	GIT_ERROR_CHECK_ALLOC(ctx->skipped);
+
+	if (git_strmap_new(&ctx->links_removed) < 0)
+		return -1;
+
+	/*
+	 * As in git, a symlink that the patch deletes or renames away is
+	 * no longer an obstacle; one that the patch creates (or keeps)
+	 * is.
+	 */
+	for (i = 0; i < count; i++) {
+		delta = git_diff_get_delta(diff, i);
+
+		if ((delta->status == GIT_DELTA_DELETED ||
+		     delta->status == GIT_DELTA_RENAMED) &&
+		    delta->old_file.mode == GIT_FILEMODE_LINK &&
+		    (error = git_strmap_set(ctx->links_removed,
+				delta->old_file.path,
+				(char *)delta->old_file.path)) < 0)
+			return error;
+
+		if (delta->status != GIT_DELTA_DELETED &&
+		    delta->new_file.mode == GIT_FILEMODE_LINK &&
+		    (error = git_vector_insert(&ctx->links_added,
+				(void *)delta->new_file.path)) < 0)
+			return error;
+	}
+
+	return 0;
+}
+
+static bool apply_context_link_added(apply_context *ctx, const char *path)
+{
+	const char *added;
+	size_t i;
+
+	git_vector_foreach(&ctx->links_added, i, added) {
+		if (ctx->ignorecase ? !git__strcasecmp(added, path) :
+		    !strcmp(added, path))
+			return true;
+	}
+
+	return false;
+}
+
+static int apply_context_is_link(
+	apply_context *ctx,
+	const char *path,
+	bool postimage)
+{
+	const git_index_entry *entry;
+	struct stat st;
+	int stage;
+
+	if (postimage) {
+		if (apply_context_link_added(ctx, path))
+			return 1;
+
+		if (git_strmap_exists(ctx->links_removed, path))
+			return 0;
+	}
+
+	if (ctx->index) {
+		for (stage = 0; stage <= GIT_INDEX_STAGE_THEIRS; stage++) {
+			entry = git_index_get_bypath(ctx->index, path, stage);
+
+			if (entry && entry->mode == GIT_FILEMODE_LINK)
+				return 1;
+		}
+	}
+
+	if (ctx->workdir) {
+		if (git_str_joinpath(&ctx->fullpath,
+				ctx->workdir, path) < 0)
+			return -1;
+
+		if (p_lstat(ctx->fullpath.ptr, &st) == 0 &&
+		    S_ISLNK(st.st_mode))
+			return 1;
+	}
+
+	return 0;
+}
+
+static int apply_context_check(
+	apply_context *ctx,
+	const char *path,
+	bool postimage)
+{
+	const char *c;
+	int is_link;
+
+	for (c = strchr(path, '/'); c; c = strchr(c + 1, '/')) {
+		git_str_clear(&ctx->prefix);
+
+		if (git_str_put(&ctx->prefix,
+				path, (size_t)(c - path)) < 0)
+			return -1;
+
+		if ((is_link = apply_context_is_link(ctx,
+				ctx->prefix.ptr, postimage)) < 0)
+			return is_link;
+
+		if (is_link && postimage)
+			return apply_err(
+				"affected file '%s' is beyond a symbolic link",
+				path);
+		else if (is_link)
+			return apply_err(
+				"reading from '%s' beyond a symbolic link",
+				path);
+	}
+
+	return 0;
+}
+
+/*
+ * The preimage is always examined as it is (a symlink that the patch
+ * removes is still on disk when we read); the postimage paths account
+ * for symlinks that the patch creates or removes.
+ */
+static int apply_context_check_delta(
+	apply_context *ctx,
+	const git_diff_delta *delta)
+{
+	int error = 0;
+
+	if (delta->status != GIT_DELTA_ADDED &&
+	    (error = apply_context_check(ctx,
+			delta->old_file.path, false)) < 0)
+		return error;
+
+	if (delta->status != GIT_DELTA_DELETED &&
+	    (error = apply_context_check(ctx,
+			delta->new_file.path, true)) < 0)
+		return error;
+
+	return 0;
+}
+
+/*
+ * A delta that the caller skips does not remove its symlink; if we
+ * assumed it did, recheck the deltas that are applied.
+ */
+static void apply_context_skip(
+	apply_context *ctx,
+	const git_diff_delta *delta,
+	size_t i)
+{
+	ctx->skipped[i] = true;
+
+	if (git_strmap_exists(ctx->links_removed,
+			delta->old_file.path) &&
+	    (delta->status == GIT_DELTA_DELETED ||
+	     delta->status == GIT_DELTA_RENAMED) &&
+	    delta->old_file.mode == GIT_FILEMODE_LINK) {
+		git_strmap_delete(ctx->links_removed,
+			delta->old_file.path);
+		ctx->revalidate = true;
+	}
+}
+
+static int apply_context_revalidate(apply_context *ctx, git_diff *diff)
+{
+	size_t i;
+	int error;
+
+	if (!ctx->revalidate)
+		return 0;
+
+	for (i = 0; i < git_diff_num_deltas(diff); i++) {
+		if (ctx->skipped[i])
+			continue;
+
+		if ((error = apply_context_check_delta(ctx,
+				git_diff_get_delta(diff, i))) < 0)
+			return error;
+	}
+
+	return 0;
+}
+
+static void apply_context_dispose(apply_context *ctx)
+{
+	git_index_free(ctx->index);
+	git_vector_free(&ctx->links_added);
+	git_strmap_free(ctx->links_removed);
+	git__free(ctx->skipped);
+	git_str_dispose(&ctx->prefix);
+	git_str_dispose(&ctx->fullpath);
+}
+
 static void patch_line_init(
 	git_diff_line *out,
 	const char *in,
@@ -454,6 +692,7 @@ static int apply_one(
 	git_index *postimage,
 	git_diff *diff,
 	git_strmap *removed_paths,
+	apply_context *ctx,
 	size_t i,
 	const git_apply_options *opts)
 {
@@ -477,12 +716,19 @@ static int apply_one(
 		error = opts->delta_cb(delta, opts->payload);
 
 		if (error) {
-			if (error > 0)
+			if (error > 0) {
+				if (ctx)
+					apply_context_skip(ctx, delta, i);
+
 				error = 0;
+			}
 
 			goto done;
 		}
 	}
+
+	if (ctx && (error = apply_context_check_delta(ctx, delta)) < 0)
+		goto done;
 
 	/*
 	 * Ensure that the file has not been deleted or renamed if we're
@@ -596,6 +842,7 @@ static int apply_deltas(
 	git_reader *post_reader,
 	git_index *postimage,
 	git_diff *diff,
+	apply_context *ctx,
 	const git_apply_options *opts)
 {
 	git_strmap *removed_paths;
@@ -606,9 +853,14 @@ static int apply_deltas(
 		return -1;
 
 	for (i = 0; i < git_diff_num_deltas(diff); i++) {
-		if ((error = apply_one(repo, pre_reader, preimage, post_reader, postimage, diff, removed_paths, i, opts)) < 0)
+		if ((error = apply_one(repo, pre_reader, preimage,
+				post_reader, postimage, diff, removed_paths,
+				ctx, i, opts)) < 0)
 			goto done;
 	}
+
+	if (ctx && (error = apply_context_revalidate(ctx, diff)) < 0)
+		goto done;
 
 done:
 	git_strmap_free(removed_paths);
@@ -667,7 +919,8 @@ int git_apply_to_tree(
 		}
 	}
 
-	if ((error = apply_deltas(repo, pre_reader, NULL, post_reader, postimage, diff, &opts)) < 0)
+	if ((error = apply_deltas(repo, pre_reader, NULL, post_reader,
+			postimage, diff, NULL, &opts)) < 0)
 		goto done;
 
 	*out = postimage;
@@ -813,6 +1066,7 @@ int git_apply(
 	git_index *index = NULL, *preimage = NULL, *postimage = NULL;
 	git_reader *pre_reader = NULL, *post_reader = NULL;
 	git_apply_options opts = GIT_APPLY_OPTIONS_INIT;
+	apply_context ctx = { 0 };
 	int error = GIT_EINVALID;
 
 	GIT_ASSERT_ARG(repo);
@@ -863,7 +1117,10 @@ int git_apply(
 		    (error = git_indexwriter_init(&indexwriter, index)) < 0)
 			goto done;
 
-	if ((error = apply_deltas(repo, pre_reader, preimage, post_reader, postimage, diff, &opts)) < 0)
+	if ((error = apply_context_init(&ctx,
+			repo, diff, location)) < 0 ||
+	    (error = apply_deltas(repo, pre_reader, preimage, post_reader,
+			postimage, diff, &ctx, &opts)) < 0)
 		goto done;
 
 	if ((opts.flags & GIT_APPLY_CHECK))
@@ -895,6 +1152,7 @@ done:
 	git_index_free(index);
 	git_reader_free(pre_reader);
 	git_reader_free(post_reader);
+	apply_context_dispose(&ctx);
 
 	return error;
 }
