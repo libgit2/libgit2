@@ -56,8 +56,19 @@ void test_apply_symlinks__initialize(void)
 	cl_must_pass(p_mkdir(OUTSIDE_PATH, 0777));
 }
 
+static void remove_link(const char *path)
+{
+	if (git_fs_path_islink(path))
+		cl_must_pass(p_unlink(path));
+}
+
 void test_apply_symlinks__cleanup(void)
 {
+	/* clar cannot remove dangling directory symlinks on Windows */
+	remove_link(REPO_PATH "/h");
+	remove_link(REPO_PATH "/ext");
+	remove_link(REPO_PATH "/link");
+
 	cl_git_sandbox_cleanup();
 	cl_fixture_cleanup(OUTSIDE_PATH);
 }
