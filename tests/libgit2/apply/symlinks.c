@@ -512,3 +512,30 @@ void test_apply_symlinks__skipped_symlink_removal_after_add(void)
 	cl_assert(!git_fs_path_exists(REPO_PATH "/.git/hooks/post-checkout"));
 	cl_assert(git_fs_path_islink(REPO_PATH "/h"));
 }
+
+#define DIFF_MODIFY_TRAVERSAL \
+	"diff --git a/../outside/secret.txt b/../outside/secret.txt\n" \
+	"index 1d6a8d1..4bd6dc2 100644\n" \
+	"--- a/../outside/secret.txt\n" \
+	"+++ b/../outside/secret.txt\n" \
+	"@@ -1 +1 @@\n" \
+	"-hunter2\n" \
+	"+overwritten\n"
+
+static void assert_invalid_traversal(unsigned int flags)
+{
+	cl_git_fail_with(GIT_EAPPLYFAIL, apply_buf(DIFF_MODIFY_TRAVERSAL,
+		GIT_APPLY_LOCATION_WORKDIR, flags));
+	cl_assert(strstr(git_error_last()->message, "invalid path") != NULL);
+}
+
+/* Paths are rejected before reading, whether or not the file exists. */
+void test_apply_symlinks__check_rejects_traversal_without_reading(void)
+{
+	assert_invalid_traversal(GIT_APPLY_CHECK);
+
+	cl_git_mkfile(OUTSIDE_PATH "/secret.txt", "hunter2\n");
+	assert_invalid_traversal(GIT_APPLY_CHECK);
+	assert_invalid_traversal(0);
+	cl_assert_equal_file("hunter2\n", 0, OUTSIDE_PATH "/secret.txt");
+}
