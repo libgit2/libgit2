@@ -2024,15 +2024,83 @@ static int conflict_entry_name(
 	return 0;
 }
 
-static int checkout_path_suffixed(git_str *path, const char *suffix)
+static int checkout_verify_conflict_path(
+	checkout_data *data,
+	const char *path,
+	uint16_t mode)
 {
-	size_t path_len;
+	unsigned int flags = GIT_PATH_REJECT_WORKDIR_DEFAULTS;
+
+	if (!git_path_is_valid(data->repo, path, mode, flags)) {
+		git_error_set(GIT_ERROR_CHECKOUT,
+			"cannot checkout to invalid path '%s'", path);
+		return -1;
+	}
+
+	return 0;
+}
+
+GIT_INLINE(bool) checkout_label_char_is_flattened(char c)
+{
+	if (c == '/')
+		return true;
+
+#ifdef GIT_WIN32
+	if ((unsigned char)c < 32)
+		return true;
+
+	switch (c) {
+	case '\\':
+	case '<':
+	case '>':
+	case ':':
+	case '"':
+	case '|':
+	case '?':
+	case '*':
+		return true;
+	}
+#endif
+
+	return false;
+}
+
+static int checkout_path_suffixed(
+	git_str *path,
+	size_t relative_start,
+	checkout_data *data,
+	const char *suffix,
+	uint16_t mode)
+{
+	size_t suffix_start, path_len, pos;
 	int i = 0, error = 0;
 
-	if ((error = git_str_putc(path, '~')) < 0 || (error = git_str_puts(path, suffix)) < 0)
+	GIT_ASSERT(relative_start <= git_str_len(path));
+
+	if ((error = git_str_putc(path, '~')) < 0)
+		return -1;
+
+	suffix_start = git_str_len(path);
+
+	if ((error = git_str_puts(path, suffix)) < 0)
 		return -1;
 
 	path_len = git_str_len(path);
+
+	for (pos = suffix_start; pos < path_len; pos++) {
+		if (checkout_label_char_is_flattened(path->ptr[pos]))
+			path->ptr[pos] = '_';
+	}
+
+#ifdef GIT_WIN32
+	/* Windows drops trailing dots and spaces from filenames */
+	for (pos = path_len; pos > suffix_start; pos--) {
+		if (path->ptr[pos - 1] != '.' && path->ptr[pos - 1] != ' ')
+			break;
+
+		path->ptr[pos - 1] = '_';
+	}
+#endif
 
 	while (git_fs_path_exists(git_str_cstr(path)) && i < INT_MAX) {
 		git_str_truncate(path, path_len);
@@ -2051,7 +2119,11 @@ static int checkout_path_suffixed(git_str *path, const char *suffix)
 		return GIT_EEXISTS;
 	}
 
-	return 0;
+	if ((error = git_path_validate_str_length(data->repo, path)) < 0)
+		return error;
+
+	return checkout_verify_conflict_path(data,
+		path->ptr + relative_start, mode);
 }
 
 static int checkout_write_entry(
@@ -2080,7 +2152,8 @@ static int checkout_write_entry(
 			suffix = data->opts.their_label ? data->opts.their_label :
 				"theirs";
 
-		if (checkout_path_suffixed(fullpath, suffix) < 0)
+		if (checkout_path_suffixed(fullpath, data->target_len,
+				data, suffix, side->mode) < 0)
 			return -1;
 	}
 
@@ -2116,6 +2189,7 @@ static int checkout_merge_path(
 	git_merge_file_result *result)
 {
 	const char *our_label_raw, *their_label_raw, *suffix;
+	size_t path_len, relative_start;
 	int error = 0;
 
 	if ((error = git_str_joinpath(out, data->opts.target_directory, result->path)) < 0 ||
@@ -2131,7 +2205,12 @@ static int checkout_merge_path(
 	their_label_raw = data->opts.their_label ? data->opts.their_label : "theirs";
 	suffix = strcmp(result->path, conflict->ours->path) == 0 ? our_label_raw : their_label_raw;
 
-	if ((error = checkout_path_suffixed(out, suffix)) < 0)
+	path_len = strlen(result->path);
+	relative_start = git_str_len(out) > path_len ?
+		git_str_len(out) - path_len : 0;
+
+	if ((error = checkout_path_suffixed(out, relative_start,
+			data, suffix, result->mode)) < 0)
 		return error;
 
 	return 0;

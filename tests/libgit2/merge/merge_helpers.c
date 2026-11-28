@@ -363,3 +363,44 @@ int merge_test_workdir(git_repository *repo, const struct merge_index_entry expe
 
 	return 1;
 }
+
+void merge__create_commit(
+	git_oid *out,
+	git_repository *repo,
+	const git_oid *parent_id,
+	const char *message,
+	const char *path,
+	const char *content)
+{
+	git_treebuilder *builder;
+	git_signature *signature;
+	git_commit *parent = NULL;
+	const git_commit *parents[1];
+	git_tree *tree;
+	git_oid blob_id, tree_id;
+
+	cl_git_pass(git_blob_create_from_buffer(&blob_id, repo,
+		content, strlen(content)));
+
+	cl_git_pass(git_treebuilder_new(&builder, repo, NULL));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, path,
+		&blob_id, GIT_FILEMODE_BLOB));
+	cl_git_pass(git_treebuilder_write(&tree_id, builder));
+	cl_git_pass(git_tree_lookup(&tree, repo, &tree_id));
+
+	if (parent_id) {
+		cl_git_pass(git_commit_lookup(&parent, repo, parent_id));
+		parents[0] = parent;
+	}
+
+	cl_git_pass(git_signature_new(&signature,
+		"Merger", "merger@example.org", 1405694510, 0));
+	cl_git_pass(git_commit_create(out, repo, NULL,
+		signature, signature, NULL, message, tree,
+		parent ? 1 : 0, parent ? parents : NULL));
+
+	git_signature_free(signature);
+	git_commit_free(parent);
+	git_tree_free(tree);
+	git_treebuilder_free(builder);
+}

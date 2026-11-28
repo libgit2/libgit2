@@ -467,3 +467,40 @@ void test_cherrypick_workdir__merge_second_parent(void)
 	git_commit_free(head);
 }
 
+void test_cherrypick_workdir__conflict_label_is_flattened(void)
+{
+	git_commit *ours = NULL, *theirs = NULL;
+	git_oid base_id, ours_id, theirs_id;
+	git_str path = GIT_STR_INIT;
+	char theirs_str[8];
+	bool escaped;
+
+	merge__create_commit(&base_id, repo, NULL,
+		"base", "s", "payload\n");
+	merge__create_commit(&theirs_id, repo, &base_id,
+		"../../../escaped", "t", "payload\n");
+	merge__create_commit(&ours_id, repo, &base_id,
+		"ours", "t", "ours\n");
+
+	cl_git_pass(git_commit_lookup(&ours, repo, &ours_id));
+	cl_git_pass(git_reset(repo, (git_object *)ours, GIT_RESET_HARD, NULL));
+
+	cl_git_pass(git_commit_lookup(&theirs, repo, &theirs_id));
+	cl_git_pass(git_cherrypick(repo, theirs, NULL));
+
+	escaped = git_fs_path_exists("escaped");
+	if (escaped)
+		p_unlink("escaped");
+	cl_assert(!escaped);
+
+	git_oid_tostr(theirs_str, sizeof(theirs_str), &theirs_id);
+	cl_git_pass(git_str_printf(&path,
+		TEST_REPO_PATH "/t~%s... .._.._.._escaped", theirs_str));
+
+	cl_assert_equal_file("payload\n", 0, path.ptr);
+	cl_assert_equal_file("ours\n", 0, TEST_REPO_PATH "/t~HEAD");
+
+	git_str_dispose(&path);
+	git_commit_free(theirs);
+	git_commit_free(ours);
+}
