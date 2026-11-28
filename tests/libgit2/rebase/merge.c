@@ -874,10 +874,13 @@ void test_rebase_merge__conflict_label_is_flattened(void)
 	cl_git_pass(git_reference_create(&upstream_ref, repo,
 		"refs/heads/feature/onto", &ours_id, 0, NULL));
 
-	cl_git_pass(git_annotated_commit_lookup(&branch_head, repo, &theirs_id));
-	cl_git_pass(git_annotated_commit_from_ref(&upstream_head, repo, upstream_ref));
+	cl_git_pass(git_annotated_commit_lookup(&branch_head,
+		repo, &theirs_id));
+	cl_git_pass(git_annotated_commit_from_ref(&upstream_head,
+		repo, upstream_ref));
 
-	cl_git_pass(git_rebase_init(&rebase, repo, branch_head, upstream_head, NULL, NULL));
+	cl_git_pass(git_rebase_init(&rebase, repo,
+		branch_head, upstream_head, NULL, NULL));
 	cl_git_pass(git_rebase_next(&rebase_operation, rebase));
 
 	escaped = git_fs_path_exists("escaped");

@@ -20,6 +20,15 @@ void test_cherrypick_workdir__initialize(void)
 
 void test_cherrypick_workdir__cleanup(void)
 {
+	struct stat st;
+
+	if (p_lstat(TEST_REPO_PATH "/t~HEAD", &st) == 0 &&
+	    S_ISLNK(st.st_mode))
+		p_unlink(TEST_REPO_PATH "/t~HEAD");
+
+	if (git_fs_path_exists("outside_target"))
+		p_unlink("outside_target");
+
 	git_index_free(repo_index);
 	cl_git_sandbox_cleanup();
 }
@@ -507,4 +516,68 @@ void test_cherrypick_workdir__conflict_label_is_flattened(void)
 	git_str_dispose(&path);
 	git_commit_free(theirs);
 	git_commit_free(ours);
+}
+
+static void cherrypick_with_link_at_side_file(bool tracked)
+{
+	git_commit *ours = NULL, *theirs = NULL;
+	git_oid base_id, ours_id, theirs_id;
+	git_str path = GIT_STR_INIT;
+	char theirs_str[8];
+	struct stat st;
+	bool escaped;
+
+	if (!git_fs_path_supports_symlinks(TEST_REPO_PATH "/link-test"))
+		cl_skip();
+
+	merge__create_commit(&base_id, repo, NULL,
+		"base", "s", "payload\n");
+	merge__create_commit(&theirs_id, repo, &base_id,
+		"theirs", "t", "payload\n");
+
+	if (tracked)
+		merge__create_commit_with_link(&ours_id, repo, &base_id,
+			"ours", "t", "ours\n", "t~HEAD", "../outside_target");
+	else
+		merge__create_commit(&ours_id, repo, &base_id,
+			"ours", "t", "ours\n");
+
+	cl_git_pass(git_commit_lookup(&ours, repo, &ours_id));
+	cl_git_pass(git_reset(repo, (git_object *)ours, GIT_RESET_HARD, NULL));
+
+	/* Make sure there's a real link, even without core.symlinks */
+	p_unlink(TEST_REPO_PATH "/t~HEAD");
+	cl_must_pass(p_symlink("../outside_target", TEST_REPO_PATH "/t~HEAD"));
+
+	cl_git_pass(git_commit_lookup(&theirs, repo, &theirs_id));
+	cl_git_pass(git_cherrypick(repo, theirs, NULL));
+
+	escaped = git_fs_path_exists("outside_target");
+	if (escaped)
+		p_unlink("outside_target");
+	cl_assert(!escaped);
+
+	cl_must_pass(p_lstat(TEST_REPO_PATH "/t~HEAD", &st));
+	cl_assert(S_ISLNK(st.st_mode));
+
+	git_oid_tostr(theirs_str, sizeof(theirs_str), &theirs_id);
+	cl_git_pass(git_str_printf(&path,
+		TEST_REPO_PATH "/t~%s... theirs", theirs_str));
+
+	cl_assert_equal_file("ours\n", 0, TEST_REPO_PATH "/t~HEAD_0");
+	cl_assert_equal_file("payload\n", 0, path.ptr);
+
+	git_str_dispose(&path);
+	git_commit_free(theirs);
+	git_commit_free(ours);
+}
+
+void test_cherrypick_workdir__conflict_skips_tracked_link_at_side_file(void)
+{
+	cherrypick_with_link_at_side_file(true);
+}
+
+void test_cherrypick_workdir__conflict_skips_untracked_link_at_side_file(void)
+{
+	cherrypick_with_link_at_side_file(false);
 }

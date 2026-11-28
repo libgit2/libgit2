@@ -77,8 +77,22 @@ void test_checkout_conflict__initialize(void)
 	git_config_free(cfg);
 }
 
+static void remove_link(const char *path)
+{
+	struct stat st;
+
+	if (p_lstat(path, &st) == 0 && S_ISLNK(st.st_mode))
+		p_unlink(path);
+}
+
 void test_checkout_conflict__cleanup(void)
 {
+	remove_link(TEST_REPO_PATH "/df-2~theirs");
+	remove_link(TEST_REPO_PATH "/7-both-renamed.txt~theirs");
+
+	if (git_fs_path_exists("outside_target"))
+		p_unlink("outside_target");
+
 	git_index_free(g_index);
 	cl_git_sandbox_cleanup();
 }
@@ -435,7 +449,7 @@ void test_checkout_conflict__directory_file_with_windows_separators_in_labels(vo
 #endif
 }
 
-void test_checkout_conflict__directory_file_rejects_invalid_suffixed_path(void)
+void test_checkout_conflict__directory_file_skips_invalid_suffixed_path(void)
 {
 	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
 
@@ -450,9 +464,156 @@ void test_checkout_conflict__directory_file_rejects_invalid_suffixed_path(void)
 	create_index(checkout_index_entries, 3);
 	cl_git_pass(git_index_write(g_index));
 
+	cl_git_pass(git_checkout_index(g_repo, g_index, &opts));
+
+	/* `git~1` is the NTFS short name for `.git` */
+#ifndef GIT_WIN32
+	cl_assert(!git_fs_path_exists(TEST_REPO_PATH "/git~1"));
+#endif
+	cl_assert(git_fs_path_isdir(TEST_REPO_PATH "/.git"));
+	cl_assert(!git_fs_path_exists(TEST_REPO_PATH "/.git/file"));
+
+	ensure_workdir_oid("git/file", CONFLICTING_THEIRS_OID);
+	ensure_workdir_oid("git~1_0", CONFLICTING_OURS_OID);
+}
+
+static void checkout_directory_file_with_link_at_side_file(
+	unsigned int strategy)
+{
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+	struct stat st;
+	bool escaped;
+
+	struct checkout_index_entry checkout_index_entries[] = {
+		{ 0100644, CONFLICTING_ANCESTOR_OID, 1, "df-2" },
+		{ 0100644, CONFLICTING_THEIRS_OID, 3, "df-2" },
+		{ 0100644, CONFLICTING_OURS_OID, 0, "df-2/file" },
+	};
+
+	if (!git_fs_path_supports_symlinks(TEST_REPO_PATH "/link-test"))
+		cl_skip();
+
+	opts.checkout_strategy = strategy;
+
+	create_index(checkout_index_entries, 3);
+	cl_git_pass(git_index_write(g_index));
+
+	cl_must_pass(p_symlink("../outside_target",
+		TEST_REPO_PATH "/df-2~theirs"));
+
+	cl_git_pass(git_checkout_index(g_repo, g_index, &opts));
+
+	escaped = git_fs_path_exists("outside_target");
+	if (escaped)
+		p_unlink("outside_target");
+	cl_assert(!escaped);
+
+	cl_must_pass(p_lstat(TEST_REPO_PATH "/df-2~theirs", &st));
+	cl_assert(S_ISLNK(st.st_mode));
+
+	ensure_workdir_oid("df-2/file", CONFLICTING_OURS_OID);
+	ensure_workdir_oid("df-2~theirs_0", CONFLICTING_THEIRS_OID);
+}
+
+void test_checkout_conflict__directory_file_skips_link_at_side_file(void)
+{
+	checkout_directory_file_with_link_at_side_file(GIT_CHECKOUT_SAFE);
+}
+
+void test_checkout_conflict__directory_file_skips_link_at_side_file_dont_remove(void)
+{
+	checkout_directory_file_with_link_at_side_file(
+		GIT_CHECKOUT_SAFE | GIT_CHECKOUT_DONT_REMOVE_EXISTING);
+}
+
+void test_checkout_conflict__directory_file_with_dot_labels(void)
+{
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+
+	struct checkout_index_entry checkout_index_entries[] = {
+		{ 0100644, CONFLICTING_ANCESTOR_OID, 1, "df-1" },
+		{ 0100644, CONFLICTING_OURS_OID, 2, "df-1" },
+		{ 0100644, CONFLICTING_THEIRS_OID, 0, "df-1/file" },
+
+		{ 0100644, CONFLICTING_ANCESTOR_OID, 1, "df-2" },
+		{ 0100644, CONFLICTING_THEIRS_OID, 3, "df-2" },
+		{ 0100644, CONFLICTING_OURS_OID, 0, "df-2/file" },
+	};
+
+	opts.our_label = "..";
+	opts.their_label = ".";
+
+	create_index(checkout_index_entries, 6);
+	cl_git_pass(git_index_write(g_index));
+
+	cl_git_pass(git_checkout_index(g_repo, g_index, &opts));
+
+	ensure_workdir_oid("df-1/file", CONFLICTING_THEIRS_OID);
+	ensure_workdir_oid("df-2/file", CONFLICTING_OURS_OID);
+
+#ifdef GIT_WIN32
+	ensure_workdir_oid("df-1~__", CONFLICTING_OURS_OID);
+	ensure_workdir_oid("df-2~_", CONFLICTING_THEIRS_OID);
+#else
+	ensure_workdir_oid("df-1~..", CONFLICTING_OURS_OID);
+	ensure_workdir_oid("df-2~.", CONFLICTING_THEIRS_OID);
+#endif
+}
+
+void test_checkout_conflict__directory_file_with_leading_slash_and_empty_labels(void)
+{
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+
+	struct checkout_index_entry checkout_index_entries[] = {
+		{ 0100644, CONFLICTING_ANCESTOR_OID, 1, "df-1" },
+		{ 0100644, CONFLICTING_OURS_OID, 2, "df-1" },
+		{ 0100644, CONFLICTING_THEIRS_OID, 0, "df-1/file" },
+
+		{ 0100644, CONFLICTING_ANCESTOR_OID, 1, "df-2" },
+		{ 0100644, CONFLICTING_THEIRS_OID, 3, "df-2" },
+		{ 0100644, CONFLICTING_OURS_OID, 0, "df-2/file" },
+	};
+
+	opts.our_label = "/leading";
+	opts.their_label = "";
+
+	create_index(checkout_index_entries, 6);
+	cl_git_pass(git_index_write(g_index));
+
+	cl_git_pass(git_checkout_index(g_repo, g_index, &opts));
+
+	ensure_workdir_oid("df-1/file", CONFLICTING_THEIRS_OID);
+	ensure_workdir_oid("df-1~_leading", CONFLICTING_OURS_OID);
+	ensure_workdir_oid("df-2/file", CONFLICTING_OURS_OID);
+	ensure_workdir_oid("df-2~", CONFLICTING_THEIRS_OID);
+}
+
+void test_checkout_conflict__directory_file_with_long_label(void)
+{
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+	const git_error *err;
+	char label[301];
+
+	struct checkout_index_entry checkout_index_entries[] = {
+		{ 0100644, CONFLICTING_ANCESTOR_OID, 1, "df-1" },
+		{ 0100644, CONFLICTING_OURS_OID, 2, "df-1" },
+		{ 0100644, CONFLICTING_THEIRS_OID, 0, "df-1/file" },
+	};
+
+	memset(label, 'a', sizeof(label) - 1);
+	label[sizeof(label) - 1] = '\0';
+
+	opts.our_label = label;
+
+	create_index(checkout_index_entries, 3);
+	cl_git_pass(git_index_write(g_index));
+
 	cl_git_fail(git_checkout_index(g_repo, g_index, &opts));
 
-	cl_assert(!git_fs_path_exists(TEST_REPO_PATH "/git~1"));
+	cl_assert((err = git_error_last()) != NULL);
+	cl_assert(err->klass == GIT_ERROR_OS ||
+		err->klass == GIT_ERROR_FILESYSTEM);
+	cl_assert(strstr(err->message, "df-1~aaaa") != NULL);
 }
 
 void test_checkout_conflict__link_file(void)
@@ -813,6 +974,60 @@ void test_checkout_conflict__renames_with_separators_in_labels(void)
 		0100644, "b42712cfe99a1a500b2a51fe984e0b8a7702ba11");
 
 	ensure_workdir("7-both-renamed.txt~.._.._.._escaped",
+		0100644, "b69fe837e4cecfd4c9a40cdca7c138468687df07");
+}
+
+void test_checkout_conflict__renames_skip_link_at_side_file(void)
+{
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+	struct stat st;
+	bool escaped;
+
+	struct checkout_index_entry checkout_index_entries[] = {
+		{ 0100644, "b42712cfe99a1a500b2a51fe984e0b8a7702ba11", 1, "7-both-renamed-side-1.txt" },
+		{ 0100644, "b42712cfe99a1a500b2a51fe984e0b8a7702ba11", 3, "7-both-renamed-side-1.txt" },
+		{ 0100644, "b69fe837e4cecfd4c9a40cdca7c138468687df07", 1, "7-both-renamed-side-2.txt" },
+		{ 0100644, "b69fe837e4cecfd4c9a40cdca7c138468687df07", 2, "7-both-renamed-side-2.txt" },
+		{ 0100644, "b42712cfe99a1a500b2a51fe984e0b8a7702ba11", 2, "7-both-renamed.txt" },
+		{ 0100644, "b69fe837e4cecfd4c9a40cdca7c138468687df07", 3, "7-both-renamed.txt" }
+	};
+
+	struct checkout_name_entry checkout_name_entries[] = {
+		{
+			"7-both-renamed-side-1.txt",
+			"7-both-renamed.txt",
+			"7-both-renamed-side-1.txt"
+		},
+		{
+			"7-both-renamed-side-2.txt",
+			"7-both-renamed-side-2.txt",
+			"7-both-renamed.txt"
+		}
+	};
+
+	if (!git_fs_path_supports_symlinks(TEST_REPO_PATH "/link-test"))
+		cl_skip();
+
+	create_index(checkout_index_entries, 6);
+	create_index_names(checkout_name_entries, 2);
+	cl_git_pass(git_index_write(g_index));
+
+	cl_must_pass(p_symlink("../outside_target",
+		TEST_REPO_PATH "/7-both-renamed.txt~theirs"));
+
+	cl_git_pass(git_checkout_index(g_repo, g_index, &opts));
+
+	escaped = git_fs_path_exists("outside_target");
+	if (escaped)
+		p_unlink("outside_target");
+	cl_assert(!escaped);
+
+	cl_must_pass(p_lstat(TEST_REPO_PATH "/7-both-renamed.txt~theirs", &st));
+	cl_assert(S_ISLNK(st.st_mode));
+
+	ensure_workdir("7-both-renamed.txt~ours",
+		0100644, "b42712cfe99a1a500b2a51fe984e0b8a7702ba11");
+	ensure_workdir("7-both-renamed.txt~theirs_0",
 		0100644, "b69fe837e4cecfd4c9a40cdca7c138468687df07");
 }
 
