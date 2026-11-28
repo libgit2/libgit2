@@ -574,3 +574,42 @@ void test_revert_workdir__merge_second_parent(void)
 
 	git_commit_free(head);
 }
+
+void test_revert_workdir__conflict_label_is_flattened(void)
+{
+	git_commit *ours = NULL, *reverted = NULL;
+	git_oid parent_id, ours_id, reverted_id;
+	git_str path = GIT_STR_INIT;
+	char reverted_str[8];
+	bool escaped;
+
+	merge__create_commit(&parent_id, repo, NULL,
+		"parent", "t", "payload\n");
+	merge__create_commit(&reverted_id, repo, &parent_id,
+		"../../../escaped", "s", "payload\n");
+	merge__create_commit(&ours_id, repo, &parent_id,
+		"ours", "t", "ours\n");
+
+	cl_git_pass(git_commit_lookup(&ours, repo, &ours_id));
+	cl_git_pass(git_reset(repo, (git_object *)ours, GIT_RESET_HARD, NULL));
+
+	cl_git_pass(git_commit_lookup(&reverted, repo, &reverted_id));
+	cl_git_pass(git_revert(repo, reverted, NULL));
+
+	escaped = git_fs_path_exists("escaped");
+	if (escaped)
+		p_unlink("escaped");
+	cl_assert(!escaped);
+
+	git_oid_tostr(reverted_str, sizeof(reverted_str), &reverted_id);
+	cl_git_pass(git_str_printf(&path,
+		TEST_REPO_PATH "/t~parent of %s... .._.._.._escaped",
+		reverted_str));
+
+	cl_assert_equal_file("payload\n", 0, path.ptr);
+	cl_assert_equal_file("ours\n", 0, TEST_REPO_PATH "/t~HEAD");
+
+	git_str_dispose(&path);
+	git_commit_free(reverted);
+	git_commit_free(ours);
+}

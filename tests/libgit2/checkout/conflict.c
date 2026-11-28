@@ -366,6 +366,98 @@ void test_checkout_conflict__directory_file_with_custom_labels(void)
 	ensure_workdir_oid("df-4/file", CONFLICTING_THEIRS_OID);
 }
 
+void test_checkout_conflict__directory_file_with_separators_in_labels(void)
+{
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+	bool escaped;
+
+	struct checkout_index_entry checkout_index_entries[] = {
+		{ 0100644, CONFLICTING_ANCESTOR_OID, 1, "df-1" },
+		{ 0100644, CONFLICTING_OURS_OID, 2, "df-1" },
+		{ 0100644, CONFLICTING_THEIRS_OID, 0, "df-1/file" },
+
+		{ 0100644, CONFLICTING_ANCESTOR_OID, 1, "df-2" },
+		{ 0100644, CONFLICTING_THEIRS_OID, 3, "df-2" },
+		{ 0100644, CONFLICTING_OURS_OID, 0, "df-2/file" },
+	};
+
+	opts.our_label = "feature/ours";
+	opts.their_label = "../../../escaped";
+
+	create_index(checkout_index_entries, 6);
+	cl_git_pass(git_index_write(g_index));
+
+	cl_git_pass(git_checkout_index(g_repo, g_index, &opts));
+
+	escaped = git_fs_path_exists("escaped");
+	if (escaped)
+		p_unlink("escaped");
+	cl_assert(!escaped);
+
+	ensure_workdir_oid("df-1/file", CONFLICTING_THEIRS_OID);
+	ensure_workdir_oid("df-1~feature_ours", CONFLICTING_OURS_OID);
+	ensure_workdir_oid("df-2/file", CONFLICTING_OURS_OID);
+	ensure_workdir_oid("df-2~.._.._.._escaped", CONFLICTING_THEIRS_OID);
+}
+
+void test_checkout_conflict__directory_file_with_windows_separators_in_labels(void)
+{
+#ifndef GIT_WIN32
+	cl_skip();
+#else
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+	bool escaped;
+
+	struct checkout_index_entry checkout_index_entries[] = {
+		{ 0100644, CONFLICTING_ANCESTOR_OID, 1, "df-1" },
+		{ 0100644, CONFLICTING_OURS_OID, 2, "df-1" },
+		{ 0100644, CONFLICTING_THEIRS_OID, 0, "df-1/file" },
+
+		{ 0100644, CONFLICTING_ANCESTOR_OID, 1, "df-2" },
+		{ 0100644, CONFLICTING_THEIRS_OID, 3, "df-2" },
+		{ 0100644, CONFLICTING_OURS_OID, 0, "df-2/file" },
+	};
+
+	opts.our_label = "a\\..\\..\\..\\escaped";
+	opts.their_label = "why?:stream.";
+
+	create_index(checkout_index_entries, 6);
+	cl_git_pass(git_index_write(g_index));
+
+	cl_git_pass(git_checkout_index(g_repo, g_index, &opts));
+
+	escaped = git_fs_path_exists("escaped");
+	if (escaped)
+		p_unlink("escaped");
+	cl_assert(!escaped);
+
+	ensure_workdir_oid("df-1/file", CONFLICTING_THEIRS_OID);
+	ensure_workdir_oid("df-1~a_.._.._.._escaped", CONFLICTING_OURS_OID);
+	ensure_workdir_oid("df-2/file", CONFLICTING_OURS_OID);
+	ensure_workdir_oid("df-2~why__stream_", CONFLICTING_THEIRS_OID);
+#endif
+}
+
+void test_checkout_conflict__directory_file_rejects_invalid_suffixed_path(void)
+{
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+
+	struct checkout_index_entry checkout_index_entries[] = {
+		{ 0100644, CONFLICTING_ANCESTOR_OID, 1, "git" },
+		{ 0100644, CONFLICTING_OURS_OID, 2, "git" },
+		{ 0100644, CONFLICTING_THEIRS_OID, 0, "git/file" },
+	};
+
+	opts.our_label = "1";
+
+	create_index(checkout_index_entries, 3);
+	cl_git_pass(git_index_write(g_index));
+
+	cl_git_fail(git_checkout_index(g_repo, g_index, &opts));
+
+	cl_assert(!git_fs_path_exists(TEST_REPO_PATH "/git~1"));
+}
+
 void test_checkout_conflict__link_file(void)
 {
 	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
@@ -686,6 +778,54 @@ void test_checkout_conflict__renames(void)
 		0100644, "b42712cfe99a1a500b2a51fe984e0b8a7702ba11");
 
 	ensure_workdir("7-both-renamed.txt~theirs",
+		0100644, "b69fe837e4cecfd4c9a40cdca7c138468687df07");
+}
+
+void test_checkout_conflict__renames_with_separators_in_labels(void)
+{
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+	bool escaped;
+
+	struct checkout_index_entry checkout_index_entries[] = {
+		{ 0100644, "b42712cfe99a1a500b2a51fe984e0b8a7702ba11", 1, "7-both-renamed-side-1.txt" },
+		{ 0100644, "b42712cfe99a1a500b2a51fe984e0b8a7702ba11", 3, "7-both-renamed-side-1.txt" },
+		{ 0100644, "b69fe837e4cecfd4c9a40cdca7c138468687df07", 1, "7-both-renamed-side-2.txt" },
+		{ 0100644, "b69fe837e4cecfd4c9a40cdca7c138468687df07", 2, "7-both-renamed-side-2.txt" },
+		{ 0100644, "b42712cfe99a1a500b2a51fe984e0b8a7702ba11", 2, "7-both-renamed.txt" },
+		{ 0100644, "b69fe837e4cecfd4c9a40cdca7c138468687df07", 3, "7-both-renamed.txt" }
+	};
+
+	struct checkout_name_entry checkout_name_entries[] = {
+		{
+			"7-both-renamed-side-1.txt",
+			"7-both-renamed.txt",
+			"7-both-renamed-side-1.txt"
+		},
+		{
+			"7-both-renamed-side-2.txt",
+			"7-both-renamed-side-2.txt",
+			"7-both-renamed.txt"
+		}
+	};
+
+	opts.our_label = "feature/ours";
+	opts.their_label = "../../../escaped";
+
+	create_index(checkout_index_entries, 6);
+	create_index_names(checkout_name_entries, 2);
+	cl_git_pass(git_index_write(g_index));
+
+	cl_git_pass(git_checkout_index(g_repo, g_index, &opts));
+
+	escaped = git_fs_path_exists("escaped");
+	if (escaped)
+		p_unlink("escaped");
+	cl_assert(!escaped);
+
+	ensure_workdir("7-both-renamed.txt~feature_ours",
+		0100644, "b42712cfe99a1a500b2a51fe984e0b8a7702ba11");
+
+	ensure_workdir("7-both-renamed.txt~.._.._.._escaped",
 		0100644, "b69fe837e4cecfd4c9a40cdca7c138468687df07");
 }
 
