@@ -73,6 +73,16 @@ void merge__create_commit(
 	const char *path,
 	const char *content);
 
+void merge__create_commit_with_link(
+	git_oid *out,
+	git_repository *repo,
+	const git_oid *parent_id,
+	const char *message,
+	const char *path,
+	const char *content,
+	const char *link_path,
+	const char *link_target);
+
 void merge__dump_names(git_index *index);
 void merge__dump_index_entries(git_vector *index_entries);
 void merge__dump_reuc(git_index *index);

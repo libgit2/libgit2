@@ -1273,26 +1273,48 @@ static int checkout_get_remove_conflicts(
 	return checkout_conflicts_foreach(data, data->index, workdir, pathspec, checkout_conflict_append_remove, data);
 }
 
+GIT_INLINE(bool) checkout_path_is_valid(
+	git_repository *repo,
+	const char *path,
+	uint16_t mode)
+{
+	return git_path_is_valid(repo, path, mode,
+		GIT_PATH_REJECT_WORKDIR_DEFAULTS);
+}
+
+static int checkout_verify_path(
+	git_repository *repo,
+	const char *path,
+	uint16_t mode,
+	bool removal)
+{
+	if (checkout_path_is_valid(repo, path, mode))
+		return 0;
+
+	if (removal)
+		git_error_set(GIT_ERROR_CHECKOUT,
+			"cannot remove invalid path '%s'", path);
+	else
+		git_error_set(GIT_ERROR_CHECKOUT,
+			"cannot checkout to invalid path '%s'", path);
+
+	return -1;
+}
+
 static int checkout_verify_paths(
 	git_repository *repo,
 	int action,
 	git_diff_delta *delta)
 {
-	unsigned int flags = GIT_PATH_REJECT_WORKDIR_DEFAULTS;
+	if ((action & CHECKOUT_ACTION__REMOVE) &&
+	    checkout_verify_path(repo, delta->old_file.path,
+			delta->old_file.mode, true) < 0)
+		return -1;
 
-	if (action & CHECKOUT_ACTION__REMOVE) {
-		if (!git_path_is_valid(repo, delta->old_file.path, delta->old_file.mode, flags)) {
-			git_error_set(GIT_ERROR_CHECKOUT, "cannot remove invalid path '%s'", delta->old_file.path);
-			return -1;
-		}
-	}
-
-	if (action & ~CHECKOUT_ACTION__REMOVE) {
-		if (!git_path_is_valid(repo, delta->new_file.path, delta->new_file.mode, flags)) {
-			git_error_set(GIT_ERROR_CHECKOUT, "cannot checkout to invalid path '%s'", delta->new_file.path);
-			return -1;
-		}
-	}
+	if ((action & ~CHECKOUT_ACTION__REMOVE) &&
+	    checkout_verify_path(repo, delta->new_file.path,
+			delta->new_file.mode, false) < 0)
+		return -1;
 
 	return 0;
 }
@@ -1525,7 +1547,8 @@ static int blob_content_to_file(
 	git_blob *blob,
 	const char *path,
 	const char *hint_path,
-	mode_t entry_filemode)
+	mode_t entry_filemode,
+	bool create_new)
 {
 	int flags = data->opts.file_open_flags;
 	mode_t file_mode = data->opts.file_mode ?
@@ -1544,6 +1567,8 @@ static int blob_content_to_file(
 
 	if (flags <= 0)
 		flags = O_CREAT | O_TRUNC | O_WRONLY;
+	if (create_new)
+		flags = (flags & ~O_TRUNC) | O_CREAT | O_EXCL;
 	if (!(mode = file_mode))
 		mode = GIT_FILEMODE_BLOB;
 
@@ -1756,7 +1781,8 @@ static int checkout_write_content(
 	const char *full_path,
 	const char *hint_path,
 	unsigned int mode,
-	struct stat *st)
+	struct stat *st,
+	bool create_new)
 {
 	int error = 0;
 	git_blob *blob;
@@ -1767,7 +1793,8 @@ static int checkout_write_content(
 	if (S_ISLNK(mode))
 		error = blob_content_to_link(data, st, blob, full_path);
 	else
-		error = blob_content_to_file(data, st, blob, full_path, hint_path, mode);
+		error = blob_content_to_file(data, st, blob, full_path,
+			hint_path, mode, create_new);
 
 	git_blob_free(blob);
 
@@ -1805,7 +1832,8 @@ static int checkout_blob(
 	}
 
 	error = checkout_write_content(
-		data, &file->id, fullpath->ptr, file->path, file->mode, &st);
+		data, &file->id, fullpath->ptr, file->path, file->mode, &st,
+		false);
 
 	/* update the index unless prevented */
 	if (!error && (data->strategy & GIT_CHECKOUT_DONT_UPDATE_INDEX) == 0)
@@ -2010,22 +2038,6 @@ static int conflict_entry_name(
 	return 0;
 }
 
-static int checkout_verify_conflict_path(
-	checkout_data *data,
-	const char *path,
-	uint16_t mode)
-{
-	unsigned int flags = GIT_PATH_REJECT_WORKDIR_DEFAULTS;
-
-	if (!git_path_is_valid(data->repo, path, mode, flags)) {
-		git_error_set(GIT_ERROR_CHECKOUT,
-			"cannot checkout to invalid path '%s'", path);
-		return -1;
-	}
-
-	return 0;
-}
-
 GIT_INLINE(bool) checkout_label_char_is_flattened(char c)
 {
 	if (c == '/')
@@ -2088,7 +2100,36 @@ static int checkout_path_suffixed(
 	}
 #endif
 
-	while (git_fs_path_exists(git_str_cstr(path)) && i < INT_MAX) {
+	while (i < INT_MAX) {
+		struct stat st;
+		bool exists;
+
+		if ((error = git_path_validate_str_length(data->repo, path)) < 0)
+			return error;
+
+		data->perfdata.stat_calls++;
+
+		if (p_lstat(path->ptr, &st) == 0) {
+			exists = true;
+		} else if (errno == ENOENT || errno == ENOTDIR) {
+			exists = false;
+		} else {
+			git_error_set(GIT_ERROR_OS,
+				"failed to stat '%s'", path->ptr);
+			return -1;
+		}
+
+		if (!exists) {
+			if (checkout_path_is_valid(data->repo,
+					path->ptr + relative_start, mode))
+				return 0;
+
+			/* Only the name itself can be fixed by a suffix */
+			if (i > 0)
+				return checkout_verify_path(data->repo,
+					path->ptr + relative_start, mode, false);
+		}
+
 		git_str_truncate(path, path_len);
 
 		if ((error = git_str_putc(path, '_')) < 0 ||
@@ -2098,18 +2139,10 @@ static int checkout_path_suffixed(
 		i++;
 	}
 
-	if (i == INT_MAX) {
-		git_str_truncate(path, path_len);
+	git_str_truncate(path, path_len);
 
-		git_error_set(GIT_ERROR_CHECKOUT, "could not write '%s': working directory file exists", path->ptr);
-		return GIT_EEXISTS;
-	}
-
-	if ((error = git_path_validate_str_length(data->repo, path)) < 0)
-		return error;
-
-	return checkout_verify_conflict_path(data,
-		path->ptr + relative_start, mode);
+	git_error_set(GIT_ERROR_CHECKOUT, "could not write '%s': working directory file exists", path->ptr);
+	return GIT_EEXISTS;
 }
 
 static int checkout_write_entry(
@@ -2120,6 +2153,7 @@ static int checkout_write_entry(
 	const char *hint_path = NULL, *suffix;
 	git_str *fullpath;
 	struct stat st;
+	bool suffixed = false;
 	int error;
 
 	GIT_ASSERT(side == conflict->ours || side == conflict->theirs);
@@ -2128,6 +2162,7 @@ static int checkout_write_entry(
 		return -1;
 
 	if ((conflict->name_collision || conflict->directoryfile) &&
+		!S_ISGITLINK(side->mode) &&
 		(data->strategy & GIT_CHECKOUT_USE_OURS) == 0 &&
 		(data->strategy & GIT_CHECKOUT_USE_THEIRS) == 0) {
 
@@ -2138,9 +2173,11 @@ static int checkout_write_entry(
 			suffix = data->opts.their_label ? data->opts.their_label :
 				"theirs";
 
-		if (checkout_path_suffixed(fullpath, data->target_len,
-				data, suffix, side->mode) < 0)
-			return -1;
+		if ((error = checkout_path_suffixed(fullpath,
+				data->target_len, data, suffix, side->mode)) < 0)
+			return error;
+
+		suffixed = true;
 	}
 
 	hint_path = side->path;
@@ -2151,7 +2188,8 @@ static int checkout_write_entry(
 
 	if (!S_ISGITLINK(side->mode))
 		return checkout_write_content(data,
-					      &side->id, fullpath->ptr, hint_path, side->mode, &st);
+					      &side->id, fullpath->ptr, hint_path, side->mode, &st,
+					      suffixed);
 
 	return 0;
 }
@@ -2175,7 +2213,6 @@ static int checkout_merge_path(
 	git_merge_file_result *result)
 {
 	const char *our_label_raw, *their_label_raw, *suffix;
-	size_t path_len, relative_start;
 	int error = 0;
 
 	if ((error = git_str_joinpath(out, data->opts.target_directory, result->path)) < 0 ||
@@ -2191,11 +2228,7 @@ static int checkout_merge_path(
 	their_label_raw = data->opts.their_label ? data->opts.their_label : "theirs";
 	suffix = strcmp(result->path, conflict->ours->path) == 0 ? our_label_raw : their_label_raw;
 
-	path_len = strlen(result->path);
-	relative_start = git_str_len(out) > path_len ?
-		git_str_len(out) - path_len : 0;
-
-	if ((error = checkout_path_suffixed(out, relative_start,
+	if ((error = checkout_path_suffixed(out, data->target_len,
 			data, suffix, result->mode)) < 0)
 		return error;
 
