@@ -97,6 +97,7 @@ void test_checkout_symlinkparents__cleanup(void)
 	link_tree = NULL;
 
 	/* clar cannot remove dangling directory symlinks on Windows */
+	remove_link(REPO_PATH "/h/lnk");
 	remove_link(REPO_PATH "/h");
 	remove_link(REPO_PATH "/d/h");
 	remove_link(EXPORT_PATH "/h");
