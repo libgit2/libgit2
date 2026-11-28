@@ -776,3 +776,47 @@ void test_merge_workdir_simple__binary(void)
 	git_annotated_commit_free(their_head);
 	git_commit_free(our_commit);
 }
+
+void test_merge_workdir_simple__conflict_labels_are_flattened(void)
+{
+	git_checkout_options checkout_opts = GIT_CHECKOUT_OPTIONS_INIT;
+	git_reference *ours_ref, *theirs_ref;
+	git_annotated_commit *theirs_head;
+	git_commit *ours;
+	git_oid base_id, ours_id, theirs_id;
+
+	merge__create_commit(&base_id, repo, NULL,
+		"base", "s", "payload\n");
+	merge__create_commit(&theirs_id, repo, &base_id,
+		"theirs", "t", "payload\n");
+	merge__create_commit(&ours_id, repo, &base_id,
+		"ours", "t", "ours\n");
+
+	cl_git_pass(git_reference_create(&ours_ref, repo,
+		"refs/heads/feature/ours", &ours_id, 0, NULL));
+	cl_git_pass(git_reference_create(&theirs_ref, repo,
+		"refs/heads/feature/x", &theirs_id, 0, NULL));
+
+	cl_git_pass(git_repository_set_head(repo, "refs/heads/feature/ours"));
+	cl_git_pass(git_commit_lookup(&ours, repo, &ours_id));
+	cl_git_pass(git_reset(repo, (git_object *)ours, GIT_RESET_HARD, NULL));
+
+	cl_git_pass(git_annotated_commit_from_ref(&theirs_head,
+		repo, theirs_ref));
+
+	checkout_opts.their_label = "origin/feature/x";
+
+	cl_git_pass(git_merge(repo,
+		(const git_annotated_commit **)&theirs_head, 1,
+		NULL, &checkout_opts));
+
+	cl_assert(!git_fs_path_exists(TEST_REPO_PATH "/t~origin"));
+	cl_assert_equal_file("ours\n", 0, TEST_REPO_PATH "/t~HEAD");
+	cl_assert_equal_file("payload\n", 0,
+		TEST_REPO_PATH "/t~origin_feature_x");
+
+	git_annotated_commit_free(theirs_head);
+	git_commit_free(ours);
+	git_reference_free(theirs_ref);
+	git_reference_free(ours_ref);
+}
