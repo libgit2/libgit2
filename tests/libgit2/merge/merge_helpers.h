@@ -65,6 +65,20 @@ int merge_test_reuc(git_index *index, const struct merge_reuc_entry expected[], 
 
 int merge_test_workdir(git_repository *repo, const struct merge_index_entry expected[], size_t expected_len);
 
+struct merge_commit_entry {
+	const char *path;
+	const char *content;
+	git_filemode_t mode;
+};
+
+void merge__create_commit_entries(
+	git_oid *out,
+	git_repository *repo,
+	const git_oid *parent_id,
+	const char *message,
+	const struct merge_commit_entry *entries,
+	size_t entries_len);
+
 void merge__create_commit(
 	git_oid *out,
 	git_repository *repo,

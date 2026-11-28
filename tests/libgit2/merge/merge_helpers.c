@@ -364,49 +364,41 @@ int merge_test_workdir(git_repository *repo, const struct merge_index_entry expe
 	return 1;
 }
 
-void merge__create_commit(
+void merge__create_commit_entries(
 	git_oid *out,
 	git_repository *repo,
 	const git_oid *parent_id,
 	const char *message,
-	const char *path,
-	const char *content)
+	const struct merge_commit_entry *entries,
+	size_t entries_len)
 {
-	merge__create_commit_with_link(out, repo, parent_id, message,
-		path, content, NULL, NULL);
-}
-
-void merge__create_commit_with_link(
-	git_oid *out,
-	git_repository *repo,
-	const git_oid *parent_id,
-	const char *message,
-	const char *path,
-	const char *content,
-	const char *link_path,
-	const char *link_target)
-{
+	git_tree_update *updates;
 	git_treebuilder *builder;
 	git_signature *signature;
 	git_commit *parent = NULL;
 	const git_commit *parents[1];
-	git_tree *tree;
-	git_oid blob_id, tree_id;
+	git_tree *empty, *tree;
+	git_oid empty_id, tree_id;
+	size_t i;
 
-	cl_git_pass(git_blob_create_from_buffer(&blob_id, repo,
-		content, strlen(content)));
+	updates = git__calloc(entries_len, sizeof(git_tree_update));
+	cl_assert(updates);
+
+	for (i = 0; i < entries_len; i++) {
+		cl_git_pass(git_blob_create_from_buffer(&updates[i].id, repo,
+			entries[i].content, strlen(entries[i].content)));
+
+		updates[i].action = GIT_TREE_UPDATE_UPSERT;
+		updates[i].filemode = entries[i].mode;
+		updates[i].path = entries[i].path;
+	}
 
 	cl_git_pass(git_treebuilder_new(&builder, repo, NULL));
-	cl_git_pass(git_treebuilder_insert(NULL, builder, path,
-		&blob_id, GIT_FILEMODE_BLOB));
+	cl_git_pass(git_treebuilder_write(&empty_id, builder));
+	cl_git_pass(git_tree_lookup(&empty, repo, &empty_id));
 
-	if (link_path) {
-		cl_git_pass(git_blob_create_from_buffer(&blob_id, repo,
-			link_target, strlen(link_target)));
-		cl_git_pass(git_treebuilder_insert(NULL, builder, link_path,
-			&blob_id, GIT_FILEMODE_LINK));
-	}
-	cl_git_pass(git_treebuilder_write(&tree_id, builder));
+	cl_git_pass(git_tree_create_updated(&tree_id, repo, empty,
+		entries_len, updates));
 	cl_git_pass(git_tree_lookup(&tree, repo, &tree_id));
 
 	if (parent_id) {
@@ -423,5 +415,48 @@ void merge__create_commit_with_link(
 	git_signature_free(signature);
 	git_commit_free(parent);
 	git_tree_free(tree);
+	git_tree_free(empty);
 	git_treebuilder_free(builder);
+	git__free(updates);
+}
+
+void merge__create_commit(
+	git_oid *out,
+	git_repository *repo,
+	const git_oid *parent_id,
+	const char *message,
+	const char *path,
+	const char *content)
+{
+	struct merge_commit_entry entries[1];
+
+	entries[0].path = path;
+	entries[0].content = content;
+	entries[0].mode = GIT_FILEMODE_BLOB;
+
+	merge__create_commit_entries(out, repo, parent_id, message,
+		entries, 1);
+}
+
+void merge__create_commit_with_link(
+	git_oid *out,
+	git_repository *repo,
+	const git_oid *parent_id,
+	const char *message,
+	const char *path,
+	const char *content,
+	const char *link_path,
+	const char *link_target)
+{
+	struct merge_commit_entry entries[2];
+
+	entries[0].path = path;
+	entries[0].content = content;
+	entries[0].mode = GIT_FILEMODE_BLOB;
+	entries[1].path = link_path;
+	entries[1].content = link_target;
+	entries[1].mode = GIT_FILEMODE_LINK;
+
+	merge__create_commit_entries(out, repo, parent_id, message,
+		entries, 2);
 }
