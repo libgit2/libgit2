@@ -74,6 +74,9 @@ typedef struct {
 	git_checkout_perfdata perfdata;
 	git_hashset_str mkdir_pathcache;
 	git_attr_session attr_session;
+	git_vector tracked_names;
+	bool tracked_names_loaded;
+	bool tracked_names_icase;
 } checkout_data;
 
 typedef struct {
@@ -2093,38 +2096,117 @@ GIT_INLINE(bool) checkout_label_char_is_flattened(char c)
 	return false;
 }
 
-static bool checkout_index_has_path(git_index *index, const char *path)
+static int checkout_tracked_cmp(const void *a, const void *b)
 {
-	const git_index_entry *entry;
-	size_t path_len = strlen(path), pos;
-	int (*cmp)(const char *, const char *, size_t);
-
-	if (!index)
-		return false;
-
-	cmp = index->ignore_case ? git__strncasecmp : strncmp;
-
-	git_index__find_pos(&pos, index, path, path_len, GIT_INDEX_STAGE_ANY);
-
-	while ((entry = git_index_get_byindex(index, pos++)) != NULL) {
-		if (cmp(entry->path, path, path_len) != 0)
-			break;
-
-		if (entry->path[path_len] == '\0' ||
-		    entry->path[path_len] == '/')
-			return true;
-	}
-
-	return false;
+	return strcmp(a, b);
 }
 
-static bool checkout_path_is_tracked(checkout_data *data, const char *path)
+static int checkout_tracked_add_index(
+	checkout_data *data, git_index *index)
+{
+	const git_index_entry *entry;
+	size_t i, j, len;
+	char *name;
+
+	for (i = 0; (entry = git_index_get_byindex(index, i)) != NULL; i++) {
+		len = strlen(entry->path);
+
+		if ((name = git__malloc(len + 1)) == NULL)
+			return -1;
+
+		for (j = 0; j < len; j++)
+			name[j] = data->tracked_names_icase ?
+				(char)git__tolower(entry->path[j]) : entry->path[j];
+		name[len] = '\0';
+
+		if (git_vector_insert(&data->tracked_names, name) < 0) {
+			git__free(name);
+			return -1;
+		}
+	}
+
+	return 0;
+}
+
+/*
+ * Collect the paths that this checkout knows about, in every index
+ * and at every stage. Case is folded once for the whole checkout,
+ * if any of the indexes or the configuration ignore case, instead of
+ * trusting the flag on each index: the in-memory index that a merge
+ * checks out doesn't carry core.ignorecase.
+ */
+static int checkout_tracked_names_load(checkout_data *data)
 {
 	git_index *target = git_iterator_index(data->target);
+	int ignorecase = 0;
 
-	return checkout_index_has_path(target, path) ||
-	       (data->index != target &&
-	        checkout_index_has_path(data->index, path));
+	if (data->tracked_names_loaded)
+		return 0;
+
+	if (git_repository__configmap_lookup(&ignorecase,
+			data->repo, GIT_CONFIGMAP_IGNORECASE) < 0) {
+		git_error_clear();
+		ignorecase = 0;
+	}
+
+	data->tracked_names_icase = ignorecase ||
+		git_iterator_ignore_case(data->target) ||
+		(target && target->ignore_case) ||
+		(data->index && data->index->ignore_case);
+
+	if (git_vector_init(&data->tracked_names, 0, checkout_tracked_cmp) < 0)
+		return -1;
+
+	data->tracked_names_loaded = true;
+
+	if (target && checkout_tracked_add_index(data, target) < 0)
+		return -1;
+
+	if (data->index && data->index != target &&
+	    checkout_tracked_add_index(data, data->index) < 0)
+		return -1;
+
+	git_vector_sort(&data->tracked_names);
+	return 0;
+}
+
+static int checkout_path_is_tracked(
+	bool *tracked, checkout_data *data, const char *path)
+{
+	size_t path_len = strlen(path), pos, i;
+	const char *name;
+	char *key;
+	int error;
+
+	*tracked = false;
+
+	if ((error = checkout_tracked_names_load(data)) < 0)
+		return error;
+
+	if ((key = git__malloc(path_len + 1)) == NULL)
+		return -1;
+
+	for (i = 0; i < path_len; i++)
+		key[i] = data->tracked_names_icase ?
+			(char)git__tolower(path[i]) : path[i];
+	key[path_len] = '\0';
+
+	git_vector_bsearch(&pos, &data->tracked_names, key);
+
+	for (; pos < data->tracked_names.length; pos++) {
+		name = git_vector_get(&data->tracked_names, pos);
+
+		if (strncmp(name, key, path_len) != 0)
+			break;
+
+		if (name[path_len] == '\0' || name[path_len] == '/') {
+			*tracked = true;
+			break;
+		}
+	}
+
+	git__free(key);
+	return 0;
 }
 
 static int checkout_path_suffixed(
@@ -2140,12 +2222,12 @@ static int checkout_path_suffixed(
 	GIT_ASSERT(relative_start <= git_str_len(path));
 
 	if ((error = git_str_putc(path, '~')) < 0)
-		return -1;
+		return error;
 
 	suffix_start = git_str_len(path);
 
 	if ((error = git_str_puts(path, suffix)) < 0)
-		return -1;
+		return error;
 
 	path_len = git_str_len(path);
 
@@ -2168,21 +2250,23 @@ static int checkout_path_suffixed(
 		struct stat st;
 		bool taken;
 
-		if ((error = git_path_validate_str_length(data->repo, path)) < 0)
+		if ((error = git_path_validate_str_length(data->repo, path)) < 0 ||
+		    (error = checkout_path_is_tracked(&taken, data,
+				path->ptr + relative_start)) < 0)
 			return error;
 
-		data->perfdata.stat_calls++;
+		if (!taken) {
+			data->perfdata.stat_calls++;
 
-		if (checkout_path_is_tracked(data, path->ptr + relative_start)) {
-			taken = true;
-		} else if (p_lstat(path->ptr, &st) == 0) {
-			taken = true;
-		} else if (errno == ENOENT || errno == ENOTDIR) {
-			taken = false;
-		} else {
-			git_error_set(GIT_ERROR_OS,
-				"failed to stat '%s'", path->ptr);
-			return -1;
+			if (p_lstat(path->ptr, &st) == 0) {
+				taken = true;
+			} else if (errno == ENOENT || errno == ENOTDIR) {
+				taken = false;
+			} else {
+				git_error_set(GIT_ERROR_OS,
+					"failed to stat '%s'", path->ptr);
+				return -1;
+			}
 		}
 
 		if (!taken) {
@@ -2591,6 +2675,7 @@ static void checkout_data_clear(checkout_data *data)
 	data->index = NULL;
 
 	git_hashset_str_dispose(&data->mkdir_pathcache);
+	git_vector_dispose_deep(&data->tracked_names);
 
 	git_attr_session__free(&data->attr_session);
 }

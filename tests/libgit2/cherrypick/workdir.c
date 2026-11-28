@@ -40,6 +40,9 @@ void test_cherrypick_workdir__cleanup(void)
 	remove_link(TEST_REPO_PATH "/t~HEAD");
 	remove_link(TEST_REPO_PATH "/t~HEAD.lock");
 	remove_link(TEST_REPO_PATH "/a~HEAD_0");
+	remove_link(TEST_REPO_PATH "/a");
+	remove_link(TEST_REPO_PATH "/B");
+	remove_link(TEST_REPO_PATH "/B~HEAD_0");
 
 	if (git_fs_path_exists("outside_target"))
 		p_unlink("outside_target");
@@ -645,6 +648,9 @@ void test_cherrypick_workdir__side_file_skips_conflicted_path(void)
 		{ "s", "s\n", GIT_FILEMODE_BLOB },
 	};
 
+	if (!git_fs_path_supports_symlinks(TEST_REPO_PATH "/link-test"))
+		cl_skip();
+
 	cherrypick_entries(base, 2, ours, 2, theirs, 3);
 
 	escaped = git_fs_path_exists("outside_target");
@@ -672,6 +678,9 @@ void test_cherrypick_workdir__side_file_skips_conflicted_directory(void)
 		{ "a~HEAD/x", "evil\n", GIT_FILEMODE_BLOB },
 		{ "s", "s\n", GIT_FILEMODE_BLOB },
 	};
+
+	if (!git_fs_path_supports_symlinks(TEST_REPO_PATH "/link-test"))
+		cl_skip();
 
 	cl_must_pass(p_mkdir("outside_dir", 0777));
 
@@ -711,6 +720,9 @@ void test_cherrypick_workdir__merged_side_file_ignores_lock_name(void)
 		{ "x", LOCK_BASE, GIT_FILEMODE_BLOB },
 	};
 
+	if (!git_fs_path_supports_symlinks(TEST_REPO_PATH "/link-test"))
+		cl_skip();
+
 	cherrypick_entries(base, 2, ours, 3, theirs, 2);
 
 	escaped = git_fs_path_exists("outside_target");
@@ -723,4 +735,41 @@ void test_cherrypick_workdir__merged_side_file_ignores_lock_name(void)
 	git_index_free(index);
 
 	cl_assert_equal_file(LOCK_BASE "ours\n", 0, TEST_REPO_PATH "/t~HEAD");
+}
+
+void test_cherrypick_workdir__side_file_skips_case_insensitive_path(void)
+{
+	git_config *cfg;
+	bool escaped;
+
+	struct merge_commit_entry base[] = {
+		{ "b~HEAD", "base\n", GIT_FILEMODE_BLOB },
+		{ "s", "s\n", GIT_FILEMODE_BLOB },
+	};
+	struct merge_commit_entry ours[] = {
+		{ "B", "../outside_target", GIT_FILEMODE_LINK },
+		{ "s", "s\n", GIT_FILEMODE_BLOB },
+	};
+	struct merge_commit_entry theirs[] = {
+		{ "B/f", "dir\n", GIT_FILEMODE_BLOB },
+		{ "b~HEAD", "evil\n", GIT_FILEMODE_BLOB },
+		{ "s", "s\n", GIT_FILEMODE_BLOB },
+	};
+
+	if (!git_fs_path_supports_symlinks(TEST_REPO_PATH "/link-test"))
+		cl_skip();
+
+	cl_git_pass(git_repository_config(&cfg, repo));
+	cl_git_pass(git_config_set_bool(cfg, "core.ignorecase", true));
+	git_config_free(cfg);
+
+	cherrypick_entries(base, 2, ours, 2, theirs, 3);
+
+	escaped = git_fs_path_exists("outside_target");
+	if (escaped)
+		p_unlink("outside_target");
+	cl_assert(!escaped);
+
+	cl_assert(path_lexists(TEST_REPO_PATH "/B~HEAD_0"));
+	cl_assert_equal_file("evil\n", 0, TEST_REPO_PATH "/b~HEAD");
 }
