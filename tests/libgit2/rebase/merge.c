@@ -3,6 +3,7 @@
 #include "git2/rebase.h"
 #include "posix.h"
 #include "signature.h"
+#include "../merge/merge_helpers.h"
 
 #include <fcntl.h>
 
@@ -850,6 +851,45 @@ void test_rebase_merge__with_directories(void)
 	git_annotated_commit_free(branch_head);
 	git_annotated_commit_free(upstream_head);
 	git_reference_free(branch_ref);
+	git_reference_free(upstream_ref);
+	git_rebase_free(rebase);
+}
+
+void test_rebase_merge__conflict_label_is_flattened(void)
+{
+	git_rebase *rebase;
+	git_reference *upstream_ref;
+	git_annotated_commit *branch_head, *upstream_head;
+	git_rebase_operation *rebase_operation;
+	git_oid base_id, ours_id, theirs_id;
+	bool escaped;
+
+	merge__create_commit(&base_id, repo, NULL,
+		"base", "s", "payload\n");
+	merge__create_commit(&theirs_id, repo, &base_id,
+		"../../../escaped", "t", "payload\n");
+	merge__create_commit(&ours_id, repo, &base_id,
+		"ours", "t", "ours\n");
+
+	cl_git_pass(git_reference_create(&upstream_ref, repo,
+		"refs/heads/feature/onto", &ours_id, 0, NULL));
+
+	cl_git_pass(git_annotated_commit_lookup(&branch_head, repo, &theirs_id));
+	cl_git_pass(git_annotated_commit_from_ref(&upstream_head, repo, upstream_ref));
+
+	cl_git_pass(git_rebase_init(&rebase, repo, branch_head, upstream_head, NULL, NULL));
+	cl_git_pass(git_rebase_next(&rebase_operation, rebase));
+
+	escaped = git_fs_path_exists("escaped");
+	if (escaped)
+		p_unlink("escaped");
+	cl_assert(!escaped);
+
+	cl_assert_equal_file("payload\n", 0, "rebase/t~.._.._.._escaped");
+	cl_assert_equal_file("ours\n", 0, "rebase/t~feature_onto");
+
+	git_annotated_commit_free(branch_head);
+	git_annotated_commit_free(upstream_head);
 	git_reference_free(upstream_ref);
 	git_rebase_free(rebase);
 }
