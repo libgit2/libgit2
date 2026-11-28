@@ -18,16 +18,35 @@ void test_cherrypick_workdir__initialize(void)
 	git_repository_index(&repo_index, repo);
 }
 
-void test_cherrypick_workdir__cleanup(void)
+static bool path_lexists(const char *path)
 {
 	struct stat st;
 
-	if (p_lstat(TEST_REPO_PATH "/t~HEAD", &st) == 0 &&
-	    S_ISLNK(st.st_mode))
-		p_unlink(TEST_REPO_PATH "/t~HEAD");
+	return (p_lstat(path, &st) == 0);
+}
+
+static void remove_link(const char *path)
+{
+	struct stat st;
+
+	/* Windows can only remove a directory link with rmdir */
+	if (p_lstat(path, &st) == 0 && S_ISLNK(st.st_mode) &&
+	    p_unlink(path) < 0)
+		p_rmdir(path);
+}
+
+void test_cherrypick_workdir__cleanup(void)
+{
+	remove_link(TEST_REPO_PATH "/t~HEAD");
+	remove_link(TEST_REPO_PATH "/t~HEAD.lock");
+	remove_link(TEST_REPO_PATH "/a~HEAD_0");
 
 	if (git_fs_path_exists("outside_target"))
 		p_unlink("outside_target");
+
+	if (git_fs_path_isdir("outside_dir"))
+		cl_git_pass(git_futils_rmdir_r("outside_dir", NULL,
+			GIT_RMDIR_REMOVE_FILES));
 
 	git_index_free(repo_index);
 	cl_git_sandbox_cleanup();
@@ -580,4 +599,128 @@ void test_cherrypick_workdir__conflict_skips_tracked_link_at_side_file(void)
 void test_cherrypick_workdir__conflict_skips_untracked_link_at_side_file(void)
 {
 	cherrypick_with_link_at_side_file(false);
+}
+
+static void cherrypick_entries(
+	const struct merge_commit_entry *base, size_t base_len,
+	const struct merge_commit_entry *ours, size_t ours_len,
+	const struct merge_commit_entry *theirs, size_t theirs_len)
+{
+	git_commit *ours_commit = NULL, *theirs_commit = NULL;
+	git_oid base_id, ours_id, theirs_id;
+
+	merge__create_commit_entries(&base_id, repo, NULL,
+		"base", base, base_len);
+	merge__create_commit_entries(&ours_id, repo, &base_id,
+		"ours", ours, ours_len);
+	merge__create_commit_entries(&theirs_id, repo, &base_id,
+		"theirs", theirs, theirs_len);
+
+	cl_git_pass(git_commit_lookup(&ours_commit, repo, &ours_id));
+	cl_git_pass(git_reset(repo, (git_object *)ours_commit,
+		GIT_RESET_HARD, NULL));
+
+	cl_git_pass(git_commit_lookup(&theirs_commit, repo, &theirs_id));
+	cl_git_pass(git_cherrypick(repo, theirs_commit, NULL));
+
+	git_commit_free(theirs_commit);
+	git_commit_free(ours_commit);
+}
+
+void test_cherrypick_workdir__side_file_skips_conflicted_path(void)
+{
+	bool escaped;
+
+	struct merge_commit_entry base[] = {
+		{ "a~HEAD", "base\n", GIT_FILEMODE_BLOB },
+		{ "s", "s\n", GIT_FILEMODE_BLOB },
+	};
+	struct merge_commit_entry ours[] = {
+		{ "a", "../outside_target", GIT_FILEMODE_LINK },
+		{ "s", "s\n", GIT_FILEMODE_BLOB },
+	};
+	struct merge_commit_entry theirs[] = {
+		{ "a/f", "dir\n", GIT_FILEMODE_BLOB },
+		{ "a~HEAD", "evil\n", GIT_FILEMODE_BLOB },
+		{ "s", "s\n", GIT_FILEMODE_BLOB },
+	};
+
+	cherrypick_entries(base, 2, ours, 2, theirs, 3);
+
+	escaped = git_fs_path_exists("outside_target");
+	if (escaped)
+		p_unlink("outside_target");
+	cl_assert(!escaped);
+
+	cl_assert_equal_file("dir\n", 0, TEST_REPO_PATH "/a/f");
+	cl_assert_equal_file("evil\n", 0, TEST_REPO_PATH "/a~HEAD");
+	cl_assert(path_lexists(TEST_REPO_PATH "/a~HEAD_0"));
+}
+
+void test_cherrypick_workdir__side_file_skips_conflicted_directory(void)
+{
+	struct merge_commit_entry base[] = {
+		{ "a~HEAD/x", "base\n", GIT_FILEMODE_BLOB },
+		{ "s", "s\n", GIT_FILEMODE_BLOB },
+	};
+	struct merge_commit_entry ours[] = {
+		{ "a", "../outside_dir", GIT_FILEMODE_LINK },
+		{ "s", "s\n", GIT_FILEMODE_BLOB },
+	};
+	struct merge_commit_entry theirs[] = {
+		{ "a/f", "dir\n", GIT_FILEMODE_BLOB },
+		{ "a~HEAD/x", "evil\n", GIT_FILEMODE_BLOB },
+		{ "s", "s\n", GIT_FILEMODE_BLOB },
+	};
+
+	cl_must_pass(p_mkdir("outside_dir", 0777));
+
+	cherrypick_entries(base, 2, ours, 2, theirs, 3);
+
+	cl_assert(git_fs_path_is_empty_dir("outside_dir"));
+
+	cl_assert_equal_file("dir\n", 0, TEST_REPO_PATH "/a/f");
+	cl_assert_equal_file("evil\n", 0, TEST_REPO_PATH "/a~HEAD/x");
+	cl_assert(path_lexists(TEST_REPO_PATH "/a~HEAD_0"));
+}
+
+#define LOCK_BASE \
+	"line one\nline two\nline three\nline four\n" \
+	"line five\nline six\nline seven\nline eight\n"
+#define LOCK_OTHER \
+	"alpha\nbravo\ncharlie\ndelta\n" \
+	"echo\nfoxtrot\ngolf\nhotel\n"
+
+void test_cherrypick_workdir__merged_side_file_ignores_lock_name(void)
+{
+	git_index *index;
+	const git_index_entry *entry;
+	bool escaped;
+
+	struct merge_commit_entry base[] = {
+		{ "x", LOCK_BASE, GIT_FILEMODE_BLOB },
+		{ "y", LOCK_OTHER, GIT_FILEMODE_BLOB },
+	};
+	struct merge_commit_entry ours[] = {
+		{ "t", LOCK_BASE "ours\n", GIT_FILEMODE_BLOB },
+		{ "t~HEAD.lock", "../outside_target", GIT_FILEMODE_LINK },
+		{ "y", LOCK_OTHER, GIT_FILEMODE_BLOB },
+	};
+	struct merge_commit_entry theirs[] = {
+		{ "t", LOCK_OTHER "theirs\n", GIT_FILEMODE_BLOB },
+		{ "x", LOCK_BASE, GIT_FILEMODE_BLOB },
+	};
+
+	cherrypick_entries(base, 2, ours, 3, theirs, 2);
+
+	escaped = git_fs_path_exists("outside_target");
+	if (escaped)
+		p_unlink("outside_target");
+	cl_assert(!escaped);
+
+	cl_git_pass(git_repository_index(&index, repo));
+	cl_assert((entry = git_index_get_bypath(index, "t", 2)) != NULL);
+	git_index_free(index);
+
+	cl_assert_equal_file(LOCK_BASE "ours\n", 0, TEST_REPO_PATH "/t~HEAD");
 }
