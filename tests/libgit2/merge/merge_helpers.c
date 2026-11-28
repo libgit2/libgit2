@@ -372,6 +372,20 @@ void merge__create_commit(
 	const char *path,
 	const char *content)
 {
+	merge__create_commit_with_link(out, repo, parent_id, message,
+		path, content, NULL, NULL);
+}
+
+void merge__create_commit_with_link(
+	git_oid *out,
+	git_repository *repo,
+	const git_oid *parent_id,
+	const char *message,
+	const char *path,
+	const char *content,
+	const char *link_path,
+	const char *link_target)
+{
 	git_treebuilder *builder;
 	git_signature *signature;
 	git_commit *parent = NULL;
@@ -385,6 +399,13 @@ void merge__create_commit(
 	cl_git_pass(git_treebuilder_new(&builder, repo, NULL));
 	cl_git_pass(git_treebuilder_insert(NULL, builder, path,
 		&blob_id, GIT_FILEMODE_BLOB));
+
+	if (link_path) {
+		cl_git_pass(git_blob_create_from_buffer(&blob_id, repo,
+			link_target, strlen(link_target)));
+		cl_git_pass(git_treebuilder_insert(NULL, builder, link_path,
+			&blob_id, GIT_FILEMODE_LINK));
+	}
 	cl_git_pass(git_treebuilder_write(&tree_id, builder));
 	cl_git_pass(git_tree_lookup(&tree, repo, &tree_id));
 
