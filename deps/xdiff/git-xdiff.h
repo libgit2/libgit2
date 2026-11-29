@@ -16,6 +16,7 @@
 
 #include "cc-compat.h"
 #include "regexp.h"
+#include <stddef.h>
 
 /* Work around C90-conformance issues */
 #if !defined(__STDC_VERSION__) || (__STDC_VERSION__ < 199901L)
