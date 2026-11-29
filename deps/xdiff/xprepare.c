@@ -299,7 +299,7 @@ static int xdl_cleanup_records(xdlclassifier_t *cf, xdfile_t *xdf1, xdfile_t *xd
 		/* i.e. infinity */
 		mlim1 = PTRDIFF_MAX;
 	} else {
-		mlim1 = xdl_bogosqrt((uint64_t)xdf1->nrec);
+		mlim1 = (ptrdiff_t)xdl_bogosqrt((uint64_t)xdf1->nrec);
 		if (mlim1 > XDL_MAX_EQLIMIT)
 			mlim1 = XDL_MAX_EQLIMIT;
 	}
@@ -319,7 +319,7 @@ static int xdl_cleanup_records(xdlclassifier_t *cf, xdfile_t *xdf1, xdfile_t *xd
 		/* i.e. infinity */
 		mlim2 = PTRDIFF_MAX;
 	} else {
-		mlim2 = xdl_bogosqrt((uint64_t)xdf2->nrec);
+		mlim2 = (ptrdiff_t)xdl_bogosqrt((uint64_t)xdf2->nrec);
 		if (mlim2 > XDL_MAX_EQLIMIT)
 			mlim2 = XDL_MAX_EQLIMIT;
 	}
