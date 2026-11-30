@@ -390,6 +390,7 @@ static int build_workdir_tree(
 	int error;
 
 	opts.flags = GIT_DIFF_IGNORE_SUBMODULES | GIT_DIFF_INCLUDE_UNTRACKED;
+	opts.update_index = GIT_INDEX_UPDATE_NONE;
 
 	if ((error = git_commit_tree(&b_tree, b_commit)) < 0)
 		goto cleanup;

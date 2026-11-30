@@ -12,6 +12,7 @@
 #include "oid.h"
 #include "tree.h"
 #include "refs.h"
+#include "index.h"
 
 /**
  * @file git2/diff.h
@@ -109,13 +110,6 @@ typedef enum {
 	 *  as UNTRACKED (changing the behavior to not match core Git).
 	 */
 	GIT_DIFF_ENABLE_FAST_UNTRACKED_DIRS = (1u << 14),
-
-	/** When diff finds a file in the working directory with stat
-	 * information different from the index, but the OID ends up being the
-	 * same, write the correct stat information into the index.  Note:
-	 * without this flag, diff will always leave the index untouched.
-	 */
-	GIT_DIFF_UPDATE_INDEX = (1u << 15),
 
 	/** Include unreadable files in the diff */
 	GIT_DIFF_INCLUDE_UNREADABLE = (1u << 16),
@@ -471,6 +465,13 @@ typedef struct {
 	 * Defaults to "b".
 	 */
 	const char *new_prefix;
+
+	/**
+	 * How (and if) to update the index; see `git_index_update_t`.
+	 * This is only applicable to index to working directory diffs.
+	 * Defaults to `GIT_INDEX_UPDATE_DEFAULT`.
+	 */
+	git_index_update_t update_index;
 } git_diff_options;
 
 /** The current version of the diff options structure */
@@ -480,7 +481,7 @@ typedef struct {
  * `git_diff_options_init` programmatic initialization.
  */
 #define GIT_DIFF_OPTIONS_INIT \
-	{GIT_DIFF_OPTIONS_VERSION, 0, GIT_SUBMODULE_IGNORE_UNSPECIFIED, {NULL,0}, NULL, NULL, NULL, 3, 0, (git_oid_t)0, 0, 0, NULL, NULL}
+	{ GIT_DIFF_OPTIONS_VERSION, 0, GIT_SUBMODULE_IGNORE_UNSPECIFIED, {NULL,0}, NULL, NULL, NULL, 3, 0, (git_oid_t)0, 0, 0, NULL, NULL, GIT_INDEX_UPDATE_DEFAULT }
 
 /**
  * Initialize git_diff_options structure

@@ -340,6 +340,19 @@ GIT_EXTERN(int) git_config_find_programdata(git_buf *out);
 /**@{*/
 
 /**
+ * When diff finds a file in the working directory with stat
+ * information different from the index, but the OID ends up being the
+ * same, write the correct stat information into the index.
+ *
+ * This is equivalent to setting the `update_index` member of
+ * `git_diff_options` to `GIT_INDEX_UPDATE_REQUIRED`; it is an error
+ * to set both this flag and `update_index`.
+ *
+ * @deprecated Use the `update_index` member of `git_diff_options`
+ */
+#define GIT_DIFF_UPDATE_INDEX (1u << 15)
+
+/**
  * Formatting options for diff e-mail generation
  */
 typedef enum {
