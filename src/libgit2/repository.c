@@ -2887,6 +2887,24 @@ out:
 	return error;
 }
 
+static int validate_reinit_refdb(const char *repo_path, git_refdb_t requested)
+{
+	git_repository *repo;
+	int error;
+
+	if ((error = git_repository_open(&repo, repo_path)) < 0)
+		return error;
+
+	if (requested != repo->refdb_type) {
+		git_error_set(GIT_ERROR_REPOSITORY,
+			"cannot reinitialize repository with a different reference storage format");
+		error = GIT_EINVALID;
+	}
+
+	git_repository_free(repo);
+	return error;
+}
+
 static int repo_init_create_origin(git_repository *repo, const char *url)
 {
 	int error;
@@ -2953,6 +2971,10 @@ int git_repository_init_ext(
 			error = GIT_EEXISTS;
 			goto out;
 		}
+
+		if (opts->refdb_type &&
+		    (error = validate_reinit_refdb(repo_path.ptr, opts->refdb_type)) < 0)
+			goto out;
 
 		opts->flags |= GIT_REPOSITORY_INIT__IS_REINIT;
 
