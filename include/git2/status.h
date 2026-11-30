@@ -32,27 +32,28 @@ GIT_BEGIN_DECL
  * working directory relative to the index.
  */
 typedef enum {
-	GIT_STATUS_CURRENT = 0,
+	GIT_STATUS_CURRENT            = 0,
 
-	GIT_STATUS_INDEX_NEW        = (1u << 0),
-	GIT_STATUS_INDEX_MODIFIED   = (1u << 1),
-	GIT_STATUS_INDEX_DELETED    = (1u << 2),
-	GIT_STATUS_INDEX_RENAMED    = (1u << 3),
-	GIT_STATUS_INDEX_TYPECHANGE = (1u << 4),
+	GIT_STATUS_INDEX_NEW          = (1u << 0),
+	GIT_STATUS_INDEX_MODIFIED     = (1u << 1),
+	GIT_STATUS_INDEX_DELETED      = (1u << 2),
+	GIT_STATUS_INDEX_RENAMED      = (1u << 3),
+	GIT_STATUS_INDEX_TYPECHANGE   = (1u << 4),
 
-	GIT_STATUS_WT_NEW           = (1u << 7),
-	GIT_STATUS_WT_MODIFIED      = (1u << 8),
-	GIT_STATUS_WT_DELETED       = (1u << 9),
-	GIT_STATUS_WT_TYPECHANGE    = (1u << 10),
-	GIT_STATUS_WT_RENAMED       = (1u << 11),
-	GIT_STATUS_WT_UNREADABLE    = (1u << 12),
+	GIT_STATUS_WT_NEW        = (1u << 7),
+	GIT_STATUS_WT_MODIFIED   = (1u << 8),
+	GIT_STATUS_WT_DELETED    = (1u << 9),
+	GIT_STATUS_WT_TYPECHANGE = (1u << 10),
+	GIT_STATUS_WT_RENAMED    = (1u << 11),
+	GIT_STATUS_WT_UNREADABLE = (1u << 12),
 
-	GIT_STATUS_IGNORED          = (1u << 14),
-	GIT_STATUS_CONFLICTED       = (1u << 15)
+	GIT_STATUS_IGNORED            = (1u << 14),
+	GIT_STATUS_CONFLICTED         = (1u << 15)
 } git_status_t;
 
 /**
- * Function pointer to receive status on individual files
+ * Function pointer to receive status on individual files when using
+ * the `foreach` function.
  *
  * @param path is the path to the file
  * @param status_flags the `git_status_t` values for file's status
@@ -64,21 +65,17 @@ typedef int GIT_CALLBACK(git_status_cb)(
 
 /**
  * Select the files on which to report status.
- *
- * With `git_status_foreach_ext`, this will control which changes get
- * callbacks.  With `git_status_list_new`, these will control which
- * changes are included in the list.
  */
 typedef enum {
 	/**
-	 * The default. This roughly matches `git status --porcelain` regarding
-	 * which files are included and in what order.
+	 * The default. This roughly matches `git status --porcelain`
+	 * regarding which files are included and in what order.
 	 */
 	GIT_STATUS_SHOW_INDEX_AND_WORKDIR = 0,
 
 	/**
-	 * Only gives status based on HEAD to index comparison, not looking at
-	 * working directory changes.
+	 * Only gives status based on HEAD to index comparison, not
+	 * looking at working directory changes.
 	 */
 	GIT_STATUS_SHOW_INDEX_ONLY = 1,
 
@@ -90,124 +87,160 @@ typedef enum {
 } git_status_show_t;
 
 /**
- * Flags to control status callbacks
- *
- * Calling `git_status_foreach()` is like calling the extended version
- * with: GIT_STATUS_OPT_INCLUDE_IGNORED, GIT_STATUS_OPT_INCLUDE_UNTRACKED,
- * and GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS.  Those options are bundled
- * together as `GIT_STATUS_OPT_DEFAULTS` if you want them as a baseline.
+ * Flags to control the results of status.
  */
 typedef enum {
-	/**
-	 * Says that callbacks should be made on untracked files.
-	 * These will only be made if the workdir files are included in the status
-	 * "show" option.
-	 */
-	GIT_STATUS_OPT_INCLUDE_UNTRACKED                = (1u << 0),
+	/** Defaults */
+	GIT_STATUS_DEFAULT = 0,
 
 	/**
-	 * Says that ignored files get callbacks.
-	 * Again, these callbacks will only be made if the workdir files are
-	 * included in the status "show" option.
+	 * Untracked files should be included in the status results.
+	 *
+	 * These will only be included if workdir files are included in
+	 * the "show" options.
+	 *
+	 * This setting overrides `status.showUntrackedFiles`.
 	 */
-	GIT_STATUS_OPT_INCLUDE_IGNORED                  = (1u << 1),
+	GIT_STATUS_INCLUDE_UNTRACKED = (1u << 0),
 
 	/**
-	 * Indicates that callback should be made even on unmodified files.
+	 * Ignored files should be included in the status results.
+	 *
+	 * These will only be included if workdir files are included in
+	 * the "show" options.
 	 */
-	GIT_STATUS_OPT_INCLUDE_UNMODIFIED               = (1u << 2),
+	GIT_STATUS_INCLUDE_IGNORED = (1u << 1),
 
 	/**
-	 * Indicates that submodules should be skipped.
-	 * This only applies if there are no pending typechanges to the submodule
-	 * (either from or to another type).
+	 * Unmodified files should be included in the status results.
 	 */
-	GIT_STATUS_OPT_EXCLUDE_SUBMODULES               = (1u << 3),
+	GIT_STATUS_INCLUDE_UNMODIFIED = (1u << 2),
 
 	/**
-	 * Indicates that all files in untracked directories should be included.
+	 * Submodules should be excluded from the status results.
+	 *
+	 * An entry changing types to or from a submodule is always
+	 * included.
+	 */
+	GIT_STATUS_EXCLUDE_SUBMODULES = (1u << 3),
+
+	/**
+	 * All files in untracked directories should be included in the
+	 * status results.
+	 *
 	 * Normally if an entire directory is new, then just the top-level
 	 * directory is included (with a trailing slash on the entry name).
-	 * This flag says to include all of the individual files in the directory
-	 * instead.
+	 * This flag include all of the individual files in the directory.
+	 *
+	 * This setting overrides `status.showUntrackedFiles`.
 	 */
-	GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS           = (1u << 4),
+	GIT_STATUS_RECURSE_UNTRACKED_DIRS = (1u << 4),
 
 	/**
-	 * Indicates that the given path should be treated as a literal path,
-	 * and not as a pathspec pattern.
+	 * Indicates that the given path should be treated as a literal
+	 * path, and not as a pathspec pattern.
 	 */
-	GIT_STATUS_OPT_DISABLE_PATHSPEC_MATCH           = (1u << 5),
+	GIT_STATUS_DISABLE_PATHSPEC_MATCH = (1u << 5),
 
 	/**
-	 * Indicates that the contents of ignored directories should be included
-	 * in the status. This is like doing `git ls-files -o -i --exclude-standard`
-	 * with core git.
+	 * Indicates that the contents of ignored directories should be
+	 * included in the status. This is like doing
+	 * `git ls-files -o -i --exclude-standard` with core git.
 	 */
-	GIT_STATUS_OPT_RECURSE_IGNORED_DIRS             = (1u << 6),
+	GIT_STATUS_RECURSE_IGNORED_DIRS = (1u << 6),
 
 	/**
-	 * Indicates that rename detection should be processed between the head and
-	 * the index and enables the GIT_STATUS_INDEX_RENAMED as a possible status
-	 * flag.
+	 * Overrides the native case sensitivity for the file system and
+	 * forces the output to be in case-sensitive order.
 	 */
-	GIT_STATUS_OPT_RENAMES_HEAD_TO_INDEX            = (1u << 7),
+	GIT_STATUS_SORT_CASE_SENSITIVELY = (1u << 9),
 
 	/**
-	 * Indicates that rename detection should be run between the index and the
-	 * working directory and enabled GIT_STATUS_WT_RENAMED as a possible status
-	 * flag.
+	 * Overrides the native case sensitivity for the file system and
+	 * forces the output to be in case-insensitive order.
 	 */
-	GIT_STATUS_OPT_RENAMES_INDEX_TO_WORKDIR         = (1u << 8),
-
-	/**
-	 * Overrides the native case sensitivity for the file system and forces
-	 * the output to be in case-sensitive order.
-	 */
-	GIT_STATUS_OPT_SORT_CASE_SENSITIVELY            = (1u << 9),
-
-	/**
-	 * Overrides the native case sensitivity for the file system and forces
-	 * the output to be in case-insensitive order.
-	 */
-	GIT_STATUS_OPT_SORT_CASE_INSENSITIVELY          = (1u << 10),
+	GIT_STATUS_SORT_CASE_INSENSITIVELY = (1u << 10),
 
 	/**
 	 * Iindicates that rename detection should include rewritten files.
 	 */
-	GIT_STATUS_OPT_RENAMES_FROM_REWRITES            = (1u << 11),
+	GIT_STATUS_RENAMES_FROM_REWRITES = (1u << 11),
 
 	/**
-	 * Bypasses the default status behavior of doing a "soft" index reload
-	 * (i.e. reloading the index data if the file on disk has been modified
-	 * outside libgit2). This also prevents status from updating the
-	 * index, so it may not be combined with an `update_index` of
-	 * `GIT_INDEX_UPDATE_BEST_EFFORT` or `GIT_INDEX_UPDATE_REQUIRED`.
+	 * Do not attempt to reload the index before performing the
+	 * status evaluation.
+	 *
+	 * This cannot be combined with an `update_index` setting, to
+	 * avoid rewriting a newer index.
 	 */
-	GIT_STATUS_OPT_NO_REFRESH                       = (1u << 12),
+	GIT_STATUS_NO_RELOAD_INDEX = (1u << 12),
+
+	/* reserved for backcompat update_index - (1u << 13) */
 
 	/**
-	 * Normally files that cannot be opened or read are ignored as
-	 * these are often transient files; this option will return
-	 * unreadable files as `GIT_STATUS_WT_UNREADABLE`.
+	 * Include unreadable files in the status results. Normally,
+	 * files that cannot be opened or read are ignored as these are
+	 * often transient files. This option will return unreadable
+	 * files as `GIT_STATUS_WT_UNREADABLE`.
 	 */
-	GIT_STATUS_OPT_INCLUDE_UNREADABLE               = (1u << 14),
+	GIT_STATUS_INCLUDE_UNREADABLE = (1u << 14),
 
 	/**
 	 * Unreadable files will be detected and given the status
 	 * untracked instead of unreadable.
 	 */
-	GIT_STATUS_OPT_INCLUDE_UNREADABLE_AS_UNTRACKED  = (1u << 15)
-} git_status_opt_t;
+	GIT_STATUS_INCLUDE_UNREADABLE_AS_UNTRACKED = (1u << 15),
 
-/** Default `git_status_opt_t` values */
-#define GIT_STATUS_OPT_DEFAULTS \
-	(GIT_STATUS_OPT_INCLUDE_IGNORED | \
-	GIT_STATUS_OPT_INCLUDE_UNTRACKED | \
-	GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS)
+	/**
+	 * Untracked files should not be included in the status results.
+	 *
+	 * These will only be included if workdir files are included in
+	 * the "show" options.
+	 *
+	 * This setting overrides `status.showUntrackedFiles`.
+	 */
+	GIT_STATUS_EXCLUDE_UNTRACKED = (1u << 16)
+} git_status_option_t;
 
 /**
- * Options to control how `git_status_foreach_ext()` will issue callbacks.
+ * Controls how status should perform rename detection.
+ */
+typedef enum {
+	/**
+	 * The default behavior is to obey the `status.renames` or
+	 * `diff.renames` configuration value; falling back to performing
+	 * HEAD to index rename detection. A configuration value of
+	 * `copies` will also enable `GIT_STATUS_FIND_COPIES`.
+	 */
+	GIT_STATUS_RENAMES_DEFAULT = 0,
+
+	/** Perform no rename detection. */
+	GIT_STATUS_RENAMES_NONE = (1u << 0),
+
+	/**
+	 * Detect renames only between the HEAD and the index. This is
+	 * the default behavior of core git.
+	 */
+	GIT_STATUS_RENAMES_HEAD_TO_INDEX = (1u << 7),
+
+	/**
+	 * Detect renames between the index and the working directory.
+	 * There is no analog to this behavior in core git.
+	 */
+	GIT_STATUS_RENAMES_INDEX_TO_WORKDIR = (1u << 8),
+
+	/**
+	 * Perform rename detection between the HEAD, the index, and
+	 * the working directory. There is no analog to this behavior
+	 * in core git.
+	 */
+	GIT_STATUS_RENAMES_ALL = (GIT_STATUS_RENAMES_HEAD_TO_INDEX |
+	                          GIT_STATUS_RENAMES_INDEX_TO_WORKDIR)
+} git_status_renames_t;
+
+/**
+ * Options to control how the status functions return data or issue
+ * callbacks.
  *
  * Initialize with `GIT_STATUS_OPTIONS_INIT`. Alternatively, you can
  * use `git_status_options_init`.
@@ -218,7 +251,7 @@ typedef enum {
  */
 typedef struct {
 	/**
-	 * The struct version; pass `GIT_STATUS_OPTIONS_VERSION`.
+	 * The struct version; pass `GIT_STATUS_LIST_OPTIONS_VERSION`.
 	 */
 	unsigned int version;
 
@@ -235,7 +268,28 @@ typedef struct {
 	 * `GIT_STATUS_OPT_DEFAULTS`, which matches git's default
 	 * behavior.
 	 */
-	unsigned int      flags;
+	unsigned int flags;
+
+	/**
+	 * How (and if) to update the index; see `git_index_update_t`.
+	 * This is only applicable to index to working directory diffs.
+	 * Defaults to `GIT_INDEX_UPDATE_DEFAULT`.
+	 */
+	git_index_update_t update_index;
+
+	/**
+	 * Whether we should detect renames. By default, we perform
+	 * rename detection between the HEAD and the index, unless
+	 * configured differently by the `status.renames` or
+	 * `diff.renames` configuration value.
+	 */
+	git_status_renames_t renames;
+
+	/**
+	 * Threshold above which similar files will be considered renames.
+	 * This is equivalent to the -M option. Defaults to 50.
+	 */
+	uint16_t          rename_threshold;
 
 	/**
 	 * The `pathspec` is an array of path patterns to match (using
@@ -250,22 +304,6 @@ typedef struct {
 	 * working directory and index; defaults to HEAD.
 	 */
 	git_tree          *baseline;
-
-	/**
-	 * Threshold above which similar files will be considered renames.
-	 * This is equivalent to the -M option. Defaults to 50.
-	 */
-	uint16_t          rename_threshold;
-
-	/**
-	 * Whether status should refresh the stat information in the index
-	 * for files that are unchanged but have out of date stat information,
-	 * which reduces the work done by subsequent calls to get status;
-	 * see `git_index_update_t`. Defaults to `GIT_INDEX_UPDATE_DEFAULT`.
-	 * When `GIT_STATUS_OPT_NO_REFRESH` is specified, the default is to
-	 * not update the index.
-	 */
-	git_index_update_t update_index;
 } git_status_options;
 
 /** Current version for the `git_status_options` structure */
@@ -277,8 +315,8 @@ typedef struct {
 /**
  * Initialize git_status_options structure
  *
- * Initializes a `git_status_options` with default values. Equivalent to
- * creating an instance with `GIT_STATUS_OPTIONS_INIT`.
+ * Initializes a `git_status_options` with default values. Equivalent
+ * to creating an instance with `GIT_STATUS_OPTIONS_INIT`.
  *
  * @param opts The `git_status_options` struct to initialize.
  * @param version The struct version; pass `GIT_STATUS_OPTIONS_VERSION`.
@@ -315,6 +353,11 @@ typedef struct {
  * The callback is passed the path of the file, the status (a combination of
  * the `git_status_t` values above) and the `payload` data pointer passed
  * into this function.
+ *
+ * Calling `git_status_foreach` is like calling the extended version
+ * with: GIT_STATUS_OPT_INCLUDE_IGNORED, GIT_STATUS_OPT_INCLUDE_UNTRACKED,
+ * and GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS.  Those options are bundled
+ * together as `GIT_STATUS_OPT_DEFAULTS` if you want them as a baseline.
  *
  * If the callback returns a non-zero value, this function will stop looping
  * and return that value to caller.
@@ -385,6 +428,9 @@ GIT_EXTERN(int) git_status_file(
 	git_repository *repo,
 	const char *path);
 
+typedef struct git_status git_status;
+typedef struct git_status git_status_list;
+
 /**
  * Gather file status information and populate the `git_status_list`.
  *
@@ -424,7 +470,7 @@ GIT_EXTERN(size_t) git_status_list_entrycount(
  * @param idx Position of the entry
  * @return Pointer to the entry; NULL if out of bounds
  */
-GIT_EXTERN(const git_status_entry *) git_status_byindex(
+GIT_EXTERN(const git_status_entry *) git_status_list_byindex(
 	git_status_list *statuslist,
 	size_t idx);
 
@@ -456,6 +502,52 @@ GIT_EXTERN(int) git_status_should_ignore(
 	int *ignored,
 	git_repository *repo,
 	const char *path);
+
+/**
+ * Gather file status information and populate a `git_status`.
+ *
+ * The resulting `git_status` should be freed with `git_status_free`.
+ *
+ * @param[out] out Pointer to store the status results in
+ * @param repo Repository object
+ * @param opts Status options structure
+ * @return 0 on success or error code
+ */
+GIT_EXTERN(int) git_status_workdir(
+	git_status **out,
+	git_repository *repo,
+	const git_status_options *opts);
+
+/**
+ * Get a pointer to one of the entries in the status.
+ *
+ * The entry is not modifiable and should not be freed.
+ *
+ * @param status Existing status object
+ * @param idx Position of the entry
+ * @return Pointer to the entry; NULL if out of bounds
+ */
+GIT_EXTERN(const git_status_entry *) git_status_byindex(
+	git_status *status,
+	size_t idx);
+
+/**
+ * Gets the count of status entries.
+ *
+ * If there are no changes in status (at least according the options given
+ * when the status list was created), this can return 0.
+ *
+ * @param status Existing status object
+ * @return the number of status entries
+ */
+GIT_EXTERN(size_t) git_status_entrycount(git_status *status);
+
+/**
+ * Free an existing status object
+ *
+ * @param status Existing status object object
+ */
+GIT_EXTERN(void) git_status_free(git_status *status);
 
 /** @} */
 GIT_END_DECL

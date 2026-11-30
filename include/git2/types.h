@@ -211,9 +211,6 @@ typedef struct git_transaction git_transaction;
  */
 typedef struct git_annotated_commit git_annotated_commit;
 
-/** Representation of a status collection */
-typedef struct git_status_list git_status_list;
-
 /** Representation of a rebase */
 typedef struct git_rebase git_rebase;
 

@@ -57,14 +57,16 @@ static size_t status_with(
 {
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 	git_diff_perfdata perf = GIT_DIFF_PERFDATA_INIT;
-	git_status_list *status;
+	git_status *status;
 
-	opts.flags = GIT_STATUS_OPT_DEFAULTS | flags;
+	opts.flags = GIT_STATUS_INCLUDE_IGNORED |
+	             GIT_STATUS_RECURSE_UNTRACKED_DIRS |
+	             flags;
 	opts.update_index = mode;
 
-	cl_git_pass(git_status_list_new(&status, repo, &opts));
-	cl_git_pass(git_status_list_get_perfdata(&perf, status));
-	git_status_list_free(status);
+	cl_git_pass(git_status_workdir(&status, repo, &opts));
+	cl_git_pass(git_status_get_perfdata(&perf, status));
+	git_status_free(status);
 
 	return perf.oid_calculations;
 }
@@ -108,12 +110,12 @@ void test_status_indexupdate__default_is_best_effort(void)
 
 void test_status_indexupdate__null_options_is_best_effort(void)
 {
-	git_status_list *status;
+	git_status *status;
 	git_str before = GIT_STR_INIT, after = GIT_STR_INIT;
 
 	read_index_file(&before);
-	cl_git_pass(git_status_list_new(&status, g_repo, NULL));
-	git_status_list_free(status);
+	cl_git_pass(git_status_workdir(&status, g_repo, NULL));
+	git_status_free(status);
 	read_index_file(&after);
 
 	cl_assert(git_str_cmp(&before, &after) != 0);
@@ -160,39 +162,39 @@ void test_status_indexupdate__best_effort_ignores_locked_index(void)
 void test_status_indexupdate__required_fails_on_locked_index(void)
 {
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
-	git_status_list *status;
+	git_status *status;
 
 	cl_git_mkfile("status/.git/index.lock", "locked");
 
 	opts.update_index = GIT_INDEX_UPDATE_REQUIRED;
 	cl_git_fail_with(GIT_ELOCKED,
-		git_status_list_new(&status, g_repo, &opts));
+		git_status_workdir(&status, g_repo, &opts));
 
 	cl_must_pass(p_unlink("status/.git/index.lock"));
 }
 
 void test_status_indexupdate__no_refresh_disables_default(void)
 {
-	assert_index_updated(g_repo, GIT_STATUS_OPT_NO_REFRESH,
+	assert_index_updated(g_repo, GIT_STATUS_NO_RELOAD_INDEX,
 		GIT_INDEX_UPDATE_DEFAULT, false);
 }
 
 void test_status_indexupdate__no_refresh_conflicts_with_explicit_update(void)
 {
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
-	git_status_list *status;
+	git_status *status;
 
-	opts.flags = GIT_STATUS_OPT_NO_REFRESH;
+	opts.flags = GIT_STATUS_NO_RELOAD_INDEX;
 
 	opts.update_index = GIT_INDEX_UPDATE_BEST_EFFORT;
-	cl_git_fail(git_status_list_new(&status, g_repo, &opts));
+	cl_git_fail(git_status_workdir(&status, g_repo, &opts));
 
 	opts.update_index = GIT_INDEX_UPDATE_REQUIRED;
-	cl_git_fail(git_status_list_new(&status, g_repo, &opts));
+	cl_git_fail(git_status_workdir(&status, g_repo, &opts));
 
 	opts.update_index = GIT_INDEX_UPDATE_NONE;
-	cl_git_pass(git_status_list_new(&status, g_repo, &opts));
-	git_status_list_free(status);
+	cl_git_pass(git_status_workdir(&status, g_repo, &opts));
+	git_status_free(status);
 }
 
 void test_status_indexupdate__status_file_does_not_update(void)
@@ -240,14 +242,14 @@ void test_status_indexupdate__optional_locks_does_not_override_explicit(void)
 void test_status_indexupdate__invalid_option(void)
 {
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
-	git_status_list *status;
+	git_status *status;
 
 	opts.update_index = (git_index_update_t)42;
-	cl_git_fail(git_status_list_new(&status, g_repo, &opts));
+	cl_git_fail(git_status_workdir(&status, g_repo, &opts));
 
 	/* invalid even when the update would be disabled */
-	opts.flags = GIT_STATUS_OPT_NO_REFRESH;
-	cl_git_fail(git_status_list_new(&status, g_repo, &opts));
+	opts.flags = GIT_STATUS_NO_RELOAD_INDEX;
+	cl_git_fail(git_status_workdir(&status, g_repo, &opts));
 }
 
 static void describe_dirty(void)
@@ -272,4 +274,87 @@ void test_status_indexupdate__describe_workdir_updates_index(void)
 
 	git_str_dispose(&before);
 	git_str_dispose(&after);
+}
+
+#ifndef GIT_DEPRECATE_HARD
+static void assert_legacy_index_updated(
+	unsigned int flags,
+	git_index_update_t mode,
+	bool expected)
+{
+	git_status_list_options opts = GIT_STATUS_LIST_OPTIONS_INIT;
+	git_status *status;
+	git_str before = GIT_STR_INIT, after = GIT_STR_INIT;
+
+	opts.flags = GIT_STATUS_OPT_DEFAULTS | flags;
+	opts.update_index = mode;
+
+	read_index_file(&before);
+	cl_git_pass(git_status_list_new(&status, g_repo, &opts));
+	git_status_free(status);
+	read_index_file(&after);
+
+	if (expected)
+		cl_assert(git_str_cmp(&before, &after) != 0);
+	else
+		cl_assert(git_str_cmp(&before, &after) == 0);
+
+	git_str_dispose(&before);
+	git_str_dispose(&after);
+}
+#endif
+
+void test_status_indexupdate__legacy_default_is_best_effort(void)
+{
+#ifdef GIT_DEPRECATE_HARD
+	cl_skip();
+#else
+	assert_legacy_index_updated(0, GIT_INDEX_UPDATE_DEFAULT, true);
+#endif
+}
+
+void test_status_indexupdate__legacy_update_index_field(void)
+{
+#ifdef GIT_DEPRECATE_HARD
+	cl_skip();
+#else
+	assert_legacy_index_updated(0, GIT_INDEX_UPDATE_NONE, false);
+#endif
+}
+
+void test_status_indexupdate__legacy_update_index_field_required(void)
+{
+#ifdef GIT_DEPRECATE_HARD
+	cl_skip();
+#else
+	assert_legacy_index_updated(0, GIT_INDEX_UPDATE_REQUIRED, true);
+#endif
+}
+
+void test_status_indexupdate__legacy_update_index_flag(void)
+{
+#ifdef GIT_DEPRECATE_HARD
+	cl_skip();
+#else
+	assert_legacy_index_updated(GIT_STATUS_OPT_UPDATE_INDEX,
+		GIT_INDEX_UPDATE_DEFAULT, true);
+#endif
+}
+
+void test_status_indexupdate__legacy_update_index_flag_and_field_fails(void)
+{
+#ifdef GIT_DEPRECATE_HARD
+	cl_skip();
+#else
+	git_status_list_options opts = GIT_STATUS_LIST_OPTIONS_INIT;
+	git_status *status;
+
+	opts.flags = GIT_STATUS_OPT_UPDATE_INDEX;
+
+	opts.update_index = GIT_INDEX_UPDATE_NONE;
+	cl_git_fail(git_status_list_new(&status, g_repo, &opts));
+
+	opts.update_index = GIT_INDEX_UPDATE_REQUIRED;
+	cl_git_fail(git_status_list_new(&status, g_repo, &opts));
+#endif
 }

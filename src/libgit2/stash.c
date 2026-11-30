@@ -25,6 +25,7 @@
 #include "merge.h"
 #include "diff.h"
 #include "diff_generate.h"
+#include "status.h"
 #include "strarray.h"
 
 static int create_error(int error, const char *msg)
@@ -581,18 +582,20 @@ static int ensure_there_are_changes_to_stash(git_repository *repo, uint32_t flag
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 
 	opts.show  = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
-	opts.flags = GIT_STATUS_OPT_EXCLUDE_SUBMODULES;
+	opts.flags = GIT_STATUS_EXCLUDE_SUBMODULES;
 	opts.update_index = GIT_INDEX_UPDATE_NONE;
+	opts.renames = GIT_STATUS_RENAMES_NONE;
 
 	if (flags & GIT_STASH_INCLUDE_UNTRACKED)
-		opts.flags |= GIT_STATUS_OPT_INCLUDE_UNTRACKED |
-			GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS;
+		opts.flags |= GIT_STATUS_RECURSE_UNTRACKED_DIRS;
+	else
+		opts.flags |= GIT_STATUS_EXCLUDE_UNTRACKED;
 
 	if (flags & GIT_STASH_INCLUDE_IGNORED)
-		opts.flags |= GIT_STATUS_OPT_INCLUDE_IGNORED |
-			GIT_STATUS_OPT_RECURSE_IGNORED_DIRS;
+		opts.flags |= GIT_STATUS_INCLUDE_IGNORED |
+		              GIT_STATUS_RECURSE_IGNORED_DIRS;
 
-	error = git_status_foreach_ext(repo, &opts, is_dirty_cb, NULL);
+	error = git_status_workdir_foreach(repo, &opts, is_dirty_cb, NULL);
 
 	if (error == GIT_PASSTHROUGH)
 		return 0;
@@ -627,23 +630,25 @@ static int ensure_there_are_changes_to_stash_paths(
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 
 	opts.show  = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
-	opts.flags = GIT_STATUS_OPT_EXCLUDE_SUBMODULES |
-	             GIT_STATUS_OPT_INCLUDE_UNMODIFIED |
-		     GIT_STATUS_OPT_DISABLE_PATHSPEC_MATCH;
+	opts.flags = GIT_STATUS_EXCLUDE_SUBMODULES |
+	             GIT_STATUS_INCLUDE_UNMODIFIED |
+		     GIT_STATUS_DISABLE_PATHSPEC_MATCH;
 
 	if (flags & GIT_STASH_INCLUDE_UNTRACKED)
-		opts.flags |= GIT_STATUS_OPT_INCLUDE_UNTRACKED |
-			GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS;
+		opts.flags |= GIT_STATUS_RECURSE_UNTRACKED_DIRS;
+	else
+		opts.flags |= GIT_STATUS_EXCLUDE_UNTRACKED;
 
 	if (flags & GIT_STASH_INCLUDE_IGNORED)
-		opts.flags |= GIT_STATUS_OPT_INCLUDE_IGNORED |
-			GIT_STATUS_OPT_RECURSE_IGNORED_DIRS;
+		opts.flags |= GIT_STATUS_INCLUDE_IGNORED |
+		              GIT_STATUS_RECURSE_IGNORED_DIRS;
 
 	opts.update_index = GIT_INDEX_UPDATE_NONE;
+	opts.renames = GIT_STATUS_RENAMES_NONE;
 
 	git_strarray_copy(&opts.pathspec, paths);
 
-	error = git_status_foreach_ext(repo, &opts, has_changes_cb, NULL);
+	error = git_status_workdir_foreach(repo, &opts, has_changes_cb, NULL);
 
 	git_strarray_dispose(&opts.pathspec);
 

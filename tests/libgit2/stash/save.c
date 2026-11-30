@@ -167,6 +167,17 @@ void test_stash_save__can_include_untracked_files(void)
 	assert_blob_oid("refs/stash^3:just.ignore", NULL);
 }
 
+void test_stash_save__ignores_status_config(void)
+{
+	cl_repo_set_string(repo, "status.renames", "invalid");
+	cl_repo_set_string(repo, "status.showUntrackedFiles", "no");
+
+	cl_git_pass(git_stash_save(&stash_tip_oid, repo, signature, NULL, GIT_STASH_INCLUDE_UNTRACKED));
+
+	assert_commit_message_contains("refs/stash^3", "untracked files on master: ");
+	assert_blob_oid("refs/stash^3:when", "b6ed15e81e2593d7bb6265eb4a991d29dc3e628b");
+}
+
 void test_stash_save__untracked_skips_ignored(void)
 {
 	cl_git_append2file("stash/.gitignore", "bundle/vendor/\n");

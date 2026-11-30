@@ -1,5 +1,6 @@
 #include "clar_libgit2.h"
 #include "futils.h"
+#include "status.h"
 #include "status_helpers.h"
 #include "../submodule/submodule_helpers.h"
 
@@ -147,21 +148,24 @@ void test_status_submodules__moved_head(void)
 
 	/* first do a normal status, which should now include the submodule */
 
-	opts.flags = GIT_STATUS_OPT_DEFAULTS;
+	opts.flags = GIT_STATUS_INCLUDE_IGNORED |
+	             GIT_STATUS_RECURSE_UNTRACKED_DIRS;
 
 	status_counts_init(
 		counts, expected_files_with_sub, expected_status_with_sub);
 	cl_git_pass(
-		git_status_foreach_ext(g_repo, &opts, cb_status__match, &counts));
+		git_status_workdir_foreach(g_repo, &opts, cb_status__match, &counts));
 	cl_assert_equal_i(7, counts.entry_count);
 
 	/* try again with EXCLUDE_SUBMODULES which should skip it */
 
-	opts.flags = GIT_STATUS_OPT_DEFAULTS | GIT_STATUS_OPT_EXCLUDE_SUBMODULES;
+	opts.flags = GIT_STATUS_INCLUDE_IGNORED |
+	             GIT_STATUS_RECURSE_UNTRACKED_DIRS |
+	             GIT_STATUS_EXCLUDE_SUBMODULES;
 
 	status_counts_init(counts, expected_files, expected_status);
 	cl_git_pass(
-		git_status_foreach_ext(g_repo, &opts, cb_status__match, &counts));
+		git_status_workdir_foreach(g_repo, &opts, cb_status__match, &counts));
 	cl_assert_equal_i(6, counts.entry_count);
 
 	git_repository_free(smrepo);
@@ -197,37 +201,43 @@ void test_status_submodules__dirty_workdir_only(void)
 
 	/* first do a normal status, which should now include the submodule */
 
-	opts.flags = GIT_STATUS_OPT_DEFAULTS;
+	opts.flags = GIT_STATUS_INCLUDE_IGNORED |
+	             GIT_STATUS_RECURSE_UNTRACKED_DIRS;
 
 	status_counts_init(
 		counts, expected_files_with_sub, expected_status_with_sub);
 	cl_git_pass(
-		git_status_foreach_ext(g_repo, &opts, cb_status__match, &counts));
+		git_status_workdir_foreach(g_repo, &opts, cb_status__match, &counts));
 	cl_assert_equal_i(7, counts.entry_count);
 
 	/* try again with EXCLUDE_SUBMODULES which should skip it */
 
-	opts.flags = GIT_STATUS_OPT_DEFAULTS | GIT_STATUS_OPT_EXCLUDE_SUBMODULES;
+	opts.flags = GIT_STATUS_INCLUDE_IGNORED |
+	             GIT_STATUS_RECURSE_UNTRACKED_DIRS |
+	             GIT_STATUS_EXCLUDE_SUBMODULES;
 
 	status_counts_init(counts, expected_files, expected_status);
 	cl_git_pass(
-		git_status_foreach_ext(g_repo, &opts, cb_status__match, &counts));
+		git_status_workdir_foreach(g_repo, &opts, cb_status__match, &counts));
 	cl_assert_equal_i(6, counts.entry_count);
 }
 
 void test_status_submodules__uninitialized(void)
 {
 	git_repository *cloned_repo;
-	git_status_list *statuslist;
+	git_status *statuslist;
+	git_status_options status_opts = GIT_STATUS_OPTIONS_INIT;
 
 	g_repo = cl_git_sandbox_init("submod2");
 
 	cl_git_pass(git_clone(&cloned_repo, "submod2", "submod2-clone", NULL));
 
-	cl_git_pass(git_status_list_new(&statuslist, cloned_repo, NULL));
-	cl_assert_equal_i(0, git_status_list_entrycount(statuslist));
+	status_opts.flags = GIT_STATUS_INCLUDE_IGNORED | GIT_STATUS_RECURSE_UNTRACKED_DIRS;
 
-	git_status_list_free(statuslist);
+	cl_git_pass(git_status_workdir(&statuslist, cloned_repo, &status_opts));
+	cl_assert_equal_i(0, git_status_entrycount(statuslist));
+
+	git_status_free(statuslist);
 	git_repository_free(cloned_repo);
 	cl_git_sandbox_cleanup();
 }
@@ -281,58 +291,54 @@ void test_status_submodules__contained_untracked_repo(void)
 	/* skip empty directory */
 
 	cl_must_pass(p_mkdir("submodules/dir", 0777));
-	opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED;
+	opts.flags = GIT_STATUS_DEFAULT;
 
 	status_counts_init(
 		counts, expected_files_not_ignored, expected_status_not_ignored);
-	cl_git_pass(git_status_foreach_ext(
+	cl_git_pass(git_status_workdir_foreach(
 		g_repo, &opts, cb_status__match, &counts));
 	cl_assert_equal_i(5, counts.entry_count);
 
 	/* still skipping because empty == ignored */
 
-	opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED |
-		GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS;
+	opts.flags = GIT_STATUS_RECURSE_UNTRACKED_DIRS;
 
 	status_counts_init(
 		counts, expected_files_not_ignored, expected_status_not_ignored);
-	cl_git_pass(git_status_foreach_ext(
+	cl_git_pass(git_status_workdir_foreach(
 		g_repo, &opts, cb_status__match, &counts));
 	cl_assert_equal_i(5, counts.entry_count);
 
 	/* find non-ignored contents of directory */
 
 	cl_git_mkfile("submodules/dir/file.md", "hello");
-	opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED |
-		GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS;
+	opts.flags = GIT_STATUS_RECURSE_UNTRACKED_DIRS;
 
 	status_counts_init(
 		counts, expected_files_with_untracked, expected_status_with_untracked);
-	cl_git_pass(git_status_foreach_ext(
+	cl_git_pass(git_status_workdir_foreach(
 		g_repo, &opts, cb_status__match, &counts));
 	cl_assert_equal_i(6, counts.entry_count);
 
 	/* but skip if all content is ignored */
 
 	cl_git_append2file("submodules/.git/info/exclude", "\n*.md\n\n");
-	opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED |
-		GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS;
+	opts.flags = GIT_STATUS_RECURSE_UNTRACKED_DIRS;
 
 	status_counts_init(
 		counts, expected_files_not_ignored, expected_status_not_ignored);
-	cl_git_pass(git_status_foreach_ext(
+	cl_git_pass(git_status_workdir_foreach(
 		g_repo, &opts, cb_status__match, &counts));
 	cl_assert_equal_i(5, counts.entry_count);
 
 	/* same is true if it contains a git link */
 
 	cl_git_mkfile("submodules/dir/.git", "gitlink: ../.git");
-	opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED |
-		GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS;
+	opts.flags = GIT_STATUS_RECURSE_UNTRACKED_DIRS;
 
 	status_counts_init(
 		counts, expected_files_not_ignored, expected_status_not_ignored);
-	cl_git_pass(git_status_foreach_ext(
+	cl_git_pass(git_status_workdir_foreach(
 		g_repo, &opts, cb_status__match, &counts));
 	cl_assert_equal_i(5, counts.entry_count);
 
@@ -341,13 +347,12 @@ void test_status_submodules__contained_untracked_repo(void)
 	 */
 
 	cl_git_mkfile("submodules/dir/another_file", "hello");
-	opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED |
-		GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS;
+	opts.flags = GIT_STATUS_RECURSE_UNTRACKED_DIRS;
 
 	status_counts_init(
 		counts, expected_files_with_untracked_dir,
 		expected_status_with_untracked);
-	cl_git_pass(git_status_foreach_ext(
+	cl_git_pass(git_status_workdir_foreach(
 		g_repo, &opts, cb_status__match, &counts));
 	cl_assert_equal_i(6, counts.entry_count);
 
@@ -356,24 +361,23 @@ void test_status_submodules__contained_untracked_repo(void)
 	cl_must_pass(p_unlink("submodules/dir/.git"));
 	cl_git_pass(git_repository_init(&contained, "submodules/dir", false));
 	git_repository_free(contained);
-	opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED |
-		GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS;
+	opts.flags = GIT_STATUS_RECURSE_UNTRACKED_DIRS;
 
 	status_counts_init(
 		counts, expected_files_with_untracked_dir,
 		expected_status_with_untracked);
-	cl_git_pass(git_status_foreach_ext(
+	cl_git_pass(git_status_workdir_foreach(
 		g_repo, &opts, cb_status__match, &counts));
 	cl_assert_equal_i(6, counts.entry_count);
 
 	/* same result even if we don't recurse into subdirectories */
 
-	opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED;
+	opts.flags = GIT_STATUS_DEFAULT;
 
 	status_counts_init(
 		counts, expected_files_with_untracked_dir,
 		expected_status_with_untracked);
-	cl_git_pass(git_status_foreach_ext(
+	cl_git_pass(git_status_workdir_foreach(
 		g_repo, &opts, cb_status__match, &counts));
 	cl_assert_equal_i(6, counts.entry_count);
 
@@ -383,7 +387,7 @@ void test_status_submodules__contained_untracked_repo(void)
 
 	status_counts_init(
 		counts, expected_files_not_ignored, expected_status_not_ignored);
-	cl_git_pass(git_status_foreach_ext(
+	cl_git_pass(git_status_workdir_foreach(
 		g_repo, &opts, cb_status__match, &counts));
 	cl_assert_equal_i(5, counts.entry_count);
 }
@@ -414,9 +418,8 @@ void test_status_submodules__broken_stuff_that_git_allows(void)
 
 	g_repo = setup_fixture_submodules();
 
-	opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED |
-		GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS |
-		GIT_STATUS_OPT_INCLUDE_IGNORED;
+	opts.flags = GIT_STATUS_RECURSE_UNTRACKED_DIRS |
+		GIT_STATUS_INCLUDE_IGNORED;
 
 	/* make a directory and stick a tracked item into the index */
 	{
@@ -431,7 +434,7 @@ void test_status_submodules__broken_stuff_that_git_allows(void)
 
 	status_counts_init(
 		counts, expected_files_with_broken, expected_status_with_broken);
-	cl_git_pass(git_status_foreach_ext(
+	cl_git_pass(git_status_workdir_foreach(
 		g_repo, &opts, cb_status__match, &counts));
 	cl_assert_equal_i(7, counts.entry_count);
 
@@ -443,7 +446,7 @@ void test_status_submodules__broken_stuff_that_git_allows(void)
 
 	status_counts_init(
 		counts, expected_files_with_broken, expected_status_with_broken);
-	cl_git_pass(git_status_foreach_ext(
+	cl_git_pass(git_status_workdir_foreach(
 		g_repo, &opts, cb_status__match, &counts));
 	cl_assert_equal_i(7, counts.entry_count);
 
@@ -456,7 +459,7 @@ void test_status_submodules__broken_stuff_that_git_allows(void)
 
 	status_counts_init(
 		counts, expected_files_with_broken, expected_status_with_broken);
-	cl_git_pass(git_status_foreach_ext(
+	cl_git_pass(git_status_workdir_foreach(
 		g_repo, &opts, cb_status__match, &counts));
 	cl_assert_equal_i(7, counts.entry_count);
 
@@ -471,7 +474,7 @@ void test_status_submodules__broken_stuff_that_git_allows(void)
 
 	status_counts_init(
 		counts, expected_files_with_broken, expected_status_with_broken);
-	cl_git_pass(git_status_foreach_ext(
+	cl_git_pass(git_status_workdir_foreach(
 		g_repo, &opts, cb_status__match, &counts));
 	cl_assert_equal_i(7, counts.entry_count);
 }
@@ -479,7 +482,8 @@ void test_status_submodules__broken_stuff_that_git_allows(void)
 void test_status_submodules__entry_but_dir_tracked(void)
 {
 	git_repository *repo;
-	git_status_list *status;
+	git_status *status;
+	git_status_options status_opts = GIT_STATUS_OPTIONS_INIT;
 	git_diff *diff;
 	git_index *index;
 	git_tree *tree;
@@ -516,10 +520,12 @@ void test_status_submodules__entry_but_dir_tracked(void)
 	cl_assert_equal_i(0, git_diff_num_deltas(diff));
 	git_diff_free(diff);
 
-	cl_git_pass(git_status_list_new(&status, repo, NULL));
-	cl_assert_equal_i(0, git_status_list_entrycount(status));
+	status_opts.flags = GIT_STATUS_INCLUDE_IGNORED | GIT_STATUS_RECURSE_UNTRACKED_DIRS;
 
-	git_status_list_free(status);
+	cl_git_pass(git_status_workdir(&status, repo, &status_opts));
+	cl_assert_equal_i(0, git_status_entrycount(status));
+
+	git_status_free(status);
 	git_index_free(index);
 	git_tree_free(tree);
 	git_repository_free(repo);
@@ -527,28 +533,26 @@ void test_status_submodules__entry_but_dir_tracked(void)
 
 void test_status_submodules__mixed_case(void)
 {
-	git_status_list *status;
+	git_status *status;
 	git_status_options status_opts = GIT_STATUS_OPTIONS_INIT;
 	const git_status_entry *s;
 	size_t i;
 
+	status_opts.renames = GIT_STATUS_RENAMES_ALL;
 	status_opts.flags =
-		GIT_STATUS_OPT_INCLUDE_UNTRACKED |
-		GIT_STATUS_OPT_INCLUDE_IGNORED |
-		GIT_STATUS_OPT_INCLUDE_UNMODIFIED |
-		GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS |
-		GIT_STATUS_OPT_RECURSE_IGNORED_DIRS |
-		GIT_STATUS_OPT_RENAMES_HEAD_TO_INDEX |
-		GIT_STATUS_OPT_RENAMES_INDEX_TO_WORKDIR |
-		GIT_STATUS_OPT_RENAMES_FROM_REWRITES |
-		GIT_STATUS_OPT_INCLUDE_UNREADABLE |
-		GIT_STATUS_OPT_INCLUDE_UNREADABLE_AS_UNTRACKED;
+		GIT_STATUS_INCLUDE_IGNORED |
+		GIT_STATUS_INCLUDE_UNMODIFIED |
+		GIT_STATUS_RECURSE_UNTRACKED_DIRS |
+		GIT_STATUS_RECURSE_IGNORED_DIRS |
+		GIT_STATUS_RENAMES_FROM_REWRITES |
+		GIT_STATUS_INCLUDE_UNREADABLE |
+		GIT_STATUS_INCLUDE_UNREADABLE_AS_UNTRACKED;
 
     g_repo = setup_fixture_submod3();
 
-	cl_git_pass(git_status_list_new(&status, g_repo, &status_opts));
+	cl_git_pass(git_status_workdir(&status, g_repo, &status_opts));
 
-	for (i = 0; i < git_status_list_entrycount(status); i++) {
+	for (i = 0; i < git_status_entrycount(status); i++) {
 		s = git_status_byindex(status, i);
 
 		if (s->head_to_index &&
@@ -558,6 +562,6 @@ void test_status_submodules__mixed_case(void)
 		cl_assert_equal_i(0, s->status);
 	}
 
-	git_status_list_free(status);
+	git_status_free(status);
 }
 

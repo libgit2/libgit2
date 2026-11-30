@@ -444,6 +444,60 @@ GIT_EXTERN(int) git_diff_format_email_options_init(
 
 /**@}*/
 
+/** @name Deprecated Status Functions and Constants
+ *
+ * These functions and enumeration values are retained for backward
+ * compatibility.  The newer versions of these functions and values
+ * should be preferred in all new code.
+ *
+ * There is no plan to remove these backward compatibility values at
+ * this time.
+ */
+/**@{*/
+
+/**
+ * Flags to control the results of status.
+ */
+#define GIT_STATUS_OPT_INCLUDE_UNTRACKED \
+        GIT_STATUS_INCLUDE_UNTRACKED
+#define GIT_STATUS_OPT_INCLUDE_IGNORED \
+        GIT_STATUS_INCLUDE_IGNORED
+#define GIT_STATUS_OPT_INCLUDE_UNMODIFIED \
+        GIT_STATUS_INCLUDE_UNMODIFIED
+#define GIT_STATUS_OPT_EXCLUDE_SUBMODULES \
+        GIT_STATUS_EXCLUDE_SUBMODULES
+#define GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS \
+        GIT_STATUS_RECURSE_UNTRACKED_DIRS
+#define GIT_STATUS_OPT_DISABLE_PATHSPEC_MATCH \
+        GIT_STATUS_DISABLE_PATHSPEC_MATCH
+#define GIT_STATUS_OPT_RECURSE_IGNORED_DIRS \
+        GIT_STATUS_RECURSE_IGNORED_DIRS
+#define GIT_STATUS_OPT_RENAMES_HEAD_TO_INDEX \
+        GIT_STATUS_RENAMES_HEAD_TO_INDEX
+#define GIT_STATUS_OPT_RENAMES_INDEX_TO_WORKDIR \
+        GIT_STATUS_RENAMES_INDEX_TO_WORKDIR
+#define GIT_STATUS_OPT_SORT_CASE_SENSITIVELY \
+        GIT_STATUS_SORT_CASE_SENSITIVELY
+#define GIT_STATUS_OPT_SORT_CASE_INSENSITIVELY \
+        GIT_STATUS_SORT_CASE_INSENSITIVELY
+#define GIT_STATUS_OPT_RENAMES_FROM_REWRITES \
+        GIT_STATUS_RENAMES_FROM_REWRITES
+#define GIT_STATUS_OPT_NO_REFRESH \
+        GIT_STATUS_NO_REFRESH
+#define GIT_STATUS_OPT_UPDATE_INDEX (1u << 14)
+#define GIT_STATUS_OPT_INCLUDE_UNREADABLE \
+        GIT_STATUS_INCLUDE_UNREADABLE
+#define GIT_STATUS_OPT_INCLUDE_UNREADABLE_AS_UNTRACKED \
+        GIT_STATUS_INCLUDE_UNREADABLE_AS_UNTRACKED
+
+/** Default `git_status_opt_t` values */
+#define GIT_STATUS_OPT_DEFAULTS \
+       (GIT_STATUS_OPT_INCLUDE_IGNORED | \
+        GIT_STATUS_OPT_INCLUDE_UNTRACKED | \
+        GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS)
+
+/**@}*/
+
 /** @name Deprecated Error Functions and Constants
  *
  * These functions and enumeration values are retained for backward
@@ -875,31 +929,6 @@ typedef git_revspec_t git_revparse_mode_t;
 #define GIT_REVPARSE_RANGE GIT_REVSPEC_RANGE
 /** @deprecated use `GIT_REVSPEC_MERGE_BASE` */
 #define GIT_REVPARSE_MERGE_BASE GIT_REVSPEC_MERGE_BASE
-
-/**@}*/
-
-/** @name Deprecated Status Constants
- *
- * These enumeration values are retained for backward compatibility.
- * The newer versions of these values should be preferred in all new
- * code.
- *
- * There is no plan to remove these backward compatibility values at
- * this time.
- */
-/**@{*/
-
-/**
- * Tells libgit2 to refresh the stat cache in the index for files that are
- * unchanged but have out of date stat information in the index.
- *
- * This is equivalent to setting the `update_index` member of
- * `git_status_options` to `GIT_INDEX_UPDATE_REQUIRED`; it is an error
- * to set both this flag and `update_index`.
- *
- * @deprecated Use the `update_index` member of `git_status_options`
- */
-#define GIT_STATUS_OPT_UPDATE_INDEX (1u << 13)
 
 /**@}*/
 

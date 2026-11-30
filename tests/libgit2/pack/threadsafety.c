@@ -25,11 +25,14 @@ static void *get_status(void *arg)
 {
 	const char *repo_path = (const char *)arg;
 	git_repository *repo;
-	git_status_list *status;
+	git_status *status;
+	git_status_options status_opts = GIT_STATUS_OPTIONS_INIT;
 
 	cl_git_pass(git_repository_open(&repo, repo_path));
-	cl_git_pass(git_status_list_new(&status, repo, NULL));
-	git_status_list_free(status);
+	status_opts.flags = GIT_STATUS_INCLUDE_IGNORED | GIT_STATUS_RECURSE_UNTRACKED_DIRS;
+
+	cl_git_pass(git_status_workdir(&status, repo, &status_opts));
+	git_status_free(status);
 	git_repository_free(repo);
 
 	return NULL;

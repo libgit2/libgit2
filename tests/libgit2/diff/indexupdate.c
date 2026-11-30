@@ -368,10 +368,10 @@ void test_diff_indexupdate__tree_to_index_does_not_update(void)
 #ifndef GIT_DEPRECATE_HARD
 static void status_default(void)
 {
-	git_status_list *status;
+	git_status *status;
 
 	cl_git_pass(git_status_list_new(&status, g_repo, NULL));
-	git_status_list_free(status);
+	git_status_free(status);
 }
 #endif
 
@@ -391,11 +391,11 @@ void test_diff_indexupdate__status_update_index_flag_updates(void)
 	cl_skip();
 #else
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
-	git_status_list *status;
+	git_status *status;
 
 	opts.flags = GIT_STATUS_OPT_DEFAULTS | GIT_STATUS_OPT_UPDATE_INDEX;
 	cl_git_pass(git_status_list_new(&status, g_repo, &opts));
-	git_status_list_free(status);
+	git_status_free(status);
 
 	tick_index(g_index);
 	cl_assert_equal_sz(0, diff_with(g_repo, GIT_INDEX_UPDATE_NONE));
@@ -408,7 +408,7 @@ void test_diff_indexupdate__status_update_index_flag_is_required(void)
 	cl_skip();
 #else
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
-	git_status_list *status;
+	git_status *status;
 
 	cl_git_mkfile("status/.git/index.lock", "locked");
 

@@ -11,12 +11,12 @@ static git_object *g_object;
 
 static void assert_status_entrycount(git_repository *repo, size_t count)
 {
-	git_status_list *status;
+	git_status *status;
 
-	cl_git_pass(git_status_list_new(&status, repo, NULL));
-	cl_assert_equal_i(count, git_status_list_entrycount(status));
+	cl_git_pass(git_status_workdir(&status, repo, NULL));
+	cl_assert_equal_i(count, git_status_entrycount(status));
 
-	git_status_list_free(status);
+	git_status_free(status);
 }
 
 void test_checkout_tree__initialize(void)

@@ -91,6 +91,52 @@ void test_describe_t6120__workdir(void)
 	assert_describe_workdir("A-*[0-9a-f].mod", repo, &opts, &fmt_opts);
 }
 
+static void reset_workdir(void)
+{
+	git_checkout_options checkout_opts = GIT_CHECKOUT_OPTIONS_INIT;
+
+	/* the fixture's working directory has modified files */
+	checkout_opts.checkout_strategy = GIT_CHECKOUT_FORCE;
+	cl_git_pass(git_checkout_head(repo, &checkout_opts));
+}
+
+void test_describe_t6120__workdir_untracked_is_not_dirty(void)
+{
+	git_describe_options opts = GIT_DESCRIBE_OPTIONS_INIT;
+	git_describe_format_options fmt_opts = GIT_DESCRIBE_FORMAT_OPTIONS_INIT;
+
+	fmt_opts.dirty_suffix = "-dirty";
+
+	reset_workdir();
+	assert_describe_workdir("A-*[0-9a-f]", repo, &opts, &fmt_opts);
+
+	cl_git_mkfile("describe/untracked", "untracked");
+	assert_describe_workdir("A-*[0-9a-f]", repo, &opts, &fmt_opts);
+
+	/* configuration does not change the result */
+	cl_repo_set_string(repo, "status.showUntrackedFiles", "all");
+	assert_describe_workdir("A-*[0-9a-f]", repo, &opts, &fmt_opts);
+}
+
+void test_describe_t6120__workdir_ignores_status_config(void)
+{
+	git_describe_options opts = GIT_DESCRIBE_OPTIONS_INIT;
+	git_describe_format_options fmt_opts = GIT_DESCRIBE_FORMAT_OPTIONS_INIT;
+
+	fmt_opts.dirty_suffix = "-dirty";
+
+	reset_workdir();
+	assert_describe_workdir("A-*[0-9a-f]", repo, &opts, &fmt_opts);
+
+	cl_repo_set_string(repo, "status.renames", "invalid");
+	cl_repo_set_string(repo, "status.showUntrackedFiles", "invalid");
+
+	assert_describe_workdir("A-*[0-9a-f]", repo, &opts, &fmt_opts);
+
+	cl_git_mkfile("describe/file", "something different");
+	assert_describe_workdir("A-*[0-9a-f]-dirty", repo, &opts, &fmt_opts);
+}
+
 static void commit_and_tag(
 	git_time_t *time,
 	const char *commit_msg,
