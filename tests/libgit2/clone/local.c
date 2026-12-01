@@ -51,6 +51,45 @@ static int unc_path(git_str *buf, const char *host, const char *path)
 }
 #endif
 
+static int repository_create_with_changed_initial_branch(
+	git_repository **out,
+	const char *path,
+	int bare,
+	void *payload)
+{
+	git_config *config = NULL;
+	int error;
+
+	GIT_UNUSED(payload);
+
+	if ((error = git_repository_init(out, path, bare)) < 0)
+		return error;
+
+	if ((error = git_repository_config(&config, *out)) < 0)
+		goto done;
+
+	error = git_config_set_string(config, "init.defaultBranch", "main");
+
+done:
+	git_config_free(config);
+	return error;
+}
+
+void test_clone_local__empty_repo_with_changed_initial_branch(void)
+{
+	git_clone_options opts = GIT_CLONE_OPTIONS_INIT;
+	git_repository *repo = NULL;
+
+	opts.local = GIT_CLONE_LOCAL;
+	opts.checkout_opts.checkout_strategy = GIT_CHECKOUT_DRY_RUN;
+	opts.repository_cb = repository_create_with_changed_initial_branch;
+
+	cl_git_pass(git_clone(&repo, cl_fixture("testrepo.git"),
+		"empty-repo-changed-initial-branch", &opts));
+
+	git_repository_free(repo);
+}
+
 void test_clone_local__should_clone_local(void)
 {
 	git_str buf = GIT_STR_INIT;

@@ -409,6 +409,34 @@ static int checkout_branch(
 	return error;
 }
 
+/*
+ * An empty repository has an unborn HEAD and no references. Check that
+ * directly instead of comparing HEAD against init.defaultBranch, which may
+ * have changed since the repository was initialized.
+ */
+static int clone_target_is_empty(git_repository *repo)
+{
+	git_reference_iterator *iter;
+	const char *refname;
+	int error, unborn;
+
+	if ((unborn = git_repository_head_unborn(repo)) < 0)
+		return unborn;
+	if (!unborn)
+		return 0;
+
+	if ((error = git_reference_iterator_new(&iter, repo)) < 0)
+		return error;
+
+	error = git_reference_next_name(&refname, iter);
+	git_reference_iterator_free(iter);
+
+	if (error == GIT_ITEROVER)
+		return 1;
+
+	return error < 0 ? error : 0;
+}
+
 static int clone_into(
 	git_repository *repo,
 	git_remote *_remote,
@@ -423,7 +451,9 @@ static int clone_into(
 	GIT_ASSERT_ARG(repo);
 	GIT_ASSERT_ARG(_remote);
 
-	if (!git_repository_is_empty(repo)) {
+	if ((error = clone_target_is_empty(repo)) < 0)
+		return error;
+	if (!error) {
 		git_error_set(GIT_ERROR_INVALID, "the repository is not empty");
 		return -1;
 	}
@@ -500,7 +530,9 @@ static int clone_local_into(
 	GIT_ASSERT_ARG(repo);
 	GIT_ASSERT_ARG(remote);
 
-	if (!git_repository_is_empty(repo)) {
+	if ((error = clone_target_is_empty(repo)) < 0)
+		return error;
+	if (!error) {
 		git_error_set(GIT_ERROR_INVALID, "the repository is not empty");
 		return -1;
 	}
