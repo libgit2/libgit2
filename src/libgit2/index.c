@@ -173,7 +173,7 @@ int git_index_entry_isrch(const void *key, const void *array_member)
 	len2 = entry->pathlen;
 	len = len1 < len2 ? len1 : len2;
 
-	cmp = strncasecmp(srch_key->path, entry->path, len);
+	cmp = git__strncasecmp(srch_key->path, entry->path, len);
 
 	if (cmp)
 		return cmp;
@@ -199,7 +199,7 @@ static int index_entry_isrch_path(const void *path, const void *array_member)
 {
 	const git_index_entry *entry = array_member;
 
-	return strcasecmp((const char *)path, entry->path);
+	return git__strcasecmp((const char *)path, entry->path);
 }
 
 int git_index_entry_cmp(const void *a, const void *b)
@@ -222,7 +222,7 @@ int git_index_entry_icmp(const void *a, const void *b)
 	const git_index_entry *entry_a = a;
 	const git_index_entry *entry_b = b;
 
-	diff = strcasecmp(entry_a->path, entry_b->path);
+	diff = git__strcasecmp(entry_a->path, entry_b->path);
 
 	if (diff == 0)
 		diff = (GIT_INDEX_ENTRY_STAGE(entry_a) - GIT_INDEX_ENTRY_STAGE(entry_b));
@@ -286,7 +286,7 @@ static int reuc_isrch(const void *key, const void *array_member)
 {
 	const git_index_reuc_entry *reuc = array_member;
 
-	return strcasecmp(key, reuc->path);
+	return git__strcasecmp(key, reuc->path);
 }
 
 static int reuc_cmp(const void *a, const void *b)
@@ -302,7 +302,7 @@ static int reuc_icmp(const void *a, const void *b)
 	const git_index_reuc_entry *info_a = a;
 	const git_index_reuc_entry *info_b = b;
 
-	return strcasecmp(info_a->path, info_b->path);
+	return git__strcasecmp(info_a->path, info_b->path);
 }
 
 static void index_entry_reuc_free(git_index_reuc_entry *reuc)
@@ -1291,7 +1291,7 @@ static int canonicalize_directory_path(
 				best = match;
 				best_len = search_len;
 				break;
-			} else if (strncasecmp(search, match->path, search_len) == 0) {
+			} else if (git__strncasecmp(search, match->path, search_len) == 0) {
 				/* continue walking, there may be a path with an exact
 				 * (case sensitive) match later in the index, but use this
 				 * as the best match until that happens.
