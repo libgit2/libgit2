@@ -1,6 +1,7 @@
 #include "clar_libgit2.h"
 #include "path.h"
 #include "refs.h"
+#include "repository.h"
 #include "worktree.h"
 #include "worktree_helpers.h"
 
@@ -256,4 +257,62 @@ void test_worktree_refs__creating_refs_uses_commondir(void)
 	   git_reference_free(head);
 	   git_commit_free(commit);
 	   git_str_dispose(&refpath);
+}
+
+static void assert_rename_keeps_log(git_repository *repo, const char *old_name, const char *new_name)
+{
+	git_reference *head, *ref, *renamed;
+	git_reflog *reflog;
+	git_config *config;
+
+	cl_git_pass(git_repository_config(&config, repo));
+	cl_git_pass(git_config_set_string(config, "core.logallrefupdates", "always"));
+	cl_git_pass(git_config_set_string(config, "user.name", "foo"));
+	cl_git_pass(git_config_set_string(config, "user.email", "foo@bar"));
+	git_repository__configmap_lookup_cache_clear(repo);
+
+	cl_git_pass(git_repository_head(&head, repo));
+	cl_git_pass(git_reference_create(&ref, repo, old_name,
+		git_reference_target(head), 0, "created"));
+	cl_git_pass(git_reference_rename(&renamed, ref, new_name, 0, "renamed"));
+
+	cl_git_pass(git_reflog_read(&reflog, repo, new_name));
+	cl_assert_equal_i(2, git_reflog_entrycount(reflog));
+	cl_assert_equal_s("renamed",
+		git_reflog_entry_message(git_reflog_entry_byindex(reflog, 0)));
+	cl_assert_equal_s("created",
+		git_reflog_entry_message(git_reflog_entry_byindex(reflog, 1)));
+	git_reflog_free(reflog);
+
+	cl_git_pass(git_reflog_read(&reflog, repo, old_name));
+	cl_assert_equal_i(0, git_reflog_entrycount(reflog));
+	git_reflog_free(reflog);
+
+	git_reference_free(renamed);
+	git_reference_free(ref);
+	git_reference_free(head);
+	git_config_free(config);
+}
+
+void test_worktree_refs__renaming_branch_in_parent_keeps_log(void)
+{
+	assert_rename_keeps_log(fixture.repo, "refs/heads/old", "refs/heads/new");
+}
+
+void test_worktree_refs__renaming_branch_in_worktree_keeps_log(void)
+{
+	assert_rename_keeps_log(fixture.worktree, "refs/heads/old", "refs/heads/new");
+}
+
+void test_worktree_refs__renaming_per_worktree_ref_keeps_log(void)
+{
+	assert_rename_keeps_log(fixture.worktree, "refs/worktree/test/old", "refs/worktree/test/new");
+}
+
+void test_worktree_refs__renaming_between_worktree_and_shared_ref_keeps_log(void)
+{
+	if (!cl_repo_has_ref_format(fixture.worktree, "files"))
+		cl_skip();
+
+	assert_rename_keeps_log(fixture.worktree, "refs/worktree/old", "refs/heads/new");
 }
