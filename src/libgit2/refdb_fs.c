@@ -1843,9 +1843,15 @@ static int refdb_fs_backend__delete(
 static int loose_delete(refdb_fs_backend *backend, const char *ref_name)
 {
 	git_str path = GIT_STR_INIT;
+	const char *basedir;
 	int error = 0;
 
-	if ((error = loose_path(&path, backend->commonpath, ref_name)) < 0)
+	if (git_reference__is_per_worktree_ref(ref_name))
+		basedir = backend->gitpath;
+	else
+		basedir = backend->commonpath;
+
+	if ((error = loose_path(&path, basedir, ref_name)) < 0)
 		return error;
 
 	error = p_unlink(path.ptr);
