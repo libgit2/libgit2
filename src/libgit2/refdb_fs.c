@@ -107,41 +107,17 @@ static int packref_cmp(const void *a_, const void *b_)
 	return strcmp(a->name, b->name);
 }
 
-static int packed_reload(refdb_fs_backend *backend)
+static int packed_parse_buffer(refdb_fs_backend *backend, git_str *packedrefs)
 {
-	int error;
-	git_str packedrefs = GIT_STR_INIT;
 	size_t oid_hexsize = git_oid_hexsize(backend->oid_type);
 	char *scan, *eof, *eol;
 
-	if (!backend->gitpath)
-		return 0;
-
-	error = git_sortedcache_lockandload(backend->refcache, &packedrefs);
-
-	/*
-	 * If we can't find the packed-refs, clear table and return.
-	 * Any other error just gets passed through.
-	 * If no error, and file wasn't changed, just return.
-	 * Anything else means we need to refresh the packed refs.
-	 */
-	if (error <= 0) {
-		if (error == GIT_ENOTFOUND) {
-			GIT_UNUSED(git_sortedcache_clear(backend->refcache, true));
-			git_error_clear();
-			error = 0;
-		}
-		return error;
-	}
-
-	/* At this point, refresh the packed refs from the loaded buffer. */
-
 	GIT_UNUSED(git_sortedcache_clear(backend->refcache, false));
 
-	scan = packedrefs.ptr;
-	eof  = scan + packedrefs.size;
+	scan = packedrefs->ptr;
+	eof  = scan + packedrefs->size;
 
-	scan = packed_set_peeling_mode(scan, packedrefs.size, backend);
+	scan = packed_set_peeling_mode(scan, packedrefs->size, backend);
 	if (!scan)
 		goto parse_failed;
 
@@ -197,19 +173,81 @@ static int packed_reload(refdb_fs_backend *backend)
 			ref->flags |= PACKREF_CANNOT_PEEL;
 	}
 
-	git_sortedcache_wunlock(backend->refcache);
-	git_str_dispose(&packedrefs);
-
 	return 0;
 
 parse_failed:
 	git_error_set(GIT_ERROR_REFERENCE, "corrupted packed references file");
-
 	GIT_UNUSED(git_sortedcache_clear(backend->refcache, false));
+	return -1;
+}
+
+static int packed_reload(refdb_fs_backend *backend)
+{
+	int error;
+	git_str packedrefs = GIT_STR_INIT;
+
+	if (!backend->gitpath)
+		return 0;
+
+	error = git_sortedcache_lockandload(backend->refcache, &packedrefs);
+
+	/*
+	 * If we can't find the packed-refs, clear table and return.
+	 * Any other error just gets passed through.
+	 * If no error, and file wasn't changed, just return.
+	 * Anything else means we need to refresh the packed refs.
+	 */
+	if (error <= 0) {
+		if (error == GIT_ENOTFOUND) {
+			GIT_UNUSED(git_sortedcache_clear(backend->refcache, true));
+			git_error_clear();
+			error = 0;
+		}
+		return error;
+	}
+
+	/* At this point, refresh the packed refs from the loaded buffer. */
+	error = packed_parse_buffer(backend, &packedrefs);
+
 	git_sortedcache_wunlock(backend->refcache);
 	git_str_dispose(&packedrefs);
 
-	return -1;
+	return error;
+}
+
+/*
+ * Unconditionally reload the packed-refs file from disk.
+ * Caller must hold packed-refs.lock and backend->refcache write lock.
+ */
+static int packed_reload_locked(refdb_fs_backend *backend)
+{
+	int error;
+	git_str packedrefs = GIT_STR_INIT;
+	const char *path = git_sortedcache_path(backend->refcache);
+
+	if (!backend->gitpath)
+		return 0;
+
+	error = git_futils_readbuffer(&packedrefs, path);
+	if (error < 0) {
+		if (error == GIT_ENOTFOUND) {
+			GIT_UNUSED(git_sortedcache_clear(backend->refcache, false));
+			git_futils_filestamp_set(&backend->refcache->stamp, NULL);
+			git_error_clear();
+			error = 0;
+		}
+		goto done;
+	}
+
+	error = packed_parse_buffer(backend, &packedrefs);
+	if (error == 0)
+		git_sortedcache_updated(backend->refcache);
+	else
+		git_futils_filestamp_set(&backend->refcache->stamp, NULL);
+
+done:
+	git_str_dispose(&packedrefs);
+	return error;
 }
 
 static int loose_parse_oid(
@@ -238,28 +276,42 @@ corrupted:
 	return -1;
 }
 
-static int loose_readbuffer(git_str *buf, const char *base, const char *path)
-{
-	int error;
-
-	if ((error = loose_path(buf, base, path)) < 0 ||
-	    (error = git_futils_readbuffer(buf, buf->ptr)) < 0)
-		git_str_dispose(buf);
-
-	return error;
-}
-
+/* Caller must hold packed-refs.lock and backend->refcache write lock. */
 static int loose_lookup_to_packfile(refdb_fs_backend *backend, const char *name)
 {
 	int error = 0;
+	git_str ref_path = GIT_STR_INIT;
 	git_str ref_file = GIT_STR_INIT;
 	struct packref *ref = NULL;
 	git_oid oid;
+	size_t path_len;
 
 	/* if we fail to load the loose reference, assume someone changed
 	 * the filesystem under us and skip it...
 	 */
-	if (loose_readbuffer(&ref_file, backend->gitpath, name) < 0) {
+	if (loose_path(&ref_path, backend->gitpath, name) < 0) {
+		git_error_clear();
+		goto done;
+	}
+
+	/*
+	 * Skip loose references that are currently locked (e.g. being
+	 * updated or deleted concurrently). A concurrent deleter holds
+	 * the loose ref lock across packed-refs deletion and loose
+	 * unlink; packing the loose ref here would resurrect it.
+	 */
+	path_len = ref_path.size;
+	if (git_str_puts(&ref_path, GIT_FILELOCK_EXTENSION) < 0) {
+		error = -1;
+		goto done;
+	}
+
+	if (git_fs_path_exists(ref_path.ptr))
+		goto done;
+
+	git_str_truncate(&ref_path, path_len);
+
+	if (git_futils_readbuffer(&ref_file, ref_path.ptr) < 0) {
 		git_error_clear();
 		goto done;
 	}
@@ -272,9 +324,6 @@ static int loose_lookup_to_packfile(refdb_fs_backend *backend, const char *name)
 	if ((error = loose_parse_oid(&oid, name, &ref_file, backend->oid_type)) < 0)
 		goto done;
 
-	if ((error = git_sortedcache_wlock(backend->refcache)) < 0)
-		goto done;
-
 	if (!(error = git_sortedcache_upsert(
 			(void **)&ref, backend->refcache, name))) {
 
@@ -282,9 +331,8 @@ static int loose_lookup_to_packfile(refdb_fs_backend *backend, const char *name)
 		ref->flags = PACKREF_WAS_LOOSE;
 	}
 
-	git_sortedcache_wunlock(backend->refcache);
-
 done:
+	git_str_dispose(&ref_path);
 	git_str_dispose(&ref_file);
 	return error;
 }
@@ -357,7 +405,8 @@ static int _dirent_loose_load(void *payload, git_str *full_path)
  * all the references so it can be written back to
  * disk.
  */
-static int packed_loadloose(refdb_fs_backend *backend)
+/* Caller must hold packed-refs.lock and backend->refcache write lock. */
+static int packed_loadloose_locked(refdb_fs_backend *backend)
 {
 	int error;
 	git_str refs_path = GIT_STR_INIT;
@@ -1422,6 +1471,72 @@ static int packed_write_ref(struct packref *ref, git_filebuf *file)
 	return 0;
 }
 
+struct packed_loose_ref {
+	git_oid oid;
+	char name[GIT_FLEX_ARRAY];
+};
+
+static int packed_map_invalidate(refdb_fs_backend *backend)
+{
+	int error;
+
+	if ((error = git_mutex_lock(&backend->prlock)) < 0)
+		return error;
+
+	packed_map_free(backend);
+	git_mutex_unlock(&backend->prlock);
+
+	return 0;
+}
+
+static int packed_open_lock(git_filebuf *pack_file, refdb_fs_backend *backend)
+{
+	int open_flags = 0;
+
+	if (refdb_fs_should_fsync(backend))
+		open_flags = GIT_FILEBUF_FSYNC;
+
+	return git_filebuf_open(
+		pack_file,
+		git_sortedcache_path(backend->refcache),
+		open_flags,
+		GIT_PACKEDREFS_FILE_MODE);
+}
+
+static int packed_collect_loose(
+	git_vector *out,
+	git_pool *pool,
+	git_sortedcache *refcache)
+{
+	size_t i;
+
+	for (i = 0; i < git_sortedcache_entrycount(refcache); ++i) {
+		struct packref *ref = git_sortedcache_entry(refcache, i);
+		struct packed_loose_ref *entry;
+		size_t namelen, alloclen;
+
+		if (!ref || !(ref->flags & PACKREF_WAS_LOOSE))
+			continue;
+
+		namelen = strlen(ref->name);
+		GIT_ERROR_CHECK_ALLOC_ADD(&alloclen, offsetof(struct packed_loose_ref, name), namelen);
+		GIT_ERROR_CHECK_ALLOC_ADD(&alloclen, alloclen, 1);
+		GIT_ERROR_CHECK_ALLOC_ADD(&alloclen, alloclen, 7);
+		alloclen &= ~((size_t)7);
+
+		entry = git_pool_malloc(pool, alloclen);
+		GIT_ERROR_CHECK_ALLOC(entry);
+
+		git_oid_cpy(&entry->oid, &ref->oid);
+		memcpy(entry->name, ref->name, namelen + 1);
+
+		if (git_vector_insert(out, entry) < 0)
+			return -1;
+	}
+
+	return 0;
+}
+
 /*
  * Remove all loose references
  *
@@ -1433,52 +1548,74 @@ static int packed_write_ref(struct packref *ref, git_filebuf *file)
  * is well-written, because we are destructing references
  * here otherwise.
  */
-static int packed_remove_loose(refdb_fs_backend *backend)
+static int packed_remove_loose(refdb_fs_backend *backend, git_vector *loose_refs)
 {
 	size_t i;
 	git_filebuf lock = GIT_FILEBUF_INIT;
 	git_str ref_content = GIT_STR_INIT;
 	int error = 0;
 
-	/* backend->refcache is already locked when this is called */
-
-	for (i = 0; i < git_sortedcache_entrycount(backend->refcache); ++i) {
-		struct packref *ref = git_sortedcache_entry(backend->refcache, i);
+	for (i = 0; i < loose_refs->length; ++i) {
+		struct packed_loose_ref *ref = git_vector_get(loose_refs, i);
+		git_reference *packed_ref = NULL;
 		git_oid current_id;
-
-		if (!ref || !(ref->flags & PACKREF_WAS_LOOSE))
-			continue;
 
 		git_filebuf_cleanup(&lock);
 
 		/* We need to stop anybody from updating the ref while we try to do a safe delete */
 		error = loose_lock(&lock, backend, ref->name);
-		/* If someone else is updating it, let them do it */
-		if (error == GIT_EEXISTS || error == GIT_ENOTFOUND)
+		/* If someone else is updating or deleting it, let them do it */
+		if (error == GIT_ELOCKED || error == GIT_EEXISTS ||
+		    error == GIT_ENOTFOUND || error == GIT_EDIRECTORY) {
+			git_error_clear();
 			continue;
+		}
 
 		if (error < 0) {
 			git_str_dispose(&ref_content);
+			git_filebuf_cleanup(&lock);
 			git_error_set(GIT_ERROR_REFERENCE, "failed to lock loose reference '%s'", ref->name);
 			return error;
 		}
 
 		error = git_futils_readbuffer(&ref_content, lock.path_original);
 		/* Someone else beat us to cleaning up the ref, let's simply continue */
-		if (error == GIT_ENOTFOUND)
+		if (error < 0) {
+			git_error_clear();
 			continue;
+		}
 
 		/* This became a symref between us packing and trying to delete it, so ignore it */
 		if (!git__prefixcmp(ref_content.ptr, GIT_SYMREF))
 			continue;
 
 		/* Figure out the current id; if we find a bad ref file, skip it so we can do the rest */
-		if (loose_parse_oid(&current_id, lock.path_original, &ref_content, backend->oid_type) < 0)
+		if (loose_parse_oid(&current_id, lock.path_original, &ref_content, backend->oid_type) < 0) {
+			git_error_clear();
 			continue;
+		}
 
 		/* If the ref moved since we packed it, we must not delete it */
 		if (!git_oid_equal(&current_id, &ref->oid))
 			continue;
+
+		/*
+		 * Verify that packed-refs still contains this ref at the same
+		 * OID while we hold the loose ref lock. Otherwise a concurrent
+		 * delete and recreate could have removed it from packed-refs
+		 * before we acquired the loose lock.
+		 */
+		error = packed_lookup(&packed_ref, backend, ref->name);
+		if (error < 0) {
+			git_error_clear();
+			continue;
+		}
+
+		if (!git_oid_equal(git_reference_target(packed_ref), &ref->oid)) {
+			git_reference_free(packed_ref);
+			continue;
+		}
+		git_reference_free(packed_ref);
 
 		/*
 		 * if we fail to remove a single file, this is *not* good,
@@ -1495,89 +1632,72 @@ static int packed_remove_loose(refdb_fs_backend *backend)
 }
 
 /*
- * Write all the contents in the in-memory packfile to disk.
+ * Write all the contents in the in-memory packfile to disk and commit.
+ * Caller must hold pack_file (packed-refs.lock) and backend->refcache write lock.
  */
-static int packed_write(refdb_fs_backend *backend)
+static int packed_write_locked(refdb_fs_backend *backend, git_filebuf *pack_file)
 {
 	git_sortedcache *refcache = backend->refcache;
-	git_filebuf pack_file = GIT_FILEBUF_INIT;
-	int error, open_flags = 0;
+	int error;
 	size_t i;
-
-	/* take lock and close up packed-refs mmap if open */
-	if ((error = git_mutex_lock(&backend->prlock)) < 0) {
-		return error;
-	}
-
-	packed_map_free(backend);
-
-	git_mutex_unlock(&backend->prlock);
-
-	/* lock the cache to updates while we do this */
-	if ((error = git_sortedcache_wlock(refcache)) < 0)
-		return error;
-
-	if (refdb_fs_should_fsync(backend))
-		open_flags = GIT_FILEBUF_FSYNC;
-
-	/* Open the file! */
-	if ((error = git_filebuf_open(&pack_file, git_sortedcache_path(refcache), open_flags, GIT_PACKEDREFS_FILE_MODE)) < 0)
-		goto fail;
 
 	/* Packfiles have a header... apparently
 	 * This is in fact not required, but we might as well print it
 	 * just for kicks */
-	if ((error = git_filebuf_printf(&pack_file, "%s\n", GIT_PACKEDREFS_HEADER)) < 0)
-		goto fail;
+	if ((error = git_filebuf_printf(pack_file, "%s\n", GIT_PACKEDREFS_HEADER)) < 0)
+		return error;
 
 	for (i = 0; i < git_sortedcache_entrycount(refcache); ++i) {
 		struct packref *ref = git_sortedcache_entry(refcache, i);
 
-		GIT_ASSERT_WITH_CLEANUP(ref, {
-			error = -1;
-			goto fail;
-		});
+		GIT_ASSERT(ref);
 
 		if ((error = packed_find_peel(backend, ref)) < 0)
-			goto fail;
+			return error;
 
-		if ((error = packed_write_ref(ref, &pack_file)) < 0)
-			goto fail;
+		if ((error = packed_write_ref(ref, pack_file)) < 0)
+			return error;
 	}
 
 	/* if we've written all the references properly, we can commit
 	 * the packfile to make the changes effective */
-	if ((error = git_filebuf_commit(&pack_file)) < 0)
-		goto fail;
+	if ((error = git_filebuf_commit(pack_file)) < 0)
+		return error;
 
-	/* when and only when the packfile has been properly written,
-	 * we can go ahead and remove the loose refs */
-	if ((error = packed_remove_loose(backend)) < 0)
-		goto fail;
+	/*
+	 * Clear the cached filestamp rather than re-statting packed-refs after
+	 * commit: another process may already have replaced packed-refs between
+	 * rename and stat, which would stamp our stale cache as up-to-date.
+	 */
+	git_futils_filestamp_set(&refcache->stamp, NULL);
 
-	git_sortedcache_updated(refcache);
-	git_sortedcache_wunlock(refcache);
-
-	/* we're good now */
 	return 0;
-
-fail:
-	git_filebuf_cleanup(&pack_file);
-	git_sortedcache_wunlock(refcache);
-
-	return error;
 }
 
-static int packed_delete(refdb_fs_backend *backend, const char *ref_name)
+/*
+ * Delete a reference from packed-refs while holding packed-refs.lock.
+ * If the reference is not in packed-refs, pack_file remains locked so the
+ * caller can unlink the loose reference before releasing packed-refs.lock.
+ */
+static int packed_delete(
+	refdb_fs_backend *backend,
+	git_filebuf *pack_file,
+	const char *ref_name)
 {
 	size_t pack_pos;
 	int error, found = 0;
 
-	if ((error = packed_reload(backend)) < 0)
-		goto cleanup;
+	if (!backend->gitpath)
+		return 0;
+
+	if ((error = packed_open_lock(pack_file, backend)) < 0)
+		return error;
 
 	if ((error = git_sortedcache_wlock(backend->refcache)) < 0)
-		goto cleanup;
+		return error;
+
+	if ((error = packed_reload_locked(backend)) < 0)
+		goto unlock;
 
 	/* If a packed reference exists, remove it from the packfile and repack if necessary */
 	error = git_sortedcache_lookup_index(&pack_pos, backend->refcache, ref_name);
@@ -1588,12 +1708,20 @@ static int packed_delete(refdb_fs_backend *backend, const char *ref_name)
 	if (error == GIT_ENOTFOUND)
 		error = 0;
 
+	if (error == 0 && found)
+		error = packed_write_locked(backend, pack_file);
+
+	if (error < 0) {
+		GIT_UNUSED(git_sortedcache_clear(backend->refcache, false));
+		git_futils_filestamp_set(&backend->refcache->stamp, NULL);
+	}
+
+unlock:
 	git_sortedcache_wunlock(backend->refcache);
 
-	if (found)
-		error = packed_write(backend);
+	if (error == 0 && found)
+		error = packed_map_invalidate(backend);
 
-cleanup:
 	return error;
 }
 
@@ -1866,6 +1994,7 @@ static int refdb_fs_backend__delete_tail(
 	const git_oid *old_id, const char *old_target)
 {
 	refdb_fs_backend *backend = GIT_CONTAINER_OF(_backend, refdb_fs_backend, parent);
+	git_filebuf pack_file = GIT_FILEBUF_INIT;
 	int error = 0, cmp = 0;
 	bool packed_deleted = 0;
 
@@ -1880,23 +2009,13 @@ static int refdb_fs_backend__delete_tail(
 	}
 
 	/*
-	 * To ensure that an external observer will see either the current ref value
-	 * (because the loose ref still exists), or a missing ref (after the packed-file is
-	 * unlocked, there will be nothing left), we must ensure things happen in the
-	 * following order:
-	 *
-	 * - the packed-ref file is locked and loaded, as well as a loose one, if it exists
-	 * - we optimistically delete a packed ref, keeping track of whether it existed
-	 * - we delete the loose ref, note that we have its .lock
-	 * - the loose ref is "unlocked", then the packed-ref file is rewritten and unlocked
-	 * - we should prune the path components if a loose ref was deleted
-	 *
-	 * Note that, because our packed backend doesn't expose its filesystem lock,
-	 * we might not be able to guarantee that this is what actually happens (ie.
-	 * as our current code never write packed-refs.lock, nothing stops observers
-	 * from grabbing a "stale" value from there).
+	 * Delete from packed-refs first while holding the loose ref lock so
+	 * readers never observe a stale packed value after the loose ref is
+	 * unlinked. If the ref is not in packed-refs, packed_delete keeps
+	 * packed-refs.lock held until after loose_delete so a concurrent
+	 * compress cannot pack the loose ref before it is unlinked.
 	 */
-	if ((error = packed_delete(backend, ref_name)) < 0 && error != GIT_ENOTFOUND)
+	if ((error = packed_delete(backend, &pack_file, ref_name)) < 0 && error != GIT_ENOTFOUND)
 		goto cleanup;
 
 	if (error == 0)
@@ -1911,6 +2030,7 @@ static int refdb_fs_backend__delete_tail(
 	}
 
 cleanup:
+	git_filebuf_cleanup(&pack_file);
 	git_filebuf_cleanup(file);
 	if (error == 0)
 		error = refdb_fs_backend__prune_refs(backend, ref_name, "");
@@ -1984,17 +2104,48 @@ static int refdb_fs_backend__rename(
 
 static int refdb_fs_backend__compress(git_refdb_backend *_backend)
 {
-	int error;
 	refdb_fs_backend *backend = GIT_CONTAINER_OF(_backend, refdb_fs_backend, parent);
+	git_filebuf pack_file = GIT_FILEBUF_INIT;
+	git_vector loose_refs = GIT_VECTOR_INIT;
+	git_pool loose_pool = GIT_POOL_INIT;
+	int error;
 
 	GIT_ASSERT_ARG(backend);
 
-	if ((error = packed_reload(backend)) < 0 || /* load the existing packfile */
-	    (error = packed_loadloose(backend)) < 0 || /* add all the loose refs */
-	    (error = packed_write(backend)) < 0) /* write back to disk */
+	if (!backend->gitpath)
+		return 0;
+
+	if ((error = packed_open_lock(&pack_file, backend)) < 0)
 		return error;
 
-	return 0;
+	if ((error = git_pool_init(&loose_pool, 1)) < 0)
+		goto cleanup;
+
+	if ((error = git_sortedcache_wlock(backend->refcache)) < 0)
+		goto cleanup;
+
+	if ((error = packed_reload_locked(backend)) < 0 || /* load the existing packfile */
+	    (error = packed_loadloose_locked(backend)) < 0 || /* add all the loose refs */
+	    (error = packed_collect_loose(&loose_refs, &loose_pool, backend->refcache)) < 0 ||
+	    (error = packed_write_locked(backend, &pack_file)) < 0) { /* write back to disk */
+		GIT_UNUSED(git_sortedcache_clear(backend->refcache, false));
+		git_futils_filestamp_set(&backend->refcache->stamp, NULL);
+		git_sortedcache_wunlock(backend->refcache);
+		goto cleanup;
+	}
+
+	git_sortedcache_wunlock(backend->refcache);
+
+	if ((error = packed_map_invalidate(backend)) < 0)
+		goto cleanup;
+
+	error = packed_remove_loose(backend, &loose_refs);
+
+cleanup:
+	git_vector_dispose(&loose_refs);
+	git_pool_clear(&loose_pool);
+	git_filebuf_cleanup(&pack_file);
+	return error;
 }
 
 static void refdb_fs_backend__free(git_refdb_backend *_backend)
