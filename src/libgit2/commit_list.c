@@ -74,6 +74,48 @@ git_commit_list *git_commit_list_insert_by_date(git_commit_list_node *item, git_
 	return git_commit_list_insert(item, pp);
 }
 
+static git_commit_list *commit_list_merge_by_date(
+	git_commit_list *a, git_commit_list *b)
+{
+	git_commit_list *head = NULL, **tail = &head;
+
+	while (a && b) {
+		if (git_commit_list_time_cmp(a->item, b->item) > 0) {
+			*tail = b;
+			b = b->next;
+		} else {
+			*tail = a;
+			a = a->next;
+		}
+		tail = &(*tail)->next;
+	}
+
+	*tail = a ? a : b;
+	return head;
+}
+
+git_commit_list *git_commit_list_sort_by_date(git_commit_list *list)
+{
+	git_commit_list *middle, *end, *second;
+
+	if (!list || !list->next)
+		return list;
+
+	middle = list;
+	end = list->next;
+	while (end && end->next) {
+		middle = middle->next;
+		end = end->next->next;
+	}
+
+	second = middle->next;
+	middle->next = NULL;
+
+	return commit_list_merge_by_date(
+		git_commit_list_sort_by_date(list),
+		git_commit_list_sort_by_date(second));
+}
+
 git_commit_list_node *git_commit_list_alloc_node(git_revwalk *walk)
 {
 	return (git_commit_list_node *)git_pool_mallocz(&walk->commit_pool, 1);
