@@ -1938,6 +1938,45 @@ static int file_owner_sid(PSID *out, const char *path)
 	return error;
 }
 
+/*
+ * Whether the token that CheckTokenMembership would check, the calling
+ * thread's impersonation token or else the process token, holds the
+ * Administrators group, enabled or deny-only.  Any failure answers false.
+ */
+static bool token_holds_administrators(void)
+{
+	HANDLE token = NULL;
+	TOKEN_GROUPS *groups = NULL;
+	DWORD len = 0, i;
+	bool held = false;
+
+	if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token) &&
+	    (GetLastError() != ERROR_NO_TOKEN ||
+	     !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)))
+		return false;
+
+	if (GetTokenInformation(token, TokenGroups, NULL, 0, &len) ||
+	    GetLastError() != ERROR_INSUFFICIENT_BUFFER ||
+	    (groups = git__malloc(len)) == NULL ||
+	    !GetTokenInformation(token, TokenGroups, groups, len, &len))
+		goto done;
+
+	for (i = 0; i < groups->GroupCount; i++) {
+		if (IsWellKnownSid(groups->Groups[i].Sid,
+				WinBuiltinAdministratorsSid) &&
+		    (groups->Groups[i].Attributes &
+				(SE_GROUP_ENABLED | SE_GROUP_USE_FOR_DENY_ONLY)) != 0) {
+			held = true;
+			break;
+		}
+	}
+
+done:
+	git__free(groups);
+	CloseHandle(token);
+	return held;
+}
+
 int git_fs_path_owner_is(
 	bool *out,
 	const char *path,
@@ -1978,6 +2017,22 @@ int git_fs_path_owner_is(
 	    CheckTokenMembership(NULL, owner_sid, &is_admin) &&
 	    CheckTokenMembership(linked_token, owner_sid, &is_admin) &&
 	    is_admin) {
+		*out = true;
+		goto done;
+	}
+
+	/*
+	 * CheckTokenMembership counts only enabled groups, and the linked
+	 * token above is read only when the process token is UAC's limited
+	 * token.  A restricted token made from an administrator's elevated or
+	 * unfiltered token, or a thread impersonating one, holds the
+	 * Administrators group deny-only too.  A deny-only membership is still
+	 * an administrator's account, which can elevate at will, so a path
+	 * that Administrators owns is trusted for it as well.
+	 */
+	if ((owner_type & GIT_FS_PATH_USER_IS_ADMINISTRATOR) != 0 &&
+	    IsWellKnownSid(owner_sid, WinBuiltinAdministratorsSid) &&
+	    token_holds_administrators()) {
 		*out = true;
 		goto done;
 	}

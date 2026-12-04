@@ -1,5 +1,6 @@
 
 #include "clar_libgit2.h"
+#include "fs_path.h"
 
 #ifdef GIT_WIN32
 #include "win32/path_w32.h"
@@ -311,5 +312,127 @@ void test_path_win32__realpath(void)
 
 	p_rmdir("abcdef");
 	p_rmdir("FOO");
+#endif
+}
+
+#ifdef GIT_WIN32
+static HANDLE owner_restricted;
+static TOKEN_PRIVILEGES owner_restore;
+
+static void restore_owner_token(void *payload)
+{
+	HANDLE token;
+
+	GIT_UNUSED(payload);
+
+	RevertToSelf();
+
+	if (owner_restricted)
+		CloseHandle(owner_restricted);
+
+	owner_restricted = NULL;
+
+	if (owner_restore.PrivilegeCount &&
+	    OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token)) {
+		AdjustTokenPrivileges(token, FALSE, &owner_restore, 0, NULL, NULL);
+		CloseHandle(token);
+	}
+
+	owner_restore.PrivilegeCount = 0;
+}
+
+static void set_owner(const char *path, PSID owner)
+{
+	git_win32_path path_w;
+	SECURITY_DESCRIPTOR sd;
+
+	cl_assert(git_win32_path_from_utf8(path_w, path) >= 0);
+	cl_assert(InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION));
+	cl_assert(SetSecurityDescriptorOwner(&sd, owner, FALSE));
+	cl_assert(SetFileSecurityW(path_w, OWNER_SECURITY_INFORMATION, &sd));
+}
+#endif
+
+void test_path_win32__owner_administrators_deny_only(void)
+{
+#ifdef GIT_WIN32
+	union {
+		SID sid;
+		char buf[SECURITY_MAX_SID_SIZE];
+	} admins, other;
+	SID_AND_ATTRIBUTES deny;
+	TOKEN_PRIVILEGES restore;
+	HANDLE token;
+	DWORD len;
+	BOOL is_member;
+	bool is_safe;
+
+	len = sizeof(admins);
+	cl_assert(CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, &admins, &len));
+	len = sizeof(other);
+	cl_assert(CreateWellKnownSid(WinLocalServiceSid, NULL, &other, &len));
+
+	/*
+	 * Only an elevated administrator may make Administrators, or
+	 * another account, a path's owner.
+	 */
+	cl_assert(CheckTokenMembership(NULL, &admins, &is_member));
+	if (!is_member)
+		cl_skip();
+
+	cl_set_cleanup(restore_owner_token, NULL);
+
+	/* The restore privilege lets the owner be another account. */
+	cl_assert(OpenProcessToken(GetCurrentProcess(),
+		TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES, &token));
+	restore.PrivilegeCount = 1;
+	restore.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+	cl_assert(LookupPrivilegeValueW(NULL, L"SeRestorePrivilege", &restore.Privileges[0].Luid));
+	cl_assert(AdjustTokenPrivileges(token, FALSE, &restore,
+		sizeof(owner_restore), &owner_restore, &len));
+	cl_assert_equal_i(ERROR_SUCCESS, GetLastError());
+	CloseHandle(token);
+
+	cl_must_pass(p_mkdir("admins_own", 0777));
+	cl_must_pass(p_mkdir("other_owns", 0777));
+	set_owner("admins_own", &admins);
+	set_owner("other_owns", &other);
+
+	cl_git_pass(git_fs_path_owner_is(&is_safe, "admins_own",
+		GIT_FS_PATH_USER_IS_ADMINISTRATOR));
+	cl_assert_equal_b(true, is_safe);
+	cl_git_pass(git_fs_path_owner_is(&is_safe, "other_owns",
+		GIT_FS_PATH_USER_IS_ADMINISTRATOR));
+	cl_assert_equal_b(false, is_safe);
+
+	/*
+	 * Impersonate a restricted token that holds Administrators
+	 * deny-only, as UAC's filtered token does.  CheckTokenMembership
+	 * doesn't count the group in it.
+	 */
+	cl_assert(OpenProcessToken(GetCurrentProcess(),
+		TOKEN_QUERY | TOKEN_DUPLICATE, &token));
+	deny.Sid = &admins;
+	deny.Attributes = 0;
+	cl_assert(CreateRestrictedToken(token, 0, 1, &deny, 0, NULL, 0, NULL,
+		&owner_restricted));
+	CloseHandle(token);
+	cl_assert(ImpersonateLoggedOnUser(owner_restricted));
+
+	cl_assert(CheckTokenMembership(NULL, &admins, &is_member));
+	cl_assert(!is_member);
+
+	/* What Administrators owns is still trusted... */
+	cl_git_pass(git_fs_path_owner_is(&is_safe, "admins_own",
+		GIT_FS_PATH_USER_IS_ADMINISTRATOR));
+	cl_assert_equal_b(true, is_safe);
+	cl_git_pass(git_fs_path_owner_is(&is_safe, "admins_own",
+		GIT_FS_PATH_OWNER_CURRENT_USER));
+	cl_assert_equal_b(false, is_safe);
+
+	/* ...and what another account owns still isn't. */
+	cl_git_pass(git_fs_path_owner_is(&is_safe, "other_owns",
+		GIT_FS_PATH_USER_IS_ADMINISTRATOR));
+	cl_assert_equal_b(false, is_safe);
 #endif
 }
