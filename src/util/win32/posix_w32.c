@@ -785,6 +785,37 @@ int p_rmdir(const char *path)
 	return error;
 }
 
+/*
+ * GetLongPathName looks up each name in the path that may be a short
+ * (8.3) name by listing the directory that holds it.  A process that may
+ * traverse a parent directory but not list it (eg, a sandboxed process,
+ * or one with a restricted token or in an AppContainer) gets
+ * ERROR_ACCESS_DENIED, even though it may open the path itself.  In
+ * that case, fall back to the full path, as long as the path exists.
+ * The full path keeps the case it was given in and any short names.
+ */
+static DWORD canonicalize_path_w(
+	git_win32_path buffer_w,
+	const wchar_t *orig_path_w)
+{
+	DWORD len;
+
+	if ((len = GetLongPathNameW(buffer_w, buffer_w, GIT_WIN_PATH_UTF16)) != 0 ||
+	    GetLastError() != ERROR_ACCESS_DENIED)
+		return len;
+
+	/* GetLongPathName may have written to the buffer before failing. */
+	len = GetFullPathNameW(orig_path_w, GIT_WIN_PATH_UTF16, buffer_w, NULL);
+
+	if (len == 0 || len > GIT_WIN_PATH_UTF16)
+		return len;
+
+	if (GetFileAttributesW(buffer_w) == INVALID_FILE_ATTRIBUTES)
+		return 0;
+
+	return len;
+}
+
 char *p_realpath(const char *orig_path, char *buffer)
 {
 	git_win32_path orig_path_w, buffer_w;
@@ -814,7 +845,7 @@ char *p_realpath(const char *orig_path, char *buffer)
 	 * Then, the path is canonicalized. eg, on macOS,
 	 * "/TMP" -> "/private/tmp". For this, we need GetLongPathName.
 	 */
-	if ((long_len = GetLongPathNameW(buffer_w, buffer_w, GIT_WIN_PATH_UTF16)) == 0) {
+	if ((long_len = canonicalize_path_w(buffer_w, orig_path_w)) == 0) {
 		DWORD error = GetLastError();
 
 		if (error == ERROR_FILE_NOT_FOUND ||

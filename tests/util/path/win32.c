@@ -3,6 +3,7 @@
 
 #ifdef GIT_WIN32
 #include "win32/path_w32.h"
+#include <aclapi.h>
 #endif
 
 #ifdef GIT_WIN32
@@ -311,5 +312,110 @@ void test_path_win32__realpath(void)
 
 	p_rmdir("abcdef");
 	p_rmdir("FOO");
+#endif
+}
+
+#ifdef GIT_WIN32
+static PSECURITY_DESCRIPTOR unlistable_sd;
+static PACL unlistable_dacl;
+static TOKEN_PRIVILEGES unlistable_backup;
+
+static void restore_unlistable(void *payload)
+{
+	git_win32_path path_w;
+	HANDLE token;
+
+	GIT_UNUSED(payload);
+
+	if (unlistable_dacl &&
+	    git_win32_path_from_utf8(path_w, "unlistable") >= 0)
+		SetNamedSecurityInfoW(path_w, SE_FILE_OBJECT,
+			DACL_SECURITY_INFORMATION, NULL, NULL,
+			unlistable_dacl, NULL);
+
+	LocalFree(unlistable_sd);
+	unlistable_sd = NULL;
+	unlistable_dacl = NULL;
+
+	if (unlistable_backup.PrivilegeCount &&
+	    OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token)) {
+		AdjustTokenPrivileges(token, FALSE, &unlistable_backup, 0, NULL, NULL);
+		CloseHandle(token);
+	}
+
+	unlistable_backup.PrivilegeCount = 0;
+}
+#endif
+
+void test_path_win32__realpath_unlistable_parent(void)
+{
+#ifdef GIT_WIN32
+	git_str expected = GIT_STR_INIT;
+	git_win32_path path_w;
+	HANDLE token;
+	union {
+		TOKEN_USER user;
+		char buf[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+	} user;
+	TOKEN_PRIVILEGES backup;
+	DWORD len;
+	EXPLICIT_ACCESSW deny = {0};
+	PACL deny_dacl = NULL;
+	WIN32_FIND_DATAW find;
+	char result[GIT_PATH_MAX];
+
+	cl_must_pass(p_mkdir("unlistable", 0777));
+	cl_must_pass(p_mkdir("unlistable/child", 0777));
+	cl_assert(git_win32_path_from_utf8(path_w, "unlistable") >= 0);
+
+	/*
+	 * Deny the current user the right to list the parent directory;
+	 * the child can still be reached through it.  This is what a
+	 * sandboxed process sees for the parents of the paths it may use.
+	 * GetLongPathName looks up each name that may be a short (8.3)
+	 * name in its parent, as "child" may be.  The backup privilege,
+	 * which MSYS and Cygwin enable, would let the process list the
+	 * parent anyway, so it is disabled until the cleanup.
+	 */
+	cl_set_cleanup(restore_unlistable, NULL);
+	cl_assert_equal_i(ERROR_SUCCESS,
+		GetNamedSecurityInfoW(path_w, SE_FILE_OBJECT,
+			DACL_SECURITY_INFORMATION, NULL, NULL,
+			&unlistable_dacl, NULL, &unlistable_sd));
+
+	cl_assert(OpenProcessToken(GetCurrentProcess(),
+		TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES, &token));
+	cl_assert(GetTokenInformation(token, TokenUser, &user, sizeof(user), &len));
+	backup.PrivilegeCount = 1;
+	backup.Privileges[0].Attributes = 0;
+	cl_assert(LookupPrivilegeValueW(NULL, L"SeBackupPrivilege", &backup.Privileges[0].Luid));
+	cl_assert(AdjustTokenPrivileges(token, FALSE, &backup,
+		sizeof(unlistable_backup), &unlistable_backup, &len));
+	CloseHandle(token);
+
+	deny.grfAccessPermissions = FILE_LIST_DIRECTORY;
+	deny.grfAccessMode = DENY_ACCESS;
+	deny.grfInheritance = NO_INHERITANCE;
+	BuildTrusteeWithSidW(&deny.Trustee, user.user.User.Sid);
+	cl_assert_equal_i(ERROR_SUCCESS,
+		SetEntriesInAclW(1, &deny, unlistable_dacl, &deny_dacl));
+	cl_assert_equal_i(ERROR_SUCCESS,
+		SetNamedSecurityInfoW(path_w, SE_FILE_OBJECT,
+			DACL_SECURITY_INFORMATION, NULL, NULL,
+			deny_dacl, NULL));
+	LocalFree(deny_dacl);
+
+	/* The parent can't be listed now. */
+	cl_assert(FindFirstFileW(L"unlistable\\*", &find) == INVALID_HANDLE_VALUE);
+	cl_assert_equal_i(ERROR_ACCESS_DENIED, GetLastError());
+
+	cl_must_pass(git_str_joinpath(&expected, clar_sandbox_path(), "unlistable/child"));
+	cl_assert(p_realpath("unlistable/child", result) != NULL);
+	cl_assert_equal_s(expected.ptr, result);
+
+	cl_assert(p_realpath("unlistable/nonexistent", result) == NULL);
+	cl_assert_equal_i(ENOENT, errno);
+
+	git_str_dispose(&expected);
 #endif
 }
