@@ -122,8 +122,22 @@ static int diff_file_stats_full_to_buf(
 				size_t plus = full * filestat->insertions / total;
 				size_t minus = full - plus;
 
-				if (git_str_putcn(out, '+', max(plus,  1)) < 0 ||
-					git_str_putcn(out, '-', max(minus, 1)) < 0)
+				/* Preserve nonzero changes that round down to zero.
+				 * Borrow from the other side to keep the graph width
+				 * when possible, without inventing changes. */
+				if (filestat->insertions && !plus) {
+					plus = 1;
+					if (minus > 1)
+						minus--;
+				}
+				if (filestat->deletions && !minus) {
+					minus = 1;
+					if (plus > 1)
+						plus--;
+				}
+
+				if (git_str_putcn(out, '+', plus) < 0 ||
+				    git_str_putcn(out, '-', minus) < 0)
 					goto on_error;
 			}
 		}
