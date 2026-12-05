@@ -11,11 +11,9 @@
 #include "buf.h"
 #include "diff_generate.h"
 #include "diff_stats.h"
-#include "patch.h"
 #include "date.h"
 
 #include "git2/email.h"
-#include "git2/patch.h"
 #include "git2/sys/email.h"
 #include "git2/version.h"
 
@@ -179,41 +177,29 @@ static int append_body(git_str *out, const char *body)
 	return error;
 }
 
-static int append_diffstat(git_str *out, git_diff *diff)
+static int append_diff(git_str *out, git_diff *diff)
 {
 	git_diff_stats *stats = NULL;
+	git_str statbuf = GIT_STR_INIT;
+	size_t stat_offset = out->size;
 	unsigned int format_flags;
 	int error;
 
 	format_flags = GIT_DIFF_STATS_FULL | GIT_DIFF_STATS_INCLUDE_SUMMARY;
 
-	if ((error = git_diff_get_stats(&stats, diff)) == 0 &&
-	    (error = git_diff__stats_to_buf(out, stats, format_flags, 0)) == 0)
-		error = git_str_putc(out, '\n');
+	/* Generate each patch once, collecting its statistics along the way.
+	 * Insert the diffstat before the patches when the totals are known. */
+	if ((error = git_diff__get_stats(&stats, diff, out)) < 0 ||
+	    (error = git_diff__stats_to_buf(&statbuf, stats, format_flags, 0)) < 0 ||
+	    (error = git_str_putc(&statbuf, '\n')) < 0 ||
+	    (error = git_str_grow_by(out, statbuf.size + 1)) < 0)
+		goto done;
 
+	error = git_str_splice(out, stat_offset, 0, statbuf.ptr, statbuf.size);
+
+done:
+	git_str_dispose(&statbuf);
 	git_diff_stats_free(stats);
-	return error;
-}
-
-static int append_patches(git_str *out, git_diff *diff)
-{
-	size_t i, deltas;
-	int error = 0;
-
-	deltas = git_diff_num_deltas(diff);
-
-	for (i = 0; i < deltas; ++i) {
-		git_patch *patch = NULL;
-
-		if ((error = git_patch_from_diff(&patch, diff, i)) >= 0)
-			error = git_patch__to_buf(out, patch);
-
-		git_patch_free(patch);
-
-		if (error < 0)
-			break;
-	}
-
 	return error;
 }
 
@@ -247,8 +233,7 @@ int git_email__append_from_diff(
 	if ((error = append_header(out, patch_idx, patch_count, commit_id, summary, author, &opts)) == 0 &&
 	    (error = append_body(out, body)) == 0 &&
 	    (error = git_str_puts(out, "---\n")) == 0 &&
-	    (error = append_diffstat(out, diff)) == 0 &&
-	    (error = append_patches(out, diff)) == 0)
+	    (error = append_diff(out, diff)) == 0)
 		error = git_str_puts(out, "--\nlibgit2 " LIBGIT2_VERSION "\n\n");
 
 	return error;
