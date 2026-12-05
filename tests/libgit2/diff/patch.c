@@ -177,6 +177,64 @@ void test_diff_patch__to_string(void)
 	git_tree_free(one);
 }
 
+static void check_null_patch_output(
+	const char *fixture,
+	const char *old_rev,
+	const char *new_rev,
+	uint32_t flags,
+	uint32_t binary_flag)
+{
+	git_tree *old_tree, *new_tree;
+	git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
+	git_diff *diff;
+	git_patch *patch;
+	const git_diff_delta *delta;
+	uint32_t mask = GIT_DIFF_FLAG_BINARY | GIT_DIFF_FLAG_NOT_BINARY;
+
+	g_repo = cl_git_sandbox_init(fixture);
+	old_tree = resolve_commit_oid_to_tree(g_repo, old_rev);
+	new_tree = resolve_commit_oid_to_tree(g_repo, new_rev);
+	opts.flags = flags;
+	cl_git_pass(git_diff_tree_to_tree(&diff, g_repo,
+		old_tree, new_tree, &opts));
+	cl_assert_equal_sz(1, git_diff_num_deltas(diff));
+	delta = git_diff_get_delta(diff, 0);
+	cl_assert_equal_i(0, delta->flags & mask);
+
+	cl_git_pass(git_patch_from_diff(NULL, diff, 0));
+	cl_assert_equal_i(flags & GIT_DIFF_SKIP_BINARY_CHECK ? 0 : binary_flag,
+		delta->flags & mask);
+	cl_git_pass(git_patch_from_diff(NULL, diff, 0));
+	cl_git_fail_with(GIT_ENOTFOUND, git_patch_from_diff(NULL, diff, 1));
+
+	/* A later request for the actual patch still works. */
+	cl_git_pass(git_patch_from_diff(&patch, diff, 0));
+	cl_assert_equal_i(binary_flag, git_patch_get_delta(patch)->flags & mask);
+
+	git_patch_free(patch);
+	git_diff_free(diff);
+	git_tree_free(old_tree);
+	git_tree_free(new_tree);
+}
+
+void test_diff_patch__null_output_text(void)
+{
+	check_null_patch_output("status", "26a125e", "735b6a2", 0,
+		GIT_DIFF_FLAG_NOT_BINARY);
+}
+
+void test_diff_patch__null_output_binary(void)
+{
+	check_null_patch_output("diff_format_email", "873806f6", "897d3af1", 0,
+		GIT_DIFF_FLAG_BINARY);
+}
+
+void test_diff_patch__null_output_skip_binary_check(void)
+{
+	check_null_patch_output("diff_format_email", "873806f6", "897d3af1",
+		GIT_DIFF_SKIP_BINARY_CHECK, GIT_DIFF_FLAG_BINARY);
+}
+
 void test_diff_patch__config_options(void)
 {
 	const char *one_sha = "26a125e"; /* current HEAD */
