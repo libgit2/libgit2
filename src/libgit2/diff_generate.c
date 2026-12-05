@@ -1197,7 +1197,10 @@ static int handle_unmatched_new_item(
 		git_diff_delta *last = diff_delta__last_for_item(diff, nitem);
 		if (last) {
 			last->status = GIT_DELTA_TYPECHANGE;
-			last->old_file.mode = GIT_FILEMODE_TREE;
+			if (DIFF_FLAG_IS_SET(diff, GIT_DIFF_REVERSE))
+				last->new_file.mode = GIT_FILEMODE_TREE;
+			else
+				last->old_file.mode = GIT_FILEMODE_TREE;
 		}
 	}
 
@@ -1227,7 +1230,10 @@ static int handle_unmatched_old_item(
 		git_diff_delta *last = diff_delta__last_for_item(diff, info->oitem);
 		if (last) {
 			last->status = GIT_DELTA_TYPECHANGE;
-			last->new_file.mode = GIT_FILEMODE_TREE;
+			if (DIFF_FLAG_IS_SET(diff, GIT_DIFF_REVERSE))
+				last->old_file.mode = GIT_FILEMODE_TREE;
+			else
+				last->new_file.mode = GIT_FILEMODE_TREE;
 		}
 
 		/* If new_iter is a workdir iterator, then this situation
