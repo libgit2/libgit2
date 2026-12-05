@@ -180,17 +180,11 @@ typedef enum {
 	/**
 	 * Bypasses the default status behavior of doing a "soft" index reload
 	 * (i.e. reloading the index data if the file on disk has been modified
-	 * outside libgit2).
+	 * outside libgit2). This also prevents status from updating the
+	 * index, so it may not be combined with an `update_index` of
+	 * `GIT_INDEX_UPDATE_BEST_EFFORT` or `GIT_INDEX_UPDATE_REQUIRED`.
 	 */
 	GIT_STATUS_OPT_NO_REFRESH                       = (1u << 12),
-
-	/**
-	 * Tells libgit2 to refresh the stat cache in the index for files that are
-	 * unchanged but have out of date stat einformation in the index.
-	 * It will result in less work being done on subsequent calls to get status.
-	 * This is mutually exclusive with the NO_REFRESH option.
-	 */
-	GIT_STATUS_OPT_UPDATE_INDEX                     = (1u << 13),
 
 	/**
 	 * Normally files that cannot be opened or read are ignored as
@@ -262,6 +256,16 @@ typedef struct {
 	 * This is equivalent to the -M option. Defaults to 50.
 	 */
 	uint16_t          rename_threshold;
+
+	/**
+	 * Whether status should refresh the stat information in the index
+	 * for files that are unchanged but have out of date stat information,
+	 * which reduces the work done by subsequent calls to get status;
+	 * see `git_index_update_t`. Defaults to `GIT_INDEX_UPDATE_DEFAULT`.
+	 * When `GIT_STATUS_OPT_NO_REFRESH` is specified, the default is to
+	 * not update the index.
+	 */
+	git_index_update_t update_index;
 } git_status_options;
 
 /** Current version for the `git_status_options` structure */

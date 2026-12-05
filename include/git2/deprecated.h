@@ -878,6 +878,31 @@ typedef git_revspec_t git_revparse_mode_t;
 
 /**@}*/
 
+/** @name Deprecated Status Constants
+ *
+ * These enumeration values are retained for backward compatibility.
+ * The newer versions of these values should be preferred in all new
+ * code.
+ *
+ * There is no plan to remove these backward compatibility values at
+ * this time.
+ */
+/**@{*/
+
+/**
+ * Tells libgit2 to refresh the stat cache in the index for files that are
+ * unchanged but have out of date stat information in the index.
+ *
+ * This is equivalent to setting the `update_index` member of
+ * `git_status_options` to `GIT_INDEX_UPDATE_REQUIRED`; it is an error
+ * to set both this flag and `update_index`.
+ *
+ * @deprecated Use the `update_index` member of `git_status_options`
+ */
+#define GIT_STATUS_OPT_UPDATE_INDEX (1u << 13)
+
+/**@}*/
+
 /** @name Deprecated Credential Types
  *
  * These types are retained for backward compatibility.  The newer

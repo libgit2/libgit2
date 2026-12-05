@@ -365,6 +365,7 @@ void test_diff_indexupdate__tree_to_index_does_not_update(void)
 	cl_assert(!git_index_is_dirty(g_index));
 }
 
+#ifndef GIT_DEPRECATE_HARD
 static void status_default(void)
 {
 	git_status_list *status;
@@ -372,15 +373,23 @@ static void status_default(void)
 	cl_git_pass(git_status_list_new(&status, g_repo, NULL));
 	git_status_list_free(status);
 }
+#endif
 
-void test_diff_indexupdate__status_does_not_update_by_default(void)
+void test_diff_indexupdate__status_tries_to_update_by_default(void)
 {
+#ifdef GIT_DEPRECATE_HARD
+	cl_skip();
+#else
 	assert_index_file_unchanged_by(status_default);
 	cl_assert(!git_index_is_dirty(g_index));
+#endif
 }
 
 void test_diff_indexupdate__status_update_index_flag_updates(void)
 {
+#ifdef GIT_DEPRECATE_HARD
+	cl_skip();
+#else
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 	git_status_list *status;
 
@@ -390,10 +399,14 @@ void test_diff_indexupdate__status_update_index_flag_updates(void)
 
 	tick_index(g_index);
 	cl_assert_equal_sz(0, diff_with(g_repo, GIT_INDEX_UPDATE_NONE));
+#endif
 }
 
 void test_diff_indexupdate__status_update_index_flag_is_required(void)
 {
+#ifdef GIT_DEPRECATE_HARD
+	cl_skip();
+#else
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 	git_status_list *status;
 
@@ -404,6 +417,7 @@ void test_diff_indexupdate__status_update_index_flag_is_required(void)
 		git_status_list_new(&status, g_repo, &opts));
 
 	cl_must_pass(p_unlink("status/.git/index.lock"));
+#endif
 }
 
 void test_diff_indexupdate__updates_given_index_not_repository_index(void)

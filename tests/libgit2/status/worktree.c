@@ -1047,6 +1047,7 @@ void test_status_worktree__update_stat_cache_0(void)
 	git_index *index;
 
 	opts.flags = GIT_STATUS_OPT_DEFAULTS;
+	opts.update_index = GIT_INDEX_UPDATE_NONE;
 
 	cl_git_pass(git_status_list_new(&status, repo, &opts));
 	check_status0(status);
@@ -1060,7 +1061,7 @@ void test_status_worktree__update_stat_cache_0(void)
 	cl_git_pass(git_repository_index__weakptr(&index, repo));
 	tick_index(index);
 
-	opts.flags |= GIT_STATUS_OPT_UPDATE_INDEX;
+	opts.update_index = GIT_INDEX_UPDATE_REQUIRED;
 
 	cl_git_pass(git_status_list_new(&status, repo, &opts));
 	check_status0(status);
@@ -1070,7 +1071,7 @@ void test_status_worktree__update_stat_cache_0(void)
 
 	git_status_list_free(status);
 
-	opts.flags &= ~GIT_STATUS_OPT_UPDATE_INDEX;
+	opts.update_index = GIT_INDEX_UPDATE_NONE;
 
 	/* tick again as the index updating from the previous diff might have reset the timestamp */
 	tick_index(index);
@@ -1205,7 +1206,8 @@ void test_status_worktree__update_index_with_symlink_doesnt_change_mode(void)
 	const unsigned int expected_statuses[] = {GIT_STATUS_WT_NEW};
 
 	opts.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
-	opts.flags = GIT_STATUS_OPT_DEFAULTS | GIT_STATUS_OPT_UPDATE_INDEX;
+	opts.flags = GIT_STATUS_OPT_DEFAULTS;
+	opts.update_index = GIT_INDEX_UPDATE_REQUIRED;
 
 	cl_git_pass(git_repository_head(&head, repo));
 	cl_git_pass(git_reference_peel(&head_object, head, GIT_OBJECT_COMMIT));

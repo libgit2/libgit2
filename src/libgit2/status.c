@@ -248,14 +248,53 @@ static int status_validate_options(const git_status_options *opts)
 		return -1;
 	}
 
+	if ((int)opts->update_index < GIT_INDEX_UPDATE_DEFAULT ||
+	    (int)opts->update_index > GIT_INDEX_UPDATE_REQUIRED) {
+		git_error_set(GIT_ERROR_INVALID, "invalid update_index option");
+		return -1;
+	}
+
+#ifndef GIT_DEPRECATE_HARD
+	if ((opts->flags & GIT_STATUS_OPT_UPDATE_INDEX) != 0) {
+		if (opts->update_index != GIT_INDEX_UPDATE_DEFAULT) {
+			git_error_set(GIT_ERROR_INVALID,
+				"GIT_STATUS_OPT_UPDATE_INDEX may not be combined with update_index");
+			return -1;
+		}
+
+		if ((opts->flags & GIT_STATUS_OPT_NO_REFRESH) != 0) {
+			git_error_set(GIT_ERROR_INVALID, "updating index from status "
+				"is not allowed when index refresh is disabled");
+			return -1;
+		}
+	}
+#endif
+
 	if ((opts->flags & GIT_STATUS_OPT_NO_REFRESH) != 0 &&
-		(opts->flags & GIT_STATUS_OPT_UPDATE_INDEX) != 0) {
+	    (opts->update_index == GIT_INDEX_UPDATE_BEST_EFFORT ||
+	     opts->update_index == GIT_INDEX_UPDATE_REQUIRED)) {
 		git_error_set(GIT_ERROR_INVALID, "updating index from status "
 			"is not allowed when index refresh is disabled");
 		return -1;
 	}
 
 	return 0;
+}
+
+static git_index_update_t status_update_index(
+	const git_status_options *opts,
+	unsigned int flags)
+{
+	if ((flags & GIT_STATUS_OPT_NO_REFRESH) != 0)
+		return GIT_INDEX_UPDATE_NONE;
+
+#ifndef GIT_DEPRECATE_HARD
+	/* Support the deprecated `GIT_STATUS_OPT_UPDATE_INDEX` flag */
+	if ((flags & GIT_STATUS_OPT_UPDATE_INDEX) != 0)
+		return GIT_INDEX_UPDATE_REQUIRED;
+#endif
+
+	return opts ? opts->update_index : GIT_INDEX_UPDATE_DEFAULT;
 }
 
 int git_status_list_new(
@@ -307,8 +346,7 @@ int git_status_list_new(
 	}
 
 	diffopt.flags = GIT_DIFF_INCLUDE_TYPECHANGE;
-	diffopt.update_index = (flags & GIT_STATUS_OPT_UPDATE_INDEX) ?
-		GIT_INDEX_UPDATE_REQUIRED : GIT_INDEX_UPDATE_NONE;
+	diffopt.update_index = status_update_index(opts, flags);
 	findopt.flags = GIT_DIFF_FIND_FOR_UNTRACKED;
 
 	if ((flags & GIT_STATUS_OPT_INCLUDE_UNTRACKED) != 0)
@@ -508,6 +546,7 @@ int git_status_file(
 		sfi.wildmatch_flags = WM_CASEFOLD;
 
 	opts.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
+	opts.update_index = GIT_INDEX_UPDATE_NONE;
 	opts.flags = GIT_STATUS_OPT_INCLUDE_IGNORED |
 		GIT_STATUS_OPT_RECURSE_IGNORED_DIRS |
 		GIT_STATUS_OPT_INCLUDE_UNTRACKED |

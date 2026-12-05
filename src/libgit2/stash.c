@@ -582,6 +582,7 @@ static int ensure_there_are_changes_to_stash(git_repository *repo, uint32_t flag
 
 	opts.show  = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
 	opts.flags = GIT_STATUS_OPT_EXCLUDE_SUBMODULES;
+	opts.update_index = GIT_INDEX_UPDATE_NONE;
 
 	if (flags & GIT_STASH_INCLUDE_UNTRACKED)
 		opts.flags |= GIT_STATUS_OPT_INCLUDE_UNTRACKED |
@@ -637,6 +638,8 @@ static int ensure_there_are_changes_to_stash_paths(
 	if (flags & GIT_STASH_INCLUDE_IGNORED)
 		opts.flags |= GIT_STATUS_OPT_INCLUDE_IGNORED |
 			GIT_STATUS_OPT_RECURSE_IGNORED_DIRS;
+
+	opts.update_index = GIT_INDEX_UPDATE_NONE;
 
 	git_strarray_copy(&opts.pathspec, paths);
 
