@@ -48,7 +48,7 @@ static void assert_untracked_status(git_status *status, int mode)
 
 	for (i = 0; i < expected_len; i++) {
 		cl_assert((entry = git_status_byindex(status, i)) != NULL);
-		cl_assert_equal_i(GIT_STATUS_WT_NEW, entry->status);
+		cl_assert_equal_i(GIT_STATUS_WORKDIR_NEW, entry->status);
 		cl_assert_equal_s(expected[i],
 			entry->index_to_workdir->new_file.path);
 	}

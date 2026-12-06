@@ -169,7 +169,7 @@ static void print_long(git_status *status)
 		if (s->status == GIT_STATUS_CURRENT)
 			continue;
 
-		if (s->status & GIT_STATUS_WT_DELETED)
+		if (s->status & GIT_STATUS_WORKDIR_DELETED)
 			rm_in_workdir = 1;
 
 		if (s->status & GIT_STATUS_INDEX_NEW)
@@ -226,15 +226,15 @@ static void print_long(git_status *status)
 			continue;
 
 		/** Print out the output since we know the file has some changes */
-		if (s->status & GIT_STATUS_WT_MODIFIED)
+		if (s->status & GIT_STATUS_WORKDIR_MODIFIED)
 			wstatus = "modified: ";
-		if (s->status & GIT_STATUS_WT_DELETED)
+		if (s->status & GIT_STATUS_WORKDIR_DELETED)
 			wstatus = "deleted:  ";
-		if (s->status & GIT_STATUS_WT_RENAMED)
+		if (s->status & GIT_STATUS_WORKDIR_RENAMED)
 			wstatus = "renamed:  ";
-		if (s->status & GIT_STATUS_WT_COPIED)
+		if (s->status & GIT_STATUS_WORKDIR_COPIED)
 			wstatus = "copied:   ";
-		if (s->status & GIT_STATUS_WT_TYPECHANGE)
+		if (s->status & GIT_STATUS_WORKDIR_TYPECHANGE)
 			wstatus = "typechange:";
 
 		if (wstatus == NULL)
@@ -269,7 +269,7 @@ static void print_long(git_status *status)
 	for (i = 0; i < maxi; ++i) {
 		s = git_status_byindex(status, i);
 
-		if (s->status == GIT_STATUS_WT_NEW) {
+		if (s->status == GIT_STATUS_WORKDIR_NEW) {
 
 			if (!header) {
 				printf("# Untracked files:\n");
@@ -340,20 +340,20 @@ static void print_short(git_repository *repo, git_status *status)
 		if (s->status & GIT_STATUS_INDEX_TYPECHANGE)
 			istatus = 'T';
 
-		if (s->status & GIT_STATUS_WT_NEW) {
+		if (s->status & GIT_STATUS_WORKDIR_NEW) {
 			if (istatus == ' ')
 				istatus = '?';
 			wstatus = '?';
 		}
-		if (s->status & GIT_STATUS_WT_MODIFIED)
+		if (s->status & GIT_STATUS_WORKDIR_MODIFIED)
 			wstatus = 'M';
-		if (s->status & GIT_STATUS_WT_DELETED)
+		if (s->status & GIT_STATUS_WORKDIR_DELETED)
 			wstatus = 'D';
-		if (s->status & GIT_STATUS_WT_RENAMED)
+		if (s->status & GIT_STATUS_WORKDIR_RENAMED)
 			wstatus = 'R';
-		if (s->status & GIT_STATUS_WT_COPIED)
+		if (s->status & GIT_STATUS_WORKDIR_COPIED)
 			wstatus = 'C';
-		if (s->status & GIT_STATUS_WT_TYPECHANGE)
+		if (s->status & GIT_STATUS_WORKDIR_TYPECHANGE)
 			wstatus = 'T';
 
 		if (s->status & GIT_STATUS_IGNORED) {
@@ -418,7 +418,7 @@ static void print_short(git_repository *repo, git_status *status)
 	for (i = 0; i < maxi; ++i) {
 		s = git_status_byindex(status, i);
 
-		if (s->status == GIT_STATUS_WT_NEW)
+		if (s->status == GIT_STATUS_WORKDIR_NEW)
 			printf("?? %s\n", s->index_to_workdir->old_file.path);
 	}
 }

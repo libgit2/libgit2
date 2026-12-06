@@ -41,13 +41,13 @@ typedef enum {
 	GIT_STATUS_INDEX_TYPECHANGE   = (1u << 4),
 	GIT_STATUS_INDEX_COPIED       = (1u << 5),
 
-	GIT_STATUS_WT_NEW             = (1u << 7),
-	GIT_STATUS_WT_MODIFIED        = (1u << 8),
-	GIT_STATUS_WT_DELETED         = (1u << 9),
-	GIT_STATUS_WT_TYPECHANGE      = (1u << 10),
-	GIT_STATUS_WT_RENAMED         = (1u << 11),
-	GIT_STATUS_WT_UNREADABLE      = (1u << 12),
-	GIT_STATUS_WT_COPIED          = (1u << 13),
+	GIT_STATUS_WORKDIR_NEW        = (1u << 7),
+	GIT_STATUS_WORKDIR_MODIFIED   = (1u << 8),
+	GIT_STATUS_WORKDIR_DELETED    = (1u << 9),
+	GIT_STATUS_WORKDIR_TYPECHANGE = (1u << 10),
+	GIT_STATUS_WORKDIR_RENAMED    = (1u << 11),
+	GIT_STATUS_WORKDIR_UNREADABLE = (1u << 12),
+	GIT_STATUS_WORKDIR_COPIED     = (1u << 13),
 
 	GIT_STATUS_IGNORED            = (1u << 14),
 	GIT_STATUS_CONFLICTED         = (1u << 15)

@@ -58,12 +58,12 @@ static const char *expected_files[] = {
 };
 
 static unsigned int expected_status[] = {
-	GIT_STATUS_WT_MODIFIED,
+	GIT_STATUS_WORKDIR_MODIFIED,
 	GIT_STATUS_INDEX_NEW,
 	GIT_STATUS_INDEX_DELETED,
 	GIT_STATUS_IGNORED,
-	GIT_STATUS_WT_MODIFIED,
-	GIT_STATUS_WT_NEW
+	GIT_STATUS_WORKDIR_MODIFIED,
+	GIT_STATUS_WORKDIR_NEW
 };
 
 static int cb_status__match(const char *p, unsigned int s, void *payload)
@@ -126,13 +126,13 @@ void test_status_submodules__moved_head(void)
 		"untracked"
 	};
 	static unsigned int expected_status_with_sub[] = {
-		GIT_STATUS_WT_MODIFIED,
+		GIT_STATUS_WORKDIR_MODIFIED,
 		GIT_STATUS_INDEX_NEW,
 		GIT_STATUS_INDEX_DELETED,
 		GIT_STATUS_IGNORED,
-		GIT_STATUS_WT_MODIFIED,
-		GIT_STATUS_WT_MODIFIED,
-		GIT_STATUS_WT_NEW
+		GIT_STATUS_WORKDIR_MODIFIED,
+		GIT_STATUS_WORKDIR_MODIFIED,
+		GIT_STATUS_WORKDIR_NEW
 	};
 
 	g_repo = setup_fixture_submodules();
@@ -185,13 +185,13 @@ void test_status_submodules__dirty_workdir_only(void)
 		"untracked"
 	};
 	static unsigned int expected_status_with_sub[] = {
-		GIT_STATUS_WT_MODIFIED,
+		GIT_STATUS_WORKDIR_MODIFIED,
 		GIT_STATUS_INDEX_NEW,
 		GIT_STATUS_INDEX_DELETED,
 		GIT_STATUS_IGNORED,
-		GIT_STATUS_WT_MODIFIED,
-		GIT_STATUS_WT_MODIFIED,
-		GIT_STATUS_WT_NEW
+		GIT_STATUS_WORKDIR_MODIFIED,
+		GIT_STATUS_WORKDIR_MODIFIED,
+		GIT_STATUS_WORKDIR_NEW
 	};
 
 	g_repo = setup_fixture_submodules();
@@ -255,11 +255,11 @@ void test_status_submodules__contained_untracked_repo(void)
 		"untracked"
 	};
 	static unsigned int expected_status_not_ignored[] = {
-		GIT_STATUS_WT_MODIFIED,
+		GIT_STATUS_WORKDIR_MODIFIED,
 		GIT_STATUS_INDEX_NEW,
 		GIT_STATUS_INDEX_DELETED,
-		GIT_STATUS_WT_MODIFIED,
-		GIT_STATUS_WT_NEW,
+		GIT_STATUS_WORKDIR_MODIFIED,
+		GIT_STATUS_WORKDIR_NEW,
 	};
 	static const char *expected_files_with_untracked[] = {
 		".gitmodules",
@@ -278,12 +278,12 @@ void test_status_submodules__contained_untracked_repo(void)
 		"untracked"
 	};
 	static unsigned int expected_status_with_untracked[] = {
-		GIT_STATUS_WT_MODIFIED,
+		GIT_STATUS_WORKDIR_MODIFIED,
 		GIT_STATUS_INDEX_NEW,
 		GIT_STATUS_INDEX_DELETED,
-		GIT_STATUS_WT_NEW,
-		GIT_STATUS_WT_MODIFIED,
-		GIT_STATUS_WT_NEW
+		GIT_STATUS_WORKDIR_NEW,
+		GIT_STATUS_WORKDIR_MODIFIED,
+		GIT_STATUS_WORKDIR_NEW
 	};
 
 	g_repo = setup_fixture_submodules();
@@ -407,13 +407,13 @@ void test_status_submodules__broken_stuff_that_git_allows(void)
 		"untracked"
 	};
 	static unsigned int expected_status_with_broken[] = {
-		GIT_STATUS_WT_MODIFIED,
+		GIT_STATUS_WORKDIR_MODIFIED,
 		GIT_STATUS_INDEX_NEW,
 		GIT_STATUS_INDEX_NEW,
 		GIT_STATUS_INDEX_DELETED,
 		GIT_STATUS_IGNORED,
-		GIT_STATUS_WT_MODIFIED,
-		GIT_STATUS_WT_NEW,
+		GIT_STATUS_WORKDIR_MODIFIED,
+		GIT_STATUS_WORKDIR_NEW,
 	};
 
 	g_repo = setup_fixture_submodules();

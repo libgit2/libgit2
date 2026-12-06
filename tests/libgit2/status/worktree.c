@@ -326,7 +326,7 @@ void test_status_worktree__single_file_empty_repo(void)
 	cl_git_mkfile("empty_standard_repo/new_file", "new_file\n");
 
 	cl_git_pass(git_status_file(&status_flags, repo, "new_file"));
-	cl_assert(status_flags == GIT_STATUS_WT_NEW);
+	cl_assert(status_flags == GIT_STATUS_WORKDIR_NEW);
 }
 
 /* this test is equivalent to t18-status.c:singlestatus4 */
@@ -367,7 +367,7 @@ void test_status_worktree__ignores(void)
 
 static int cb_status__check_592(const char *p, unsigned int s, void *payload)
 {
-	if (s != GIT_STATUS_WT_DELETED ||
+	if (s != GIT_STATUS_WORKDIR_DELETED ||
 		(payload != NULL && strcmp(p, (const char *)payload) != 0))
 		return -1;
 
@@ -544,7 +544,7 @@ void test_status_worktree__conflict_with_diff3(void)
 		GIT_OID_SHA1);
 
 	cl_git_pass(git_status_file(&status, repo, "modified_file"));
-	cl_assert_equal_i(GIT_STATUS_WT_MODIFIED, status);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_MODIFIED, status);
 
 	cl_git_pass(git_repository_index(&index, repo));
 	cl_git_pass(git_index_remove(index, "modified_file", 0));
@@ -572,12 +572,12 @@ static const char *filemode_paths[] = {
 static unsigned int filemode_statuses[] = {
 	GIT_STATUS_CURRENT,
 	GIT_STATUS_INDEX_MODIFIED,
-	GIT_STATUS_WT_MODIFIED,
-	GIT_STATUS_WT_NEW,
+	GIT_STATUS_WORKDIR_MODIFIED,
+	GIT_STATUS_WORKDIR_NEW,
 	GIT_STATUS_CURRENT,
 	GIT_STATUS_INDEX_MODIFIED,
-	GIT_STATUS_WT_MODIFIED,
-	GIT_STATUS_WT_NEW
+	GIT_STATUS_WORKDIR_MODIFIED,
+	GIT_STATUS_WORKDIR_NEW
 };
 
 static const int filemode_count = 8;
@@ -598,7 +598,7 @@ void test_status_worktree__filemode_changes(void)
 
 		/* won't trust filesystem mode diffs, so these will appear unchanged */
 		for (i = 0; i < filemode_count; ++i)
-			if (filemode_statuses[i] == GIT_STATUS_WT_MODIFIED)
+			if (filemode_statuses[i] == GIT_STATUS_WORKDIR_MODIFIED)
 				filemode_statuses[i] = GIT_STATUS_CURRENT;
 	}
 
@@ -696,7 +696,7 @@ void test_status_worktree__line_endings_dont_count_as_changes_with_autocrlf(void
 	 * file diff will be empty because of line-ending conversion - matches
 	 * the Git command-line behavior here.
 	 */
-	cl_assert_equal_i(GIT_STATUS_WT_MODIFIED, status);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_MODIFIED, status);
 }
 
 void test_status_worktree__line_endings_dont_count_as_changes_with_autocrlf_issue_1397(void)
@@ -741,7 +741,7 @@ void test_status_worktree__conflicted_item(void)
 		GIT_OID_SHA1);
 
 	cl_git_pass(git_status_file(&status, repo, "modified_file"));
-	cl_assert_equal_i(GIT_STATUS_WT_MODIFIED, status);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_MODIFIED, status);
 
 	cl_git_pass(git_repository_index(&index, repo));
 	cl_git_pass(git_index_conflict_add(index, &ancestor_entry,
@@ -852,7 +852,7 @@ void test_status_worktree__file_status_honors_core_ignorecase_true(void)
 
 void test_status_worktree__file_status_honors_core_ignorecase_false(void)
 {
-	assert_ignore_case(false, GIT_STATUS_WT_DELETED, GIT_STATUS_WT_NEW);
+	assert_ignore_case(false, GIT_STATUS_WORKDIR_DELETED, GIT_STATUS_WORKDIR_NEW);
 }
 
 void test_status_worktree__file_status_honors_case_ignorecase_regarding_untracked_files(void)
@@ -920,20 +920,20 @@ void test_status_worktree__simple_delete_indexed(void)
 	cl_git_pass(git_status_workdir(&status, repo, &opts));
 	cl_assert_equal_sz(1, git_status_entrycount(status));
 	cl_assert_equal_i(
-		GIT_STATUS_WT_DELETED, git_status_byindex(status, 0)->status);
+		GIT_STATUS_WORKDIR_DELETED, git_status_byindex(status, 0)->status);
 	git_status_free(status);
 }
 
 static const char *icase_paths[] = { "B", "c", "g", "H" };
 static unsigned int icase_statuses[] = {
-	GIT_STATUS_WT_MODIFIED, GIT_STATUS_WT_DELETED,
-	GIT_STATUS_WT_MODIFIED, GIT_STATUS_WT_DELETED,
+	GIT_STATUS_WORKDIR_MODIFIED, GIT_STATUS_WORKDIR_DELETED,
+	GIT_STATUS_WORKDIR_MODIFIED, GIT_STATUS_WORKDIR_DELETED,
 };
 
 static const char *case_paths[] = { "B", "H", "c", "g" };
 static unsigned int case_statuses[] = {
-	GIT_STATUS_WT_MODIFIED, GIT_STATUS_WT_DELETED,
-	GIT_STATUS_WT_DELETED, GIT_STATUS_WT_MODIFIED,
+	GIT_STATUS_WORKDIR_MODIFIED, GIT_STATUS_WORKDIR_DELETED,
+	GIT_STATUS_WORKDIR_DELETED, GIT_STATUS_WORKDIR_MODIFIED,
 };
 
 void test_status_worktree__sorting_by_case(void)
@@ -1008,7 +1008,7 @@ void test_status_worktree__long_filenames(void)
 {
 	char path[260*4+1] = {0};
 	const char *expected_paths[] = {path};
-	const unsigned int expected_statuses[] = {GIT_STATUS_WT_NEW};
+	const unsigned int expected_statuses[] = {GIT_STATUS_WORKDIR_NEW};
 
 	git_repository *repo = cl_git_sandbox_init("empty_standard_repo");
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
@@ -1101,7 +1101,7 @@ void test_status_worktree__unreadable(void)
 {
 #ifndef GIT_WIN32
 	const char *expected_paths[] = { "no_permission/foo" };
-	const unsigned int expected_statuses[] = {GIT_STATUS_WT_UNREADABLE};
+	const unsigned int expected_statuses[] = {GIT_STATUS_WORKDIR_UNREADABLE};
 
 	git_repository *repo = cl_git_sandbox_init("empty_standard_repo");
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
@@ -1142,7 +1142,7 @@ void test_status_worktree__unreadable_not_included(void)
 {
 #ifndef GIT_WIN32
 	const char *expected_paths[] = { "no_permission/" };
-	const unsigned int expected_statuses[] = {GIT_STATUS_WT_NEW};
+	const unsigned int expected_statuses[] = {GIT_STATUS_WORKDIR_NEW};
 
 	git_repository *repo = cl_git_sandbox_init("empty_standard_repo");
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
@@ -1177,7 +1177,7 @@ void test_status_worktree__unreadable_not_included(void)
 void test_status_worktree__unreadable_as_untracked(void)
 {
 	const char *expected_paths[] = { "no_permission/foo" };
-	const unsigned int expected_statuses[] = {GIT_STATUS_WT_NEW};
+	const unsigned int expected_statuses[] = {GIT_STATUS_WORKDIR_NEW};
 
 	git_repository *repo = cl_git_sandbox_init("empty_standard_repo");
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
@@ -1219,7 +1219,7 @@ void test_status_worktree__update_index_with_symlink_doesnt_change_mode(void)
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 	status_entry_counts counts = {0};
 	const char *expected_paths[] = { "README" };
-	const unsigned int expected_statuses[] = {GIT_STATUS_WT_NEW};
+	const unsigned int expected_statuses[] = {GIT_STATUS_WORKDIR_NEW};
 
 	opts.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
 	opts.flags = GIT_STATUS_DEFAULT;
@@ -1372,7 +1372,7 @@ void test_status_worktree__at_head_parent(void)
 	status = git_status_byindex(statuslist, 0);
 	cl_assert(status != NULL);
 	cl_assert_equal_s("file2", status->index_to_workdir->old_file.path);
-	cl_assert_equal_i(GIT_STATUS_WT_MODIFIED | GIT_STATUS_INDEX_NEW, status->status);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_MODIFIED | GIT_STATUS_INDEX_NEW, status->status);
 
 	git_tree_free(parent_tree);
 	git_status_free(statuslist);

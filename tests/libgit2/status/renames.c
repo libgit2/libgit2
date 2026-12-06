@@ -80,7 +80,7 @@ static void check_status(
 			cl_assert(oldname == NULL);
 		}
 
-		if (actual->status & (GIT_STATUS_INDEX_RENAMED|GIT_STATUS_WT_RENAMED)) {
+		if (actual->status & (GIT_STATUS_INDEX_RENAMED|GIT_STATUS_WORKDIR_RENAMED)) {
 			if (expected->newname) {
 				cl_assert(newname != NULL);
 				cl_assert_equal_s(newname, expected->newname);
@@ -225,7 +225,7 @@ void test_status_renames__index2workdir_one(void)
 	git_status *statuslist;
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 	struct status_entry expected[] = {
-		{ GIT_STATUS_WT_RENAMED, "ikeepsix.txt", "newname.txt" },
+		{ GIT_STATUS_WORKDIR_RENAMED, "ikeepsix.txt", "newname.txt" },
 	};
 
 	opts.renames = GIT_STATUS_RENAMES_INDEX_TO_WORKDIR;
@@ -242,12 +242,12 @@ void test_status_renames__index2workdir_two(void)
 	git_status *statuslist;
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 	struct status_entry expected[] = {
-		{ GIT_STATUS_WT_RENAMED | GIT_STATUS_WT_MODIFIED,
+		{ GIT_STATUS_WORKDIR_RENAMED | GIT_STATUS_WORKDIR_MODIFIED,
 		  "sixserving.txt", "aaa.txt" },
-		{ GIT_STATUS_WT_RENAMED | GIT_STATUS_WT_MODIFIED,
+		{ GIT_STATUS_WORKDIR_RENAMED | GIT_STATUS_WORKDIR_MODIFIED,
 		  "untimely.txt", "bbb.txt" },
-		{ GIT_STATUS_WT_RENAMED, "songof7cities.txt", "ccc.txt" },
-		{ GIT_STATUS_WT_RENAMED, "ikeepsix.txt", "ddd.txt" },
+		{ GIT_STATUS_WORKDIR_RENAMED, "songof7cities.txt", "ccc.txt" },
+		{ GIT_STATUS_WORKDIR_RENAMED, "ikeepsix.txt", "ddd.txt" },
 	};
 
 	opts.renames = GIT_STATUS_RENAMES_INDEX_TO_WORKDIR;
@@ -268,8 +268,8 @@ void test_status_renames__index2workdir_rename_from_rewrite(void)
 	git_status *statuslist;
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 	struct status_entry expected[] = {
-		{ GIT_STATUS_WT_RENAMED, "sixserving.txt", "ikeepsix.txt" },
-		{ GIT_STATUS_WT_RENAMED, "ikeepsix.txt", "sixserving.txt" },
+		{ GIT_STATUS_WORKDIR_RENAMED, "sixserving.txt", "ikeepsix.txt" },
+		{ GIT_STATUS_WORKDIR_RENAMED, "ikeepsix.txt", "sixserving.txt" },
 	};
 
 	opts.flags |= GIT_STATUS_EXCLUDE_UNTRACKED;
@@ -295,7 +295,7 @@ void test_status_renames__both_one(void)
 	git_status *statuslist;
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 	struct status_entry expected[] = {
-		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WT_RENAMED,
+		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WORKDIR_RENAMED,
 		  "ikeepsix.txt", "newname-workdir.txt" },
 	};
 
@@ -325,13 +325,13 @@ void test_status_renames__both_two(void)
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 	struct status_entry expected[] = {
 		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_INDEX_MODIFIED |
-		  GIT_STATUS_WT_RENAMED | GIT_STATUS_WT_MODIFIED,
+		  GIT_STATUS_WORKDIR_RENAMED | GIT_STATUS_WORKDIR_MODIFIED,
 		  "ikeepsix.txt", "ikeepsix-both.txt" },
 		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_INDEX_MODIFIED,
 		  "sixserving.txt", "sixserving-index.txt" },
-		{ GIT_STATUS_WT_RENAMED | GIT_STATUS_WT_MODIFIED,
+		{ GIT_STATUS_WORKDIR_RENAMED | GIT_STATUS_WORKDIR_MODIFIED,
 		  "songof7cities.txt", "songof7cities-workdir.txt" },
-		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WT_RENAMED,
+		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WORKDIR_RENAMED,
 		  "untimely.txt", "untimely-both.txt" },
 	};
 
@@ -369,11 +369,11 @@ void test_status_renames__both_rename_from_rewrite(void)
 	git_status *statuslist;
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 	struct status_entry expected[] = {
-		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WT_RENAMED,
+		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WORKDIR_RENAMED,
 		  "songof7cities.txt", "ikeepsix.txt" },
-		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WT_RENAMED,
+		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WORKDIR_RENAMED,
 		  "ikeepsix.txt", "sixserving.txt" },
-		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WT_RENAMED,
+		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WORKDIR_RENAMED,
 		  "sixserving.txt", "songof7cities.txt" },
 	};
 
@@ -410,7 +410,7 @@ void test_status_renames__rewrites_only_for_renames(void)
 	git_status *statuslist;
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 	struct status_entry expected[] = {
-		{ GIT_STATUS_WT_MODIFIED, "ikeepsix.txt", "ikeepsix.txt" },
+		{ GIT_STATUS_WORKDIR_MODIFIED, "ikeepsix.txt", "ikeepsix.txt" },
 	};
 
 	opts.renames = GIT_STATUS_RENAMES_ALL;
@@ -454,7 +454,7 @@ void test_status_renames__both_casechange_one(void)
 		  "ikeepsix.txt", "IKeepSix.txt" },
 	};
 	struct status_entry expected_case[] = {
-		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WT_RENAMED,
+		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WORKDIR_RENAMED,
 		  "ikeepsix.txt", "IKEEPSIX.txt" },
 	};
 
@@ -492,25 +492,25 @@ void test_status_renames__both_casechange_two(void)
 	int index_caps;
 	struct status_entry expected_icase[] = {
 		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_INDEX_MODIFIED |
-		  GIT_STATUS_WT_MODIFIED,
+		  GIT_STATUS_WORKDIR_MODIFIED,
 		  "ikeepsix.txt", "IKeepSix.txt" },
 		{ GIT_STATUS_INDEX_MODIFIED,
 		  "sixserving.txt", "sixserving.txt" },
-		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WT_MODIFIED,
+		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WORKDIR_MODIFIED,
 		  "songof7cities.txt", "songof7.txt" },
-		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WT_RENAMED,
+		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WORKDIR_RENAMED,
 		  "untimely.txt", "untimeliest.txt" }
 	};
 	struct status_entry expected_case[] = {
 		{ GIT_STATUS_INDEX_RENAMED |
-		  GIT_STATUS_WT_MODIFIED | GIT_STATUS_WT_RENAMED,
+		  GIT_STATUS_WORKDIR_MODIFIED | GIT_STATUS_WORKDIR_RENAMED,
 		  "songof7cities.txt", "SONGOF7.txt" },
-		{ GIT_STATUS_INDEX_MODIFIED | GIT_STATUS_WT_RENAMED,
+		{ GIT_STATUS_INDEX_MODIFIED | GIT_STATUS_WORKDIR_RENAMED,
 		  "sixserving.txt", "SixServing.txt" },
 		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_INDEX_MODIFIED |
-		  GIT_STATUS_WT_RENAMED | GIT_STATUS_WT_MODIFIED,
+		  GIT_STATUS_WORKDIR_RENAMED | GIT_STATUS_WORKDIR_MODIFIED,
 		  "ikeepsix.txt", "ikeepsix.txt" },
-		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WT_RENAMED,
+		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WORKDIR_RENAMED,
 		  "untimely.txt", "untimeliest.txt" }
 	};
 
@@ -555,8 +555,8 @@ void test_status_renames__zero_byte_file_does_not_fail(void)
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 
 	struct status_entry expected[] = {
-		{ GIT_STATUS_WT_DELETED, "ikeepsix.txt", "ikeepsix.txt" },
-		{ GIT_STATUS_WT_NEW, "zerobyte.txt", "zerobyte.txt" },
+		{ GIT_STATUS_WORKDIR_DELETED, "ikeepsix.txt", "ikeepsix.txt" },
+		{ GIT_STATUS_WORKDIR_NEW, "zerobyte.txt", "zerobyte.txt" },
 	};
 
 	opts.renames = GIT_STATUS_RENAMES_ALL;
@@ -591,18 +591,18 @@ void test_status_renames__precomposed_unicode_rename(void)
 	git_status *statuslist;
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 	struct status_entry expected0[] = {
-		{ GIT_STATUS_WT_NEW, nfd, NULL },
-		{ GIT_STATUS_WT_DELETED, "sixserving.txt", NULL },
+		{ GIT_STATUS_WORKDIR_NEW, nfd, NULL },
+		{ GIT_STATUS_WORKDIR_DELETED, "sixserving.txt", NULL },
 	};
 	struct status_entry expected1[] = {
-		{ GIT_STATUS_WT_RENAMED, "sixserving.txt", nfd },
+		{ GIT_STATUS_WORKDIR_RENAMED, "sixserving.txt", nfd },
 	};
 	struct status_entry expected2[] = {
-		{ GIT_STATUS_WT_DELETED, "sixserving.txt", NULL },
-		{ GIT_STATUS_WT_NEW, nfc, NULL },
+		{ GIT_STATUS_WORKDIR_DELETED, "sixserving.txt", NULL },
+		{ GIT_STATUS_WORKDIR_NEW, nfc, NULL },
 	};
 	struct status_entry expected3[] = {
-		{ GIT_STATUS_WT_RENAMED, "sixserving.txt", nfc },
+		{ GIT_STATUS_WORKDIR_RENAMED, "sixserving.txt", nfc },
 	};
 
 	rename_file(g_repo, "sixserving.txt", nfd);
@@ -645,13 +645,13 @@ void test_status_renames__precomposed_unicode_toggle_is_rename(void)
 		{ GIT_STATUS_INDEX_RENAMED, "ikeepsix.txt", nfd },
 	};
 	struct status_entry expected1[] = {
-		{ GIT_STATUS_WT_RENAMED, nfd, nfc },
+		{ GIT_STATUS_WORKDIR_RENAMED, nfd, nfc },
 	};
 	struct status_entry expected2[] = {
 		{ GIT_STATUS_INDEX_RENAMED, nfd, nfc },
 	};
 	struct status_entry expected3[] = {
-		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WT_RENAMED, nfd, nfd },
+		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WORKDIR_RENAMED, nfd, nfd },
 	};
 
 	cl_repo_set_bool(g_repo, "core.precomposeunicode", false);
@@ -730,7 +730,7 @@ void test_status_renames__rename_threshold(void)
 	/* Default threshold */
 	{
 		struct status_entry expected[] = {
-			{ GIT_STATUS_WT_RENAMED | GIT_STATUS_WT_MODIFIED, "ikeepsix.txt", "newname.txt" },
+			{ GIT_STATUS_WORKDIR_RENAMED | GIT_STATUS_WORKDIR_MODIFIED, "ikeepsix.txt", "newname.txt" },
 		};
 
 		cl_git_pass(git_status_workdir(&statuslist, g_repo, &opts));
@@ -741,8 +741,8 @@ void test_status_renames__rename_threshold(void)
 	/* Threshold set to 90 */
 	{
 		struct status_entry expected[] = {
-			{ GIT_STATUS_WT_DELETED, "ikeepsix.txt", NULL },
-			{ GIT_STATUS_WT_NEW, "newname.txt", NULL }
+			{ GIT_STATUS_WORKDIR_DELETED, "ikeepsix.txt", NULL },
+			{ GIT_STATUS_WORKDIR_NEW, "newname.txt", NULL }
 		};
 
 		opts.rename_threshold = 90;
@@ -755,7 +755,7 @@ void test_status_renames__rename_threshold(void)
 	/* Threshold set to 25 */
 	{
 		struct status_entry expected[] = {
-			{ GIT_STATUS_WT_RENAMED | GIT_STATUS_WT_MODIFIED, "ikeepsix.txt", "newname.txt" },
+			{ GIT_STATUS_WORKDIR_RENAMED | GIT_STATUS_WORKDIR_MODIFIED, "ikeepsix.txt", "newname.txt" },
 		};
 
 		opts.rename_threshold = 25;
@@ -780,7 +780,7 @@ void test_status_renames__case_insensitive_h2i_and_i2wc(void)
 	git_strarray paths = { NULL, 0 };
 
 	struct status_entry expected[] = {
-		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WT_MODIFIED, "sixserving.txt", "sixserving-renamed.txt" },
+		{ GIT_STATUS_INDEX_RENAMED | GIT_STATUS_WORKDIR_MODIFIED, "sixserving.txt", "sixserving-renamed.txt" },
 		{ GIT_STATUS_INDEX_DELETED, "Wow.txt", "Wow.txt" }
 	};
 
@@ -894,8 +894,8 @@ void test_status_renames__default_does_not_detect_index2workdir(void)
 	git_status *statuslist;
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 	struct status_entry expected[] = {
-		{ GIT_STATUS_WT_DELETED, "ikeepsix.txt", "ikeepsix.txt" },
-		{ GIT_STATUS_WT_NEW, "newname.txt", "newname.txt" },
+		{ GIT_STATUS_WORKDIR_DELETED, "ikeepsix.txt", "ikeepsix.txt" },
+		{ GIT_STATUS_WORKDIR_NEW, "newname.txt", "newname.txt" },
 	};
 
 	rename_file(g_repo, "ikeepsix.txt", "newname.txt");
@@ -1274,7 +1274,7 @@ void test_status_renames__workdir_foreach_reports_workdir_rename_target(void)
 	cl_git_pass(git_status_workdir_foreach(g_repo, &opts, collect_foreach, &data));
 
 	cl_assert_equal_sz(1, data.count);
-	assert_foreach_entry(&data, 0, "newname.txt", GIT_STATUS_WT_RENAMED);
+	assert_foreach_entry(&data, 0, "newname.txt", GIT_STATUS_WORKDIR_RENAMED);
 }
 
 void test_status_renames__workdir_foreach_reports_copy_target(void)
@@ -1322,7 +1322,7 @@ void test_status_renames__legacy_foreach_reports_workdir_rename_source(void)
 	cl_git_pass(git_status_foreach_ext(g_repo, &opts, collect_foreach, &data));
 
 	cl_assert_equal_sz(1, data.count);
-	assert_foreach_entry(&data, 0, "ikeepsix.txt", GIT_STATUS_WT_RENAMED);
+	assert_foreach_entry(&data, 0, "ikeepsix.txt", GIT_STATUS_WORKDIR_RENAMED);
 }
 
 void test_status_renames__foreach_paths_differ_for_renames(void)

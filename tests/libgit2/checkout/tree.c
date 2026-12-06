@@ -1367,13 +1367,13 @@ void test_checkout_tree__can_not_update_index(void)
 
 	cl_assert_equal_i(true, git_fs_path_isfile("./testrepo/ab/de/2.txt"));
 	cl_git_pass(git_status_file(&status, g_repo, "ab/de/2.txt"));
-	cl_assert_equal_i(GIT_STATUS_WT_NEW, status);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_NEW, status);
 
 	cl_git_pass(git_repository_index(&index, g_repo));
 	cl_git_pass(git_index_write(index));
 
 	cl_git_pass(git_status_file(&status, g_repo, "ab/de/2.txt"));
-	cl_assert_equal_i(GIT_STATUS_WT_NEW, status);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_NEW, status);
 
 	git_object_free(head);
 	git_index_free(index);
@@ -1408,7 +1408,7 @@ void test_checkout_tree__can_update_but_not_write_index(void)
 
 	cl_git_pass(git_repository_open(&other, "testrepo"));
 	cl_git_pass(git_status_file(&status, other, "ab/de/2.txt"));
-	cl_assert_equal_i(GIT_STATUS_WT_NEW, status);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_NEW, status);
 	git_repository_free(other);
 
 	cl_git_pass(git_repository_index(&index, g_repo));

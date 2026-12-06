@@ -31,11 +31,11 @@ void test_stash_submodules__does_not_stash_modified_submodules(void)
 	static git_index *smindex;
 	static git_repository *smrepo;
 
-	assert_status(repo, "modified", GIT_STATUS_WT_MODIFIED);
+	assert_status(repo, "modified", GIT_STATUS_WORKDIR_MODIFIED);
 
 	/* modify file in submodule */
 	cl_git_rewritefile("submodules/testrepo/README", "heyheyhey");
-	assert_status(repo, "testrepo", GIT_STATUS_WT_MODIFIED);
+	assert_status(repo, "testrepo", GIT_STATUS_WORKDIR_MODIFIED);
 
 	/* add file to index in submodule */
 	cl_git_pass(git_submodule_open(&smrepo, sm));
@@ -44,11 +44,11 @@ void test_stash_submodules__does_not_stash_modified_submodules(void)
 
 	/* commit changed index of submodule */
 	cl_repo_commit_from_index(NULL, smrepo, NULL, 1372350000, "Modify it");
-	assert_status(repo, "testrepo", GIT_STATUS_WT_MODIFIED);
+	assert_status(repo, "testrepo", GIT_STATUS_WORKDIR_MODIFIED);
 
 	cl_git_pass(git_stash_save(&stash_tip_oid, repo, signature, NULL, GIT_STASH_DEFAULT));
 
-	assert_status(repo, "testrepo", GIT_STATUS_WT_MODIFIED);
+	assert_status(repo, "testrepo", GIT_STATUS_WORKDIR_MODIFIED);
 	assert_status(repo, "modified", GIT_STATUS_CURRENT);
 
 	git_index_free(smindex);
@@ -65,7 +65,7 @@ void test_stash_submodules__stash_is_empty_with_modified_submodules(void)
 
 	/* modify file in submodule */
 	cl_git_rewritefile("submodules/testrepo/README", "heyheyhey");
-	assert_status(repo, "testrepo", GIT_STATUS_WT_MODIFIED);
+	assert_status(repo, "testrepo", GIT_STATUS_WORKDIR_MODIFIED);
 
 	/* add file to index in submodule */
 	cl_git_pass(git_submodule_open(&smrepo, sm));
@@ -74,7 +74,7 @@ void test_stash_submodules__stash_is_empty_with_modified_submodules(void)
 
 	/* commit changed index of submodule */
 	cl_repo_commit_from_index(NULL, smrepo, NULL, 1372350000, "Modify it");
-	assert_status(repo, "testrepo", GIT_STATUS_WT_MODIFIED);
+	assert_status(repo, "testrepo", GIT_STATUS_WORKDIR_MODIFIED);
 
 	cl_git_fail_with(git_stash_save(&stash_tip_oid, repo, signature, NULL, GIT_STASH_DEFAULT), GIT_ENOTFOUND);
 

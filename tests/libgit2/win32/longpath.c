@@ -76,7 +76,7 @@ static void assert_longpath_status_and_add(git_repository *repo, const char *wdd
 	cl_git_rewritefile(out.ptr, wddata);
 
 	cl_git_pass(git_status_file(&status_flags, repo, LONG_FILENAME));
-	cl_assert_equal_i(GIT_STATUS_WT_NEW, status_flags);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_NEW, status_flags);
 
 	cl_git_pass(git_repository_index(&index, repo));
 	cl_git_pass(git_index_add_bypath(index, LONG_FILENAME));

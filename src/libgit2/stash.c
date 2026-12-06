@@ -207,7 +207,7 @@ static int stash_update_index_from_paths(
 	for (i = 0; i < paths->count; i++) {
 		git_status_file(&status_flags, repo, paths->strings[i]);
 
-		if (status_flags & (GIT_STATUS_WT_DELETED | GIT_STATUS_INDEX_DELETED)) {
+		if (status_flags & (GIT_STATUS_WORKDIR_DELETED | GIT_STATUS_INDEX_DELETED)) {
 			if ((error = git_index_remove(index, paths->strings[i], 0)) < 0)
 				return error;
 		} else {

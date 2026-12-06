@@ -288,21 +288,21 @@ void test_submodule_status__iterator(void)
 		NULL
 	};
 	static int expected_flags[] = {
-		GIT_STATUS_INDEX_MODIFIED | GIT_STATUS_WT_MODIFIED, /* ".gitmodules" */
+		GIT_STATUS_INDEX_MODIFIED | GIT_STATUS_WORKDIR_MODIFIED, /* ".gitmodules" */
 		-1,					    /* "just_a_dir/" will be skipped */
 		GIT_STATUS_CURRENT,     /* "just_a_dir/contents" */
 		GIT_STATUS_CURRENT,	    /* "just_a_file" */
-		GIT_STATUS_WT_NEW,      /* "not-submodule/" untracked item */
+		GIT_STATUS_WORKDIR_NEW,      /* "not-submodule/" untracked item */
 		-1,                     /* "not-submodule/README.txt" */
-		GIT_STATUS_WT_NEW,      /* "not/" untracked item */
+		GIT_STATUS_WORKDIR_NEW,      /* "not/" untracked item */
 		-1,                     /* "not/README.txt" */
 		GIT_STATUS_CURRENT,     /* "README.txt */
 		GIT_STATUS_INDEX_NEW,   /* "sm_added_and_uncommited" */
-		GIT_STATUS_WT_MODIFIED, /* "sm_changed_file" */
-		GIT_STATUS_WT_MODIFIED, /* "sm_changed_head" */
-		GIT_STATUS_WT_MODIFIED, /* "sm_changed_index" */
-		GIT_STATUS_WT_MODIFIED, /* "sm_changed_untracked_file" */
-		GIT_STATUS_WT_MODIFIED, /* "sm_missing_commits" */
+		GIT_STATUS_WORKDIR_MODIFIED, /* "sm_changed_file" */
+		GIT_STATUS_WORKDIR_MODIFIED, /* "sm_changed_head" */
+		GIT_STATUS_WORKDIR_MODIFIED, /* "sm_changed_index" */
+		GIT_STATUS_WORKDIR_MODIFIED, /* "sm_changed_untracked_file" */
+		GIT_STATUS_WORKDIR_MODIFIED, /* "sm_missing_commits" */
 		GIT_STATUS_CURRENT,     /* "sm_unchanged" */
 		0
 	};

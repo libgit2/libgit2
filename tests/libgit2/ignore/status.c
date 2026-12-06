@@ -104,10 +104,10 @@ void test_ignore_status__empty_repo_with_gitignore_rewrite(void)
 	memset(&st, 0, sizeof(st));
 	cl_git_pass(git_status_foreach(g_repo, cb_status__single, &st));
 	cl_assert(st.count == 1);
-	cl_assert(st.status == GIT_STATUS_WT_NEW);
+	cl_assert(st.status == GIT_STATUS_WORKDIR_NEW);
 
 	cl_git_pass(git_status_file(&st.status, g_repo, "look-ma.txt"));
-	cl_assert(st.status == GIT_STATUS_WT_NEW);
+	cl_assert(st.status == GIT_STATUS_WORKDIR_NEW);
 
 	refute_is_ignored("look-ma.txt");
 
@@ -116,10 +116,10 @@ void test_ignore_status__empty_repo_with_gitignore_rewrite(void)
 	memset(&st, 0, sizeof(st));
 	cl_git_pass(git_status_foreach(g_repo, cb_status__single, &st));
 	cl_assert(st.count == 2);
-	cl_assert(st.status == GIT_STATUS_WT_NEW);
+	cl_assert(st.status == GIT_STATUS_WORKDIR_NEW);
 
 	cl_git_pass(git_status_file(&st.status, g_repo, "look-ma.txt"));
-	cl_assert(st.status == GIT_STATUS_WT_NEW);
+	cl_assert(st.status == GIT_STATUS_WORKDIR_NEW);
 
 	refute_is_ignored("look-ma.txt");
 
@@ -154,7 +154,7 @@ void test_ignore_status__ignore_pattern_contains_space(void)
 	cl_git_mkfile("empty_standard_repo/foo/look-ma.txt", "I'm not going to be ignored!");
 
 	cl_git_pass(git_status_file(&flags, g_repo, "foo/look-ma.txt"));
-	cl_assert(flags == GIT_STATUS_WT_NEW);
+	cl_assert(flags == GIT_STATUS_WORKDIR_NEW);
 }
 
 void test_ignore_status__ignore_pattern_ignorecase(void)
@@ -173,7 +173,7 @@ void test_ignore_status__ignore_pattern_ignorecase(void)
 	git_index_free(index);
 
 	cl_git_pass(git_status_file(&flags, g_repo, "A.txt"));
-	cl_assert(flags == ignore_case ? GIT_STATUS_IGNORED : GIT_STATUS_WT_NEW);
+	cl_assert(flags == ignore_case ? GIT_STATUS_IGNORED : GIT_STATUS_WORKDIR_NEW);
 }
 
 void test_ignore_status__subdirectories(void)
@@ -269,7 +269,7 @@ void test_ignore_status__subdirectories_recursion(void)
 		"test/ignore_me/file2",
 	};
 	static const unsigned int statuses_r[] = {
-		GIT_STATUS_WT_NEW,  GIT_STATUS_IGNORED, GIT_STATUS_IGNORED,
+		GIT_STATUS_WORKDIR_NEW,  GIT_STATUS_IGNORED, GIT_STATUS_IGNORED,
 		GIT_STATUS_IGNORED, GIT_STATUS_IGNORED, GIT_STATUS_IGNORED,
 		GIT_STATUS_IGNORED, GIT_STATUS_IGNORED, GIT_STATUS_IGNORED,
 	};
@@ -283,7 +283,7 @@ void test_ignore_status__subdirectories_recursion(void)
 		"test/ignore_me/",
 	};
 	static const unsigned int statuses_nr[] = {
-		GIT_STATUS_WT_NEW,
+		GIT_STATUS_WORKDIR_NEW,
 		GIT_STATUS_IGNORED, GIT_STATUS_IGNORED, GIT_STATUS_IGNORED,
 		GIT_STATUS_IGNORED, GIT_STATUS_IGNORED, GIT_STATUS_IGNORED,
 	};
@@ -341,9 +341,9 @@ void test_ignore_status__subdirectories_not_at_root(void)
 		"test/ignore_me/file2",
 	};
 	static const unsigned int statuses_1[] = {
-		GIT_STATUS_WT_NEW,  GIT_STATUS_IGNORED, GIT_STATUS_IGNORED,
-		GIT_STATUS_IGNORED, GIT_STATUS_WT_NEW, GIT_STATUS_WT_NEW,
-		GIT_STATUS_WT_NEW, GIT_STATUS_IGNORED, GIT_STATUS_WT_NEW, GIT_STATUS_WT_NEW,
+		GIT_STATUS_WORKDIR_NEW,  GIT_STATUS_IGNORED, GIT_STATUS_IGNORED,
+		GIT_STATUS_IGNORED, GIT_STATUS_WORKDIR_NEW, GIT_STATUS_WORKDIR_NEW,
+		GIT_STATUS_WORKDIR_NEW, GIT_STATUS_IGNORED, GIT_STATUS_WORKDIR_NEW, GIT_STATUS_WORKDIR_NEW,
 	};
 
 	make_test_data(test_repo_1, test_files_1);
@@ -385,9 +385,9 @@ void test_ignore_status__leading_slash_ignores(void)
 		"test/ignore_me/file2",
 	};
 	static const unsigned int statuses_2[] = {
-		GIT_STATUS_WT_NEW,  GIT_STATUS_WT_NEW,  GIT_STATUS_WT_NEW,
+		GIT_STATUS_WORKDIR_NEW,  GIT_STATUS_WORKDIR_NEW,  GIT_STATUS_WORKDIR_NEW,
 		GIT_STATUS_IGNORED, GIT_STATUS_IGNORED, GIT_STATUS_IGNORED,
-		GIT_STATUS_WT_NEW, GIT_STATUS_WT_NEW, GIT_STATUS_WT_NEW, GIT_STATUS_WT_NEW,
+		GIT_STATUS_WORKDIR_NEW, GIT_STATUS_WORKDIR_NEW, GIT_STATUS_WORKDIR_NEW, GIT_STATUS_WORKDIR_NEW,
 	};
 
 	make_test_data(test_repo_1, test_files_1);
@@ -463,7 +463,7 @@ void test_ignore_status__contained_dir_with_matching_name(void)
 		"subdir_match/zzz_ignoreme",
 	};
 	static const unsigned int expected_statuses[] = {
-		GIT_STATUS_WT_NEW,  GIT_STATUS_WT_NEW,  GIT_STATUS_IGNORED
+		GIT_STATUS_WORKDIR_NEW,  GIT_STATUS_WORKDIR_NEW,  GIT_STATUS_IGNORED
 	};
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 	status_entry_counts counts;
@@ -634,10 +634,10 @@ void test_ignore_status__filenames_with_special_prefixes_do_not_interfere_with_s
 		memset(&st, 0, sizeof(st));
 		cl_git_pass(git_status_foreach(repo, cb_status__single, &st));
 		cl_assert(st.count == 1);
-		cl_assert(st.status == GIT_STATUS_WT_NEW);
+		cl_assert(st.status == GIT_STATUS_WORKDIR_NEW);
 
 		cl_git_pass(git_status_file(&st.status, repo, file_name));
-		cl_assert(st.status == GIT_STATUS_WT_NEW);
+		cl_assert(st.status == GIT_STATUS_WORKDIR_NEW);
 
 		cl_git_sandbox_cleanup();
 		git_str_dispose(&file);
@@ -677,13 +677,13 @@ void test_ignore_status__issue_1766_negated_ignores(void)
 	/* status should find the two ignore files and nothing else */
 
 	cl_git_pass(git_status_file(&status, g_repo, "a/.gitignore"));
-	cl_assert_equal_i(GIT_STATUS_WT_NEW, (int)status);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_NEW, (int)status);
 
 	cl_git_pass(git_status_file(&status, g_repo, "a/ignoreme"));
 	cl_assert_equal_i(GIT_STATUS_IGNORED, (int)status);
 
 	cl_git_pass(git_status_file(&status, g_repo, "b/.gitignore"));
-	cl_assert_equal_i(GIT_STATUS_WT_NEW, (int)status);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_NEW, (int)status);
 
 	cl_git_pass(git_status_file(&status, g_repo, "b/ignoreme"));
 	cl_assert_equal_i(GIT_STATUS_IGNORED, (int)status);
@@ -698,9 +698,9 @@ void test_ignore_status__issue_1766_negated_ignores(void)
 			"b/ignoreme",
 		};
 		static const unsigned int statuses[] = {
-			GIT_STATUS_WT_NEW,
+			GIT_STATUS_WORKDIR_NEW,
 			GIT_STATUS_IGNORED,
-			GIT_STATUS_WT_NEW,
+			GIT_STATUS_WORKDIR_NEW,
 			GIT_STATUS_IGNORED,
 		};
 
@@ -760,10 +760,10 @@ void test_ignore_status__more_breakage(void)
 			"d1/pfx-d2/d3/d4/untracked",
 		};
 		static const unsigned int statuses[] = {
-			GIT_STATUS_WT_NEW,
+			GIT_STATUS_WORKDIR_NEW,
 			GIT_STATUS_INDEX_NEW,
-			GIT_STATUS_WT_NEW,
-			GIT_STATUS_WT_NEW,
+			GIT_STATUS_WORKDIR_NEW,
+			GIT_STATUS_WORKDIR_NEW,
 		};
 
 		memset(&counts, 0x0, sizeof(status_entry_counts));
@@ -814,8 +814,8 @@ void test_ignore_status__negative_ignores_inside_ignores(void)
 			"zoo/bar", "zoo/foo/bar",
 		};
 		static const unsigned int statuses[] = {
-			GIT_STATUS_WT_NEW, GIT_STATUS_INDEX_NEW, GIT_STATUS_IGNORED,
-			GIT_STATUS_WT_NEW, GIT_STATUS_IGNORED,
+			GIT_STATUS_WORKDIR_NEW, GIT_STATUS_INDEX_NEW, GIT_STATUS_IGNORED,
+			GIT_STATUS_WORKDIR_NEW, GIT_STATUS_IGNORED,
 		};
 
 		memset(&counts, 0x0, sizeof(status_entry_counts));
@@ -1332,22 +1332,22 @@ void test_ignore_status__override_nested_wildcard_unignore(void)
 	status = git_status_byindex(statuslist, 0);
 	cl_assert(status != NULL);
 	cl_assert_equal_s(".gitignore", status->index_to_workdir->old_file.path);
-	cl_assert_equal_i(GIT_STATUS_WT_NEW, status->status);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_NEW, status->status);
 
 	status = git_status_byindex(statuslist, 1);
 	cl_assert(status != NULL);
 	cl_assert_equal_s("dir/.gitignore", status->index_to_workdir->old_file.path);
-	cl_assert_equal_i(GIT_STATUS_WT_NEW, status->status);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_NEW, status->status);
 
 	status = git_status_byindex(statuslist, 2);
 	cl_assert(status != NULL);
 	cl_assert_equal_s("dir/a.test", status->index_to_workdir->old_file.path);
-	cl_assert_equal_i(GIT_STATUS_WT_NEW, status->status);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_NEW, status->status);
 
 	status = git_status_byindex(statuslist, 3);
 	cl_assert(status != NULL);
 	cl_assert_equal_s("dir/subdir/.gitignore", status->index_to_workdir->old_file.path);
-	cl_assert_equal_i(GIT_STATUS_WT_NEW, status->status);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_NEW, status->status);
 
 	git_status_free(statuslist);
 }

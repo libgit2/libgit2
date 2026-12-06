@@ -39,7 +39,7 @@ void test_status_worktree_init__first_commit_in_progress(void)
 	memset(&result, 0, sizeof(result));
 	cl_git_pass(git_status_foreach(repo, cb_status__single, &result));
 	cl_assert_equal_i(1, result.count);
-	cl_assert(result.status == GIT_STATUS_WT_NEW);
+	cl_assert(result.status == GIT_STATUS_WORKDIR_NEW);
 
 	cl_git_pass(git_repository_index(&index, repo));
 	cl_git_pass(git_index_add_bypath(index, "testfile.txt"));
@@ -115,7 +115,7 @@ void test_status_worktree_init__status_file_with_clean_index_and_empty_workdir(v
 
 	cl_git_pass(git_status_file(&status, repo, "branch_file.txt"));
 
-	cl_assert_equal_i(GIT_STATUS_WT_DELETED, status);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_DELETED, status);
 
 	git_repository_free(repo);
 	git_index_free(index);
@@ -143,10 +143,10 @@ void test_status_worktree_init__bracket_in_filename(void)
 	memset(&result, 0, sizeof(result));
 	cl_git_pass(git_status_foreach(repo, cb_status__single, &result));
 	cl_assert_equal_i(1, result.count);
-	cl_assert(result.status == GIT_STATUS_WT_NEW);
+	cl_assert(result.status == GIT_STATUS_WORKDIR_NEW);
 
 	cl_git_pass(git_status_file(&status_flags, repo, FILE_WITH_BRACKET));
-	cl_assert(status_flags == GIT_STATUS_WT_NEW);
+	cl_assert(status_flags == GIT_STATUS_WORKDIR_NEW);
 
 	/* ignore the file */
 
@@ -167,10 +167,10 @@ void test_status_worktree_init__bracket_in_filename(void)
 	memset(&result, 0, sizeof(result));
 	cl_git_pass(git_status_foreach(repo, cb_status__single, &result));
 	cl_assert_equal_i(2, result.count);
-	cl_assert(result.status == GIT_STATUS_WT_NEW);
+	cl_assert(result.status == GIT_STATUS_WORKDIR_NEW);
 
 	cl_git_pass(git_status_file(&status_flags, repo, FILE_WITH_BRACKET));
-	cl_assert(status_flags == GIT_STATUS_WT_NEW);
+	cl_assert(status_flags == GIT_STATUS_WORKDIR_NEW);
 
 	/* add the file to the index */
 
@@ -191,7 +191,7 @@ void test_status_worktree_init__bracket_in_filename(void)
 	cl_git_mkfile("with_bracket/" FILE_WITHOUT_BRACKET, "I have no bracket in my name!\n");
 
 	cl_git_pass(git_status_file(&status_flags, repo, FILE_WITHOUT_BRACKET));
-	cl_assert(status_flags == GIT_STATUS_WT_NEW);
+	cl_assert(status_flags == GIT_STATUS_WORKDIR_NEW);
 
 	cl_git_fail_with(git_status_file(&status_flags, repo, "LICENSE\\[1\\].md"), GIT_ENOTFOUND);
 
@@ -220,10 +220,10 @@ void test_status_worktree_init__space_in_filename(void)
 	memset(&result, 0, sizeof(result));
 	cl_git_pass(git_status_foreach(repo, cb_status__single, &result));
 	cl_assert_equal_i(1, result.count);
-	cl_assert(result.status == GIT_STATUS_WT_NEW);
+	cl_assert(result.status == GIT_STATUS_WORKDIR_NEW);
 
 	cl_git_pass(git_status_file(&status_flags, repo, FILE_WITH_SPACE));
-	cl_assert(status_flags == GIT_STATUS_WT_NEW);
+	cl_assert(status_flags == GIT_STATUS_WORKDIR_NEW);
 
 	/* ignore the file */
 
@@ -244,10 +244,10 @@ void test_status_worktree_init__space_in_filename(void)
 	memset(&result, 0, sizeof(result));
 	cl_git_pass(git_status_foreach(repo, cb_status__single, &result));
 	cl_assert_equal_i(2, result.count);
-	cl_assert(result.status == GIT_STATUS_WT_NEW);
+	cl_assert(result.status == GIT_STATUS_WORKDIR_NEW);
 
 	cl_git_pass(git_status_file(&status_flags, repo, FILE_WITH_SPACE));
-	cl_assert(status_flags == GIT_STATUS_WT_NEW);
+	cl_assert(status_flags == GIT_STATUS_WORKDIR_NEW);
 
 	/* add the file to the index */
 

@@ -75,16 +75,16 @@ static unsigned int workdir_delta2status(
 	switch (idx2wd->status) {
 	case GIT_DELTA_ADDED:
 	case GIT_DELTA_UNTRACKED:
-		st = GIT_STATUS_WT_NEW;
+		st = GIT_STATUS_WORKDIR_NEW;
 		break;
 	case GIT_DELTA_UNREADABLE:
-		st = GIT_STATUS_WT_UNREADABLE;
+		st = GIT_STATUS_WORKDIR_UNREADABLE;
 		break;
 	case GIT_DELTA_DELETED:
-		st = GIT_STATUS_WT_DELETED;
+		st = GIT_STATUS_WORKDIR_DELETED;
 		break;
 	case GIT_DELTA_MODIFIED:
-		st = GIT_STATUS_WT_MODIFIED;
+		st = GIT_STATUS_WORKDIR_MODIFIED;
 		break;
 	case GIT_DELTA_IGNORED:
 		st = GIT_STATUS_IGNORED;
@@ -92,7 +92,7 @@ static unsigned int workdir_delta2status(
 	case GIT_DELTA_RENAMED:
 	case GIT_DELTA_COPIED:
 		st = (idx2wd->status == GIT_DELTA_RENAMED) ?
-			GIT_STATUS_WT_RENAMED : GIT_STATUS_WT_COPIED;
+			GIT_STATUS_WORKDIR_RENAMED : GIT_STATUS_WORKDIR_COPIED;
 
 		if (!git_oid_equal(&idx2wd->old_file.id, &idx2wd->new_file.id)) {
 			/* if OIDs don't match, we might need to calculate them now to
@@ -114,11 +114,11 @@ static unsigned int workdir_delta2status(
 				idx2wd->new_file.flags |= GIT_DIFF_FLAG_VALID_ID;
 
 			if (!git_oid_equal(&idx2wd->old_file.id, &idx2wd->new_file.id))
-				st |= GIT_STATUS_WT_MODIFIED;
+				st |= GIT_STATUS_WORKDIR_MODIFIED;
 		}
 		break;
 	case GIT_DELTA_TYPECHANGE:
-		st = GIT_STATUS_WT_TYPECHANGE;
+		st = GIT_STATUS_WORKDIR_TYPECHANGE;
 		break;
 	case GIT_DELTA_CONFLICTED:
 		st = GIT_STATUS_CONFLICTED;

@@ -116,7 +116,7 @@ $ git status --short
 
 	assert_blob_oid("refs/stash^3", NULL);
 
-	cl_assert_equal_i(GIT_STATUS_WT_NEW, status);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_NEW, status);
 }
 
 void test_stash_save__can_keep_index(void)
@@ -126,20 +126,20 @@ void test_stash_save__can_keep_index(void)
 	assert_status(repo, "what", GIT_STATUS_INDEX_MODIFIED);
 	assert_status(repo, "how", GIT_STATUS_INDEX_MODIFIED);
 	assert_status(repo, "who", GIT_STATUS_CURRENT);
-	assert_status(repo, "when", GIT_STATUS_WT_NEW);
+	assert_status(repo, "when", GIT_STATUS_WORKDIR_NEW);
 	assert_status(repo, "just.ignore", GIT_STATUS_IGNORED);
 }
 
 void test_stash_save__can_keep_all(void)
 {
 	cl_git_pass(git_stash_save(&stash_tip_oid, repo, signature, NULL, GIT_STASH_KEEP_ALL));
-	
-	assert_status(repo, "what", GIT_STATUS_WT_MODIFIED | GIT_STATUS_INDEX_MODIFIED);
+
+	assert_status(repo, "what", GIT_STATUS_WORKDIR_MODIFIED | GIT_STATUS_INDEX_MODIFIED);
 	assert_status(repo, "how", GIT_STATUS_INDEX_MODIFIED);
-	assert_status(repo, "who", GIT_STATUS_WT_MODIFIED);
-	assert_status(repo, "when", GIT_STATUS_WT_NEW);
+	assert_status(repo, "who", GIT_STATUS_WORKDIR_MODIFIED);
+	assert_status(repo, "when", GIT_STATUS_WORKDIR_NEW);
 	assert_status(repo, "why", GIT_STATUS_INDEX_NEW);
-	assert_status(repo, "where", GIT_STATUS_WT_MODIFIED | GIT_STATUS_INDEX_NEW);
+	assert_status(repo, "where", GIT_STATUS_WORKDIR_MODIFIED | GIT_STATUS_INDEX_NEW);
 	assert_status(repo, "just.ignore", GIT_STATUS_IGNORED);
 }
 
@@ -399,17 +399,17 @@ void test_stash_save__can_stage_normal_then_stage_untracked(void)
 	 * 100644 blob b6ed15e81e2593d7bb6265eb4a991d29dc3e628b    when
 	*/
 
-	assert_status(repo, "what", GIT_STATUS_WT_MODIFIED | GIT_STATUS_INDEX_MODIFIED);
+	assert_status(repo, "what", GIT_STATUS_WORKDIR_MODIFIED | GIT_STATUS_INDEX_MODIFIED);
 	assert_status(repo, "how", GIT_STATUS_INDEX_MODIFIED);
-	assert_status(repo, "who", GIT_STATUS_WT_MODIFIED);
-	assert_status(repo, "when", GIT_STATUS_WT_NEW);
+	assert_status(repo, "who", GIT_STATUS_WORKDIR_MODIFIED);
+	assert_status(repo, "when", GIT_STATUS_WORKDIR_NEW);
 	assert_status(repo, "just.ignore", GIT_STATUS_IGNORED);
 
 	cl_git_pass(git_stash_save(&stash_tip_oid, repo, signature, NULL, GIT_STASH_DEFAULT));
 	assert_status(repo, "what", GIT_STATUS_CURRENT);
 	assert_status(repo, "how", GIT_STATUS_CURRENT);
 	assert_status(repo, "who", GIT_STATUS_CURRENT);
-	assert_status(repo, "when", GIT_STATUS_WT_NEW);
+	assert_status(repo, "when", GIT_STATUS_WORKDIR_NEW);
 	assert_status(repo, "just.ignore", GIT_STATUS_IGNORED);
 
 	cl_git_pass(git_stash_save(&stash_tip_oid, repo, signature, NULL, GIT_STASH_INCLUDE_UNTRACKED));
@@ -451,9 +451,9 @@ void test_stash_save__including_untracked_without_any_untracked_file_creates_an_
 {
 	cl_must_pass(p_unlink("stash/when"));
 
-	assert_status(repo, "what", GIT_STATUS_WT_MODIFIED | GIT_STATUS_INDEX_MODIFIED);
+	assert_status(repo, "what", GIT_STATUS_WORKDIR_MODIFIED | GIT_STATUS_INDEX_MODIFIED);
 	assert_status(repo, "how", GIT_STATUS_INDEX_MODIFIED);
-	assert_status(repo, "who", GIT_STATUS_WT_MODIFIED);
+	assert_status(repo, "who", GIT_STATUS_WORKDIR_MODIFIED);
 	assert_status(repo, "when", GIT_ENOTFOUND);
 	assert_status(repo, "just.ignore", GIT_STATUS_IGNORED);
 
@@ -468,7 +468,7 @@ void test_stash_save__ignored_directory(void)
 	cl_git_pass(p_mkdir("stash/ignored_directory/sub", 0777));
 	cl_git_mkfile("stash/ignored_directory/sub/some_file", "stuff");
 
-	assert_status(repo, "ignored_directory/sub/some_file", GIT_STATUS_WT_NEW);
+	assert_status(repo, "ignored_directory/sub/some_file", GIT_STATUS_WORKDIR_NEW);
 	cl_git_pass(git_ignore_add_rule(repo, "ignored_directory/"));
 	assert_status(repo, "ignored_directory/sub/some_file", GIT_STATUS_IGNORED);
 
@@ -486,12 +486,12 @@ void test_stash_save__skip_submodules(void)
 	cl_git_mkfile("stash/untracked_repo/content", "stuff");
 	git_repository_free(untracked_repo);
 
-	assert_status(repo, "untracked_repo/", GIT_STATUS_WT_NEW);
+	assert_status(repo, "untracked_repo/", GIT_STATUS_WORKDIR_NEW);
 
 	cl_git_pass(git_stash_save(
 		&stash_tip_oid, repo, signature, NULL, GIT_STASH_INCLUDE_UNTRACKED));
 
-	assert_status(repo, "untracked_repo/", GIT_STATUS_WT_NEW);
+	assert_status(repo, "untracked_repo/", GIT_STATUS_WORKDIR_NEW);
 }
 
 void test_stash_save__deleted_in_index_modified_in_workdir(void)
@@ -503,7 +503,7 @@ void test_stash_save__deleted_in_index_modified_in_workdir(void)
 	cl_git_pass(git_index_remove_bypath(index, "who"));
 	cl_git_pass(git_index_write(index));
 
-	assert_status(repo, "who", GIT_STATUS_WT_NEW | GIT_STATUS_INDEX_DELETED);
+	assert_status(repo, "who", GIT_STATUS_WORKDIR_NEW | GIT_STATUS_INDEX_DELETED);
 
 	cl_git_pass(git_stash_save(&stash_tip_oid, repo, signature, NULL, GIT_STASH_DEFAULT));
 
@@ -523,7 +523,7 @@ void test_stash_save__option_paths(void)
 		2
 	};
 	options.stasher = signature;
-	
+
 	cl_git_pass(git_stash_save_with_opts(&stash_tip_oid, repo, &options));
 
 	assert_blob_oid("refs/stash:who", "a0400d4954659306a976567af43125a0b1aa8595");
