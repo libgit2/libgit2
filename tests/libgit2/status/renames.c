@@ -4,6 +4,7 @@
 #include "status_helpers.h"
 #include "util.h"
 #include "status.h"
+#include "futils.h"
 
 static git_repository *g_repo = NULL;
 
@@ -945,7 +946,7 @@ void test_status_renames__status_renames_overrides_diff_renames(void)
 	assert_staged_rename(GIT_STATUS_RENAMES_DEFAULT, false);
 }
 
-void test_status_renames__default_treats_copies_as_renames(void)
+void test_status_renames__copies_config_detects_renames(void)
 {
 	stage_rename();
 
@@ -1019,6 +1020,183 @@ void test_status_renames__legacy_options_head2index(void)
 	cl_git_pass(git_status_list_new(&statuslist, g_repo, &opts));
 	check_status(statuslist, expected, ARRAY_SIZE(expected));
 	git_status_free(statuslist);
+}
+
+static void copy_and_modify_source(bool stage)
+{
+	git_index *index;
+	git_str contents = GIT_STR_INIT;
+
+	cl_git_pass(git_futils_readbuffer(&contents, "renames/ikeepsix.txt"));
+	cl_git_mkfile("renames/copy.txt", contents.ptr);
+	cl_git_append2file("renames/ikeepsix.txt", "Modified so that it is a copy source!\n");
+
+	if (stage) {
+		cl_git_pass(git_repository_index(&index, g_repo));
+		cl_git_pass(git_index_add_bypath(index, "copy.txt"));
+		cl_git_pass(git_index_add_bypath(index, "ikeepsix.txt"));
+		cl_git_pass(git_index_write(index));
+		git_index_free(index);
+	}
+
+	git_str_dispose(&contents);
+}
+
+static void assert_staged_copy(
+	git_status_renames_t renames,
+	unsigned int flags,
+	bool detected)
+{
+	git_status *statuslist;
+	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
+	const git_status_entry *entry;
+
+	opts.flags = GIT_STATUS_EXCLUDE_UNTRACKED | flags;
+	opts.renames = renames;
+
+	cl_git_pass(git_status_workdir(&statuslist, g_repo, &opts));
+	cl_assert_equal_sz(2, git_status_entrycount(statuslist));
+
+	cl_assert((entry = git_status_byindex(statuslist, 0)) != NULL);
+	cl_assert_equal_s("copy.txt", entry->head_to_index->new_file.path);
+
+	if (detected) {
+		cl_assert_equal_i(GIT_STATUS_INDEX_COPIED, entry->status);
+		cl_assert_equal_s("ikeepsix.txt", entry->head_to_index->old_file.path);
+	} else {
+		cl_assert_equal_i(GIT_STATUS_INDEX_NEW, entry->status);
+	}
+
+	cl_assert((entry = git_status_byindex(statuslist, 1)) != NULL);
+	cl_assert_equal_i(GIT_STATUS_INDEX_MODIFIED, entry->status);
+	cl_assert_equal_s("ikeepsix.txt", entry->head_to_index->new_file.path);
+
+	git_status_free(statuslist);
+}
+
+void test_status_renames__head2index_copies(void)
+{
+	copy_and_modify_source(true);
+
+	assert_staged_copy(GIT_STATUS_RENAMES_HEAD_TO_INDEX,
+		GIT_STATUS_FIND_COPIES, true);
+	assert_staged_copy(GIT_STATUS_RENAMES_HEAD_TO_INDEX, 0, false);
+}
+
+void test_status_renames__copies_requires_renames(void)
+{
+	copy_and_modify_source(true);
+
+	assert_staged_copy(GIT_STATUS_RENAMES_NONE,
+		GIT_STATUS_FIND_COPIES, false);
+	assert_staged_copy(GIT_STATUS_RENAMES_INDEX_TO_WORKDIR,
+		GIT_STATUS_FIND_COPIES, false);
+}
+
+void test_status_renames__copies_and_modified(void)
+{
+	git_status *statuslist;
+	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
+	const git_status_entry *entry;
+	git_index *index;
+
+	copy_and_modify_source(false);
+	cl_git_append2file("renames/copy.txt", "Added at the end to keep similarity!\n");
+
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_add_bypath(index, "copy.txt"));
+	cl_git_pass(git_index_add_bypath(index, "ikeepsix.txt"));
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+
+	opts.flags = GIT_STATUS_EXCLUDE_UNTRACKED | GIT_STATUS_FIND_COPIES;
+	opts.renames = GIT_STATUS_RENAMES_HEAD_TO_INDEX;
+
+	cl_git_pass(git_status_workdir(&statuslist, g_repo, &opts));
+	cl_assert_equal_sz(2, git_status_entrycount(statuslist));
+
+	cl_assert((entry = git_status_byindex(statuslist, 0)) != NULL);
+	cl_assert_equal_i(GIT_STATUS_INDEX_COPIED | GIT_STATUS_INDEX_MODIFIED,
+		entry->status);
+	cl_assert_equal_s("ikeepsix.txt", entry->head_to_index->old_file.path);
+	cl_assert_equal_s("copy.txt", entry->head_to_index->new_file.path);
+
+	git_status_free(statuslist);
+}
+
+void test_status_renames__copy_from_unmodified_is_not_detected(void)
+{
+	git_status *statuslist;
+	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
+	const git_status_entry *entry;
+	git_index *index;
+	git_str contents = GIT_STR_INIT;
+
+	/* like git, unmodified files are not considered copy sources */
+	cl_git_pass(git_futils_readbuffer(&contents, "renames/ikeepsix.txt"));
+	cl_git_mkfile("renames/copy.txt", contents.ptr);
+	git_str_dispose(&contents);
+
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_add_bypath(index, "copy.txt"));
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+
+	opts.flags = GIT_STATUS_EXCLUDE_UNTRACKED | GIT_STATUS_FIND_COPIES;
+	opts.renames = GIT_STATUS_RENAMES_HEAD_TO_INDEX;
+
+	cl_git_pass(git_status_workdir(&statuslist, g_repo, &opts));
+	cl_assert_equal_sz(1, git_status_entrycount(statuslist));
+
+	cl_assert((entry = git_status_byindex(statuslist, 0)) != NULL);
+	cl_assert_equal_i(GIT_STATUS_INDEX_NEW, entry->status);
+
+	git_status_free(statuslist);
+}
+
+void test_status_renames__index2workdir_copies(void)
+{
+	git_status *statuslist;
+	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
+	const git_status_entry *entry;
+
+	copy_and_modify_source(false);
+
+	opts.flags = GIT_STATUS_FIND_COPIES;
+	opts.renames = GIT_STATUS_RENAMES_INDEX_TO_WORKDIR;
+
+	cl_git_pass(git_status_workdir(&statuslist, g_repo, &opts));
+	cl_assert_equal_sz(2, git_status_entrycount(statuslist));
+
+	cl_assert((entry = git_status_byindex(statuslist, 0)) != NULL);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_COPIED, entry->status);
+	cl_assert_equal_s("ikeepsix.txt", entry->index_to_workdir->old_file.path);
+	cl_assert_equal_s("copy.txt", entry->index_to_workdir->new_file.path);
+
+	cl_assert((entry = git_status_byindex(statuslist, 1)) != NULL);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_MODIFIED, entry->status);
+	cl_assert_equal_s("ikeepsix.txt", entry->index_to_workdir->new_file.path);
+
+	git_status_free(statuslist);
+}
+
+void test_status_renames__default_obeys_copies_config(void)
+{
+	copy_and_modify_source(true);
+
+	assert_staged_copy(GIT_STATUS_RENAMES_DEFAULT, 0, false);
+
+	cl_repo_set_string(g_repo, "diff.renames", "copies");
+	assert_staged_copy(GIT_STATUS_RENAMES_DEFAULT, 0, true);
+
+	cl_repo_set_string(g_repo, "status.renames", "true");
+	assert_staged_copy(GIT_STATUS_RENAMES_DEFAULT, 0, false);
+
+	cl_repo_set_string(g_repo, "status.renames", "copy");
+	assert_staged_copy(GIT_STATUS_RENAMES_DEFAULT, 0, true);
+
+	/* explicit rename options ignore the configuration */
+	assert_staged_copy(GIT_STATUS_RENAMES_HEAD_TO_INDEX, 0, false);
 }
 
 void test_status_renames__status_file_ignores_config(void)
@@ -1097,6 +1275,23 @@ void test_status_renames__workdir_foreach_reports_workdir_rename_target(void)
 
 	cl_assert_equal_sz(1, data.count);
 	assert_foreach_entry(&data, 0, "newname.txt", GIT_STATUS_WT_RENAMED);
+}
+
+void test_status_renames__workdir_foreach_reports_copy_target(void)
+{
+	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
+	struct foreach_data data = {{}, 0};
+
+	copy_and_modify_source(true);
+
+	opts.flags = GIT_STATUS_EXCLUDE_UNTRACKED | GIT_STATUS_FIND_COPIES;
+	opts.renames = GIT_STATUS_RENAMES_HEAD_TO_INDEX;
+
+	cl_git_pass(git_status_workdir_foreach(g_repo, &opts, collect_foreach, &data));
+
+	cl_assert_equal_sz(2, data.count);
+	assert_foreach_entry(&data, 0, "copy.txt", GIT_STATUS_INDEX_COPIED);
+	assert_foreach_entry(&data, 1, "ikeepsix.txt", GIT_STATUS_INDEX_MODIFIED);
 }
 
 void test_status_renames__legacy_foreach_reports_rename_source(void)
@@ -1196,4 +1391,39 @@ void test_status_renames__legacy_options_renames_field_and_flags_fails(void)
 	opts.flags = GIT_STATUS_RENAMES_INDEX_TO_WORKDIR;
 	opts.renames = GIT_STATUS_RENAMES_NONE;
 	cl_git_fail(git_status_list_new(&statuslist, g_repo, &opts));
+}
+
+void test_status_renames__legacy_options_find_copies(void)
+{
+	git_status *statuslist;
+	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
+	const git_status_entry *entry;
+
+	copy_and_modify_source(true);
+
+	opts.flags = GIT_STATUS_RENAMES_HEAD_TO_INDEX;
+
+	cl_git_pass(git_status_list_new(&statuslist, g_repo, &opts));
+	cl_assert((entry = git_status_byindex(statuslist, 0)) != NULL);
+	cl_assert_equal_i(GIT_STATUS_INDEX_NEW, entry->status);
+	git_status_free(statuslist);
+
+	opts.flags |= GIT_STATUS_FIND_COPIES;
+
+	cl_git_pass(git_status_list_new(&statuslist, g_repo, &opts));
+	cl_assert_equal_sz(2, git_status_entrycount(statuslist));
+	cl_assert((entry = git_status_byindex(statuslist, 0)) != NULL);
+	cl_assert_equal_i(GIT_STATUS_INDEX_COPIED, entry->status);
+	cl_assert_equal_s("ikeepsix.txt", entry->head_to_index->old_file.path);
+	cl_assert_equal_s("copy.txt", entry->head_to_index->new_file.path);
+	git_status_free(statuslist);
+
+	/* the field works with copies, too */
+	opts.flags = GIT_STATUS_FIND_COPIES;
+	opts.renames = GIT_STATUS_RENAMES_HEAD_TO_INDEX;
+
+	cl_git_pass(git_status_list_new(&statuslist, g_repo, &opts));
+	cl_assert((entry = git_status_byindex(statuslist, 0)) != NULL);
+	cl_assert_equal_i(GIT_STATUS_INDEX_COPIED, entry->status);
+	git_status_free(statuslist);
 }

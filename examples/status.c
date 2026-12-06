@@ -180,6 +180,8 @@ static void print_long(git_status *status)
 			istatus = "deleted:  ";
 		if (s->status & GIT_STATUS_INDEX_RENAMED)
 			istatus = "renamed:  ";
+		if (s->status & GIT_STATUS_INDEX_COPIED)
+			istatus = "copied:   ";
 		if (s->status & GIT_STATUS_INDEX_TYPECHANGE)
 			istatus = "typechange:";
 
@@ -230,6 +232,8 @@ static void print_long(git_status *status)
 			wstatus = "deleted:  ";
 		if (s->status & GIT_STATUS_WT_RENAMED)
 			wstatus = "renamed:  ";
+		if (s->status & GIT_STATUS_WT_COPIED)
+			wstatus = "copied:   ";
 		if (s->status & GIT_STATUS_WT_TYPECHANGE)
 			wstatus = "typechange:";
 
@@ -331,6 +335,8 @@ static void print_short(git_repository *repo, git_status *status)
 			istatus = 'D';
 		if (s->status & GIT_STATUS_INDEX_RENAMED)
 			istatus = 'R';
+		if (s->status & GIT_STATUS_INDEX_COPIED)
+			istatus = 'C';
 		if (s->status & GIT_STATUS_INDEX_TYPECHANGE)
 			istatus = 'T';
 
@@ -345,6 +351,8 @@ static void print_short(git_repository *repo, git_status *status)
 			wstatus = 'D';
 		if (s->status & GIT_STATUS_WT_RENAMED)
 			wstatus = 'R';
+		if (s->status & GIT_STATUS_WT_COPIED)
+			wstatus = 'C';
 		if (s->status & GIT_STATUS_WT_TYPECHANGE)
 			wstatus = 'T';
 

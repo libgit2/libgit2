@@ -38,7 +38,6 @@ static unsigned int index_delta2status(const git_diff_delta *head2idx)
 
 	switch (head2idx->status) {
 	case GIT_DELTA_ADDED:
-	case GIT_DELTA_COPIED:
 		st = GIT_STATUS_INDEX_NEW;
 		break;
 	case GIT_DELTA_DELETED:
@@ -48,7 +47,9 @@ static unsigned int index_delta2status(const git_diff_delta *head2idx)
 		st = GIT_STATUS_INDEX_MODIFIED;
 		break;
 	case GIT_DELTA_RENAMED:
-		st = GIT_STATUS_INDEX_RENAMED;
+	case GIT_DELTA_COPIED:
+		st = (head2idx->status == GIT_DELTA_RENAMED) ?
+			GIT_STATUS_INDEX_RENAMED : GIT_STATUS_INDEX_COPIED;
 
 		if (!git_oid_equal(&head2idx->old_file.id, &head2idx->new_file.id))
 			st |= GIT_STATUS_INDEX_MODIFIED;
@@ -73,7 +74,6 @@ static unsigned int workdir_delta2status(
 
 	switch (idx2wd->status) {
 	case GIT_DELTA_ADDED:
-	case GIT_DELTA_COPIED:
 	case GIT_DELTA_UNTRACKED:
 		st = GIT_STATUS_WT_NEW;
 		break;
@@ -90,11 +90,14 @@ static unsigned int workdir_delta2status(
 		st = GIT_STATUS_IGNORED;
 		break;
 	case GIT_DELTA_RENAMED:
-		st = GIT_STATUS_WT_RENAMED;
+	case GIT_DELTA_COPIED:
+		st = (idx2wd->status == GIT_DELTA_RENAMED) ?
+			GIT_STATUS_WT_RENAMED : GIT_STATUS_WT_COPIED;
 
 		if (!git_oid_equal(&idx2wd->old_file.id, &idx2wd->new_file.id)) {
 			/* if OIDs don't match, we might need to calculate them now to
-			 * discern between RENAMED vs RENAMED+MODIFIED
+			 * discern between RENAMED vs RENAMED+MODIFIED (or
+			 * COPIED vs COPIED+MODIFIED)
 			 */
 			if (git_oid_is_zero(&idx2wd->old_file.id) &&
 				diff->old_src == GIT_ITERATOR_WORKDIR &&
@@ -282,6 +285,8 @@ static int status_upgrade_options(
 		opts->flags |= GIT_STATUS_INCLUDE_UNREADABLE;
 	if (legacy_opts.flags & GIT_STATUS_INCLUDE_UNREADABLE_AS_UNTRACKED)
 		opts->flags |= GIT_STATUS_INCLUDE_UNREADABLE_AS_UNTRACKED;
+	if (legacy_opts.flags & GIT_STATUS_FIND_COPIES)
+		opts->flags |= GIT_STATUS_FIND_COPIES;
 
 	/*
 	 * Callers may use either the `GIT_STATUS_OPT_UPDATE_INDEX` flag
@@ -514,6 +519,7 @@ int git_status_file(
 
 	opts.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
 	opts.update_index = GIT_INDEX_UPDATE_NONE;
+	opts.renames = GIT_STATUS_RENAMES_NONE;
 	opts.flags = GIT_STATUS_INCLUDE_IGNORED |
 		GIT_STATUS_RECURSE_IGNORED_DIRS |
 		GIT_STATUS_RECURSE_UNTRACKED_DIRS |
@@ -605,6 +611,7 @@ int git_status_get_perfdata(
 
 static int status_renames_from_config(
 	git_status_renames_t *out,
+	unsigned int *flags,
 	git_config *cfg,
 	const char *key)
 {
@@ -614,10 +621,10 @@ static int status_renames_from_config(
 	if ((value = git_config__get_string_force(cfg, key, NULL)) == NULL)
 		return GIT_ENOTFOUND;
 
-	/* we do not support copy detection; treat it as rename detection */
-	if (!strcasecmp(value, "copies") || !strcasecmp(value, "copy"))
+	if (!strcasecmp(value, "copies") || !strcasecmp(value, "copy")) {
 		*out = GIT_STATUS_RENAMES_HEAD_TO_INDEX;
-	else if ((error = git_config_parse_bool(&enabled, value)) == 0)
+		*flags |= GIT_STATUS_FIND_COPIES;
+	} else if ((error = git_config_parse_bool(&enabled, value)) == 0)
 		*out = enabled ? GIT_STATUS_RENAMES_HEAD_TO_INDEX :
 		                 GIT_STATUS_RENAMES_NONE;
 
@@ -632,6 +639,7 @@ static int status_renames_from_config(
  */
 static int status_renames_default(
 	git_status_renames_t *out,
+	unsigned int *flags,
 	git_repository *repo)
 {
 	git_config *cfg;
@@ -642,8 +650,8 @@ static int status_renames_default(
 	if ((error = git_repository_config__weakptr(&cfg, repo)) < 0)
 		return error;
 
-	if ((error = status_renames_from_config(out, cfg, "status.renames")) != GIT_ENOTFOUND ||
-	    (error = status_renames_from_config(out, cfg, "diff.renames")) != GIT_ENOTFOUND)
+	if ((error = status_renames_from_config(out, flags, cfg, "status.renames")) != GIT_ENOTFOUND ||
+	    (error = status_renames_from_config(out, flags, cfg, "diff.renames")) != GIT_ENOTFOUND)
 		return error;
 
 	return 0;
@@ -743,7 +751,7 @@ static int status_workdir_normalize_options(
 		opts->flags |= GIT_STATUS_INCLUDE_UNTRACKED;
 
 	if (opts->renames == GIT_STATUS_RENAMES_DEFAULT &&
-	    (error = status_renames_default(&opts->renames, repo)) < 0)
+	    (error = status_renames_default(&opts->renames, &opts->flags, repo)) < 0)
 		return error;
 
 	return 0;
@@ -872,6 +880,9 @@ int git_status_workdir(
 		diff_opts.flags |= GIT_DIFF_INCLUDE_UNREADABLE;
 	if ((status->opts.flags & GIT_STATUS_INCLUDE_UNREADABLE_AS_UNTRACKED) != 0)
 		diff_opts.flags |= GIT_DIFF_INCLUDE_UNREADABLE_AS_UNTRACKED;
+
+	if ((status->opts.flags & GIT_STATUS_FIND_COPIES) != 0)
+		find_opts.flags |= GIT_DIFF_FIND_COPIES;
 
 	if ((status->opts.flags & GIT_STATUS_RENAMES_FROM_REWRITES) != 0)
 		find_opts.flags |=

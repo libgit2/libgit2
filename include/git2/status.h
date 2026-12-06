@@ -39,13 +39,15 @@ typedef enum {
 	GIT_STATUS_INDEX_DELETED      = (1u << 2),
 	GIT_STATUS_INDEX_RENAMED      = (1u << 3),
 	GIT_STATUS_INDEX_TYPECHANGE   = (1u << 4),
+	GIT_STATUS_INDEX_COPIED       = (1u << 5),
 
-	GIT_STATUS_WT_NEW        = (1u << 7),
-	GIT_STATUS_WT_MODIFIED   = (1u << 8),
-	GIT_STATUS_WT_DELETED    = (1u << 9),
-	GIT_STATUS_WT_TYPECHANGE = (1u << 10),
-	GIT_STATUS_WT_RENAMED    = (1u << 11),
-	GIT_STATUS_WT_UNREADABLE = (1u << 12),
+	GIT_STATUS_WT_NEW             = (1u << 7),
+	GIT_STATUS_WT_MODIFIED        = (1u << 8),
+	GIT_STATUS_WT_DELETED         = (1u << 9),
+	GIT_STATUS_WT_TYPECHANGE      = (1u << 10),
+	GIT_STATUS_WT_RENAMED         = (1u << 11),
+	GIT_STATUS_WT_UNREADABLE      = (1u << 12),
+	GIT_STATUS_WT_COPIED          = (1u << 13),
 
 	GIT_STATUS_IGNORED            = (1u << 14),
 	GIT_STATUS_CONFLICTED         = (1u << 15)
@@ -199,7 +201,17 @@ typedef enum {
 	 *
 	 * This setting overrides `status.showUntrackedFiles`.
 	 */
-	GIT_STATUS_EXCLUDE_UNTRACKED = (1u << 16)
+	GIT_STATUS_EXCLUDE_UNTRACKED = (1u << 16),
+
+	/**
+	 * When performing rename detection, also detect copies. Like
+	 * git, only files that were modified (or renamed or deleted)
+	 * are considered as the source of a copy. Copied files are
+	 * reported as `GIT_STATUS_INDEX_COPIED` or `GIT_STATUS_WT_COPIED`.
+	 *
+	 * This has no effect when rename detection is disabled.
+	 */
+	GIT_STATUS_FIND_COPIES = (1u << 17)
 } git_status_option_t;
 
 /**
