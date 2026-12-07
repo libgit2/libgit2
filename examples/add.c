@@ -97,7 +97,7 @@ int print_matched_cb(const char *path, const char *matched_pathspec, void *paylo
 	if (git_status_file(&status, opts->repo, path) < 0)
 		return -1;
 
-	if ((status & GIT_STATUS_WT_MODIFIED) || (status & GIT_STATUS_WT_NEW)) {
+	if ((status & GIT_STATUS_WORKDIR_MODIFIED) || (status & GIT_STATUS_WORKDIR_NEW)) {
 		printf("add '%s'\n", path);
 		ret = 0;
 	} else {

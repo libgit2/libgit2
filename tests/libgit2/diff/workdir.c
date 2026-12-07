@@ -1848,6 +1848,7 @@ void test_diff_workdir__can_update_index(void)
 	}
 
 	opts.flags |= GIT_DIFF_INCLUDE_IGNORED | GIT_DIFF_INCLUDE_UNTRACKED;
+	opts.update_index = GIT_INDEX_UPDATE_NONE;
 
 	basic_diff_status(&diff, &opts);
 
@@ -1858,7 +1859,7 @@ void test_diff_workdir__can_update_index(void)
 	git_diff_free(diff);
 
 	/* now allow diff to update stat cache */
-	opts.flags |= GIT_DIFF_UPDATE_INDEX;
+	opts.update_index = GIT_INDEX_UPDATE_REQUIRED;
 
 	/* advance a tick for the index so we don't re-calculate racily-clean entries */
 	cl_git_pass(git_repository_index__weakptr(&index, g_repo));
@@ -2049,7 +2050,8 @@ void test_diff_workdir__only_writes_index_when_necessary(void)
 	struct stat st;
 	struct p_timeval times[2];
 
-	opts.flags |= GIT_DIFF_INCLUDE_UNTRACKED | GIT_DIFF_UPDATE_INDEX;
+	opts.flags |= GIT_DIFF_INCLUDE_UNTRACKED;
+	opts.update_index = GIT_INDEX_UPDATE_REQUIRED;
 
 	g_repo = cl_git_sandbox_init("status");
 

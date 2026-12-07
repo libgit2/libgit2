@@ -786,6 +786,7 @@ static int truncate_racily_clean(git_index *index)
 		return 0;
 
 	diff_opts.flags |= GIT_DIFF_INCLUDE_TYPECHANGE | GIT_DIFF_IGNORE_SUBMODULES | GIT_DIFF_DISABLE_PATHSPEC_MATCH;
+	diff_opts.update_index = GIT_INDEX_UPDATE_NONE;
 	git_vector_foreach(&index->entries, i, entry) {
 		if ((entry->flags_extended & GIT_INDEX_ENTRY_UPTODATE) == 0 &&
 			is_racy_entry(index, entry))
@@ -856,6 +857,60 @@ int git_index_write(git_index *index)
 
 	git_indexwriter_cleanup(&writer);
 
+	return error;
+}
+
+bool git_index__optional_locks_enabled(git_repository *repo)
+{
+	git_str value = GIT_STR_INIT;
+	int enabled = 1;
+
+	if (!repo->use_env)
+		return true;
+
+	if (git__getenv(&value, "GIT_OPTIONAL_LOCKS") == 0 &&
+	    git_config_parse_bool(&enabled, value.ptr) < 0)
+		enabled = 1;
+
+	git_error_clear();
+	git_str_dispose(&value);
+
+	return !!enabled;
+}
+
+int git_index__write_if_unmodified(git_index *index)
+{
+	git_indexwriter writer = GIT_INDEXWRITER_INIT;
+	bool exists;
+	int error;
+
+	truncate_racily_clean(index);
+
+	if ((error = git_indexwriter_init(&writer, index)) < 0)
+		goto done;
+
+	/*
+	 * Now that we hold the lock, ensure that nobody has changed the
+	 * index on disk since we last read it; we must not overwrite it.
+	 */
+	exists = git_fs_path_exists(index->index_file_path);
+
+	if (exists != !!index->on_disk ||
+	    (exists && (error = compare_checksum(index)) != 0)) {
+		if (error >= 0) {
+			git_error_set(GIT_ERROR_INDEX,
+				"the index was modified on disk since it was read");
+			error = GIT_EMODIFIED;
+		}
+
+		goto done;
+	}
+
+	if ((error = git_indexwriter_commit(&writer)) == 0)
+		index->dirty = 0;
+
+done:
+	git_indexwriter_cleanup(&writer);
 	return error;
 }
 
@@ -3802,6 +3857,7 @@ static int index_apply_to_wd_diff(git_index *index, int action, const git_strarr
 		return error;
 
 	opts.flags = GIT_DIFF_INCLUDE_TYPECHANGE;
+	opts.update_index = GIT_INDEX_UPDATE_NONE;
 	if (action == INDEX_ACTION_ADDALL) {
 		opts.flags |= GIT_DIFF_INCLUDE_UNTRACKED |
 			GIT_DIFF_RECURSE_UNTRACKED_DIRS;

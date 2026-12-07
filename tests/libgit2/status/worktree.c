@@ -5,6 +5,7 @@
 #include "posix.h"
 #include "util.h"
 #include "path.h"
+#include "status.h"
 #include "../diff/diff_helpers.h"
 #include "../checkout/checkout_helpers.h"
 #include "git2/sys/diff.h"
@@ -29,13 +30,17 @@ void test_status_worktree__whole_repository(void)
 	status_entry_counts counts;
 	git_repository *repo = cl_git_sandbox_init("status");
 
+	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
+
+	opts.flags = GIT_STATUS_INCLUDE_IGNORED | GIT_STATUS_RECURSE_UNTRACKED_DIRS;
+
 	memset(&counts, 0x0, sizeof(status_entry_counts));
 	counts.expected_entry_count = entry_count0;
 	counts.expected_paths = entry_paths0;
 	counts.expected_statuses = entry_statuses0;
 
 	cl_git_pass(
-		git_status_foreach(repo, cb_status__normal, &counts)
+		git_status_workdir_foreach(repo, &opts, cb_status__normal, &counts)
 	);
 
 	cl_assert_equal_i(counts.expected_entry_count, counts.entry_count);
@@ -59,11 +64,13 @@ static void assert_show(
 	counts.expected_paths = entry_paths;
 	counts.expected_statuses = entry_statuses;
 
-	opts.flags = GIT_STATUS_OPT_DEFAULTS | extra_flags;
+	opts.flags = GIT_STATUS_INCLUDE_IGNORED |
+	             GIT_STATUS_RECURSE_UNTRACKED_DIRS |
+	             extra_flags;
 	opts.show = show;
 
 	cl_git_pass(
-		git_status_foreach_ext(repo, &opts, cb_status__normal, &counts)
+		git_status_workdir_foreach(repo, &opts, cb_status__normal, &counts)
 	);
 
 	cl_assert_equal_i(counts.expected_entry_count, counts.entry_count);
@@ -94,8 +101,11 @@ void test_status_worktree__empty_repository(void)
 {
 	int count = 0;
 	git_repository *repo = cl_git_sandbox_init("empty_standard_repo");
+	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 
-	cl_git_pass(git_status_foreach(repo, cb_status__count, &count));
+	opts.flags = GIT_STATUS_INCLUDE_IGNORED | GIT_STATUS_RECURSE_UNTRACKED_DIRS;
+
+	cl_git_pass(git_status_workdir_foreach(repo, &opts, cb_status__count, &count));
 
 	cl_assert_equal_i(0, count);
 }
@@ -136,7 +146,7 @@ void test_status_worktree__purged_worktree(void)
 	counts.expected_statuses = entry_statuses2;
 
 	cl_git_pass(
-		git_status_foreach(repo, cb_status__normal, &counts)
+		git_status_workdir_foreach(repo, NULL, cb_status__normal, &counts)
 	);
 
 	cl_assert_equal_i(counts.expected_entry_count, counts.entry_count);
@@ -172,11 +182,10 @@ void test_status_worktree__swap_subdir_and_file(void)
 	counts.expected_paths = ignore_case ? entry_paths3_icase : entry_paths3;
 	counts.expected_statuses = ignore_case ? entry_statuses3_icase : entry_statuses3;
 
-	opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED |
-		GIT_STATUS_OPT_INCLUDE_IGNORED;
+	opts.flags = GIT_STATUS_INCLUDE_IGNORED;
 
 	cl_git_pass(
-		git_status_foreach_ext(repo, &opts, cb_status__normal, &counts)
+		git_status_workdir_foreach(repo, &opts, cb_status__normal, &counts)
 	);
 
 	cl_assert_equal_i(counts.expected_entry_count, counts.entry_count);
@@ -205,12 +214,12 @@ void test_status_worktree__swap_subdir_with_recurse_and_pathspec(void)
 	counts.expected_paths = entry_paths4;
 	counts.expected_statuses = entry_statuses4;
 
-	opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED |
-		GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS;
+	opts.flags = GIT_STATUS_RECURSE_UNTRACKED_DIRS;
+
 	/* TODO: set pathspec to "current_file" eventually */
 
 	cl_git_pass(
-		git_status_foreach_ext(repo, &opts, cb_status__normal, &counts)
+		git_status_workdir_foreach(repo, &opts, cb_status__normal, &counts)
 	);
 
 	cl_assert_equal_i(counts.expected_entry_count, counts.entry_count);
@@ -252,9 +261,8 @@ void test_status_worktree__within_subdir(void)
 	counts.expected_statuses = entry_statuses4;
 	counts.debug = true;
 
-	opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED |
-		GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS |
-		GIT_STATUS_OPT_DISABLE_PATHSPEC_MATCH;
+	opts.flags = GIT_STATUS_RECURSE_UNTRACKED_DIRS |
+		GIT_STATUS_DISABLE_PATHSPEC_MATCH;
 
 	pathsArray.count = 1;
 	pathsArray.strings = paths;
@@ -262,7 +270,7 @@ void test_status_worktree__within_subdir(void)
 
 	/* We committed zzz_new_dir/new_file above. It shouldn't be reported. */
 	cl_git_pass(
-		git_status_foreach_ext(repo, &opts, cb_status__normal, &counts)
+		git_status_workdir_foreach(repo, &opts, cb_status__normal, &counts)
 	);
 
 	cl_assert_equal_i(0, counts.entry_count);
@@ -318,7 +326,7 @@ void test_status_worktree__single_file_empty_repo(void)
 	cl_git_mkfile("empty_standard_repo/new_file", "new_file\n");
 
 	cl_git_pass(git_status_file(&status_flags, repo, "new_file"));
-	cl_assert(status_flags == GIT_STATUS_WT_NEW);
+	cl_assert(status_flags == GIT_STATUS_WORKDIR_NEW);
 }
 
 /* this test is equivalent to t18-status.c:singlestatus4 */
@@ -359,7 +367,7 @@ void test_status_worktree__ignores(void)
 
 static int cb_status__check_592(const char *p, unsigned int s, void *payload)
 {
-	if (s != GIT_STATUS_WT_DELETED ||
+	if (s != GIT_STATUS_WORKDIR_DELETED ||
 		(payload != NULL && strcmp(p, (const char *)payload) != 0))
 		return -1;
 
@@ -376,7 +384,7 @@ void test_status_worktree__issue_592(void)
 	cl_git_pass(p_unlink(git_str_cstr(&path)));
 	cl_assert(!git_fs_path_exists("issue_592/l.txt"));
 
-	cl_git_pass(git_status_foreach(repo, cb_status__check_592, "l.txt"));
+	cl_git_pass(git_status_workdir_foreach(repo, NULL, cb_status__check_592, "l.txt"));
 
 	git_str_dispose(&path);
 }
@@ -391,7 +399,7 @@ void test_status_worktree__issue_592_2(void)
 	cl_git_pass(p_unlink(git_str_cstr(&path)));
 	cl_assert(!git_fs_path_exists("issue_592/c/a.txt"));
 
-	cl_git_pass(git_status_foreach(repo, cb_status__check_592, "c/a.txt"));
+	cl_git_pass(git_status_workdir_foreach(repo, NULL, cb_status__check_592, "c/a.txt"));
 
 	git_str_dispose(&path);
 }
@@ -407,7 +415,7 @@ void test_status_worktree__issue_592_3(void)
 	cl_git_pass(git_futils_rmdir_r(git_str_cstr(&path), NULL, GIT_RMDIR_REMOVE_FILES));
 	cl_assert(!git_fs_path_exists("issue_592/c/a.txt"));
 
-	cl_git_pass(git_status_foreach(repo, cb_status__check_592, "c/a.txt"));
+	cl_git_pass(git_status_workdir_foreach(repo, NULL, cb_status__check_592, "c/a.txt"));
 
 	git_str_dispose(&path);
 }
@@ -422,7 +430,7 @@ void test_status_worktree__issue_592_4(void)
 	cl_git_pass(git_str_joinpath(&path, git_repository_workdir(repo), "t/b.txt"));
 	cl_git_pass(p_unlink(git_str_cstr(&path)));
 
-	cl_git_pass(git_status_foreach(repo, cb_status__check_592, "t/b.txt"));
+	cl_git_pass(git_status_workdir_foreach(repo, NULL, cb_status__check_592, "t/b.txt"));
 
 	git_str_dispose(&path);
 }
@@ -438,7 +446,7 @@ void test_status_worktree__issue_592_5(void)
 	cl_git_pass(git_futils_rmdir_r(git_str_cstr(&path), NULL, GIT_RMDIR_REMOVE_FILES));
 	cl_git_pass(p_mkdir(git_str_cstr(&path), 0777));
 
-	cl_git_pass(git_status_foreach(repo, cb_status__check_592, NULL));
+	cl_git_pass(git_status_workdir_foreach(repo, NULL, cb_status__check_592, NULL));
 
 	git_str_dispose(&path);
 }
@@ -448,14 +456,18 @@ void test_status_worktree__issue_592_ignores_0(void)
 	int count = 0;
 	status_entry_single st;
 	git_repository *repo = cl_git_sandbox_init("issue_592");
+	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 
-	cl_git_pass(git_status_foreach(repo, cb_status__count, &count));
+	opts.flags = GIT_STATUS_INCLUDE_IGNORED |
+	             GIT_STATUS_RECURSE_UNTRACKED_DIRS;
+
+	cl_git_pass(git_status_workdir_foreach(repo, &opts, cb_status__count, &count));
 	cl_assert_equal_i(0, count);
 
 	cl_git_rewritefile("issue_592/.gitignore",
 		".gitignore\n*.txt\nc/\n[tT]*/\n");
 
-	cl_git_pass(git_status_foreach(repo, cb_status__count, &count));
+	cl_git_pass(git_status_workdir_foreach(repo, &opts, cb_status__count, &count));
 	cl_assert_equal_i(1, count);
 
 	/* This is a situation where the behavior of libgit2 is
@@ -469,21 +481,21 @@ void test_status_worktree__issue_592_ignores_0(void)
 	cl_git_rewritefile("issue_592/t/ignored.txt", "ping");
 
 	memset(&st, 0, sizeof(st));
-	cl_git_pass(git_status_foreach(repo, cb_status__single, &st));
+	cl_git_pass(git_status_workdir_foreach(repo, &opts, cb_status__single, &st));
 	cl_assert_equal_i(1, st.count);
 	cl_assert(st.status == GIT_STATUS_IGNORED);
 
 	cl_git_rewritefile("issue_592/c/ignored_by_dir", "ping");
 
 	memset(&st, 0, sizeof(st));
-	cl_git_pass(git_status_foreach(repo, cb_status__single, &st));
+	cl_git_pass(git_status_workdir_foreach(repo, &opts, cb_status__single, &st));
 	cl_assert_equal_i(1, st.count);
 	cl_assert(st.status == GIT_STATUS_IGNORED);
 
 	cl_git_rewritefile("issue_592/t/ignored_by_dir_pattern", "ping");
 
 	memset(&st, 0, sizeof(st));
-	cl_git_pass(git_status_foreach(repo, cb_status__single, &st));
+	cl_git_pass(git_status_workdir_foreach(repo, &opts, cb_status__single, &st));
 	cl_assert_equal_i(1, st.count);
 	cl_assert(st.status == GIT_STATUS_IGNORED);
 }
@@ -493,7 +505,7 @@ void test_status_worktree__issue_592_ignored_dirs_with_tracked_content(void)
 	int count = 0;
 	git_repository *repo = cl_git_sandbox_init("issue_592b");
 
-	cl_git_pass(git_status_foreach(repo, cb_status__count, &count));
+	cl_git_pass(git_status_workdir_foreach(repo, NULL, cb_status__count, &count));
 	cl_assert_equal_i(1, count);
 
 	/* if we are really mimicking core git, then only ignored1.txt
@@ -532,7 +544,7 @@ void test_status_worktree__conflict_with_diff3(void)
 		GIT_OID_SHA1);
 
 	cl_git_pass(git_status_file(&status, repo, "modified_file"));
-	cl_assert_equal_i(GIT_STATUS_WT_MODIFIED, status);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_MODIFIED, status);
 
 	cl_git_pass(git_repository_index(&index, repo));
 	cl_git_pass(git_index_remove(index, "modified_file", 0));
@@ -560,12 +572,12 @@ static const char *filemode_paths[] = {
 static unsigned int filemode_statuses[] = {
 	GIT_STATUS_CURRENT,
 	GIT_STATUS_INDEX_MODIFIED,
-	GIT_STATUS_WT_MODIFIED,
-	GIT_STATUS_WT_NEW,
+	GIT_STATUS_WORKDIR_MODIFIED,
+	GIT_STATUS_WORKDIR_NEW,
 	GIT_STATUS_CURRENT,
 	GIT_STATUS_INDEX_MODIFIED,
-	GIT_STATUS_WT_MODIFIED,
-	GIT_STATUS_WT_NEW
+	GIT_STATUS_WORKDIR_MODIFIED,
+	GIT_STATUS_WORKDIR_NEW
 };
 
 static const int filemode_count = 8;
@@ -586,13 +598,12 @@ void test_status_worktree__filemode_changes(void)
 
 		/* won't trust filesystem mode diffs, so these will appear unchanged */
 		for (i = 0; i < filemode_count; ++i)
-			if (filemode_statuses[i] == GIT_STATUS_WT_MODIFIED)
+			if (filemode_statuses[i] == GIT_STATUS_WORKDIR_MODIFIED)
 				filemode_statuses[i] = GIT_STATUS_CURRENT;
 	}
 
-	opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED |
-		GIT_STATUS_OPT_INCLUDE_IGNORED |
-		GIT_STATUS_OPT_INCLUDE_UNMODIFIED;
+	opts.flags = GIT_STATUS_INCLUDE_IGNORED |
+	             GIT_STATUS_INCLUDE_UNMODIFIED;
 
 	memset(&counts, 0, sizeof(counts));
 	counts.expected_entry_count = filemode_count;
@@ -600,7 +611,7 @@ void test_status_worktree__filemode_changes(void)
 	counts.expected_statuses = filemode_statuses;
 
 	cl_git_pass(
-		git_status_foreach_ext(repo, &opts, cb_status__normal, &counts)
+		git_status_workdir_foreach(repo, &opts, cb_status__normal, &counts)
 	);
 
 	cl_assert_equal_i(counts.expected_entry_count, counts.entry_count);
@@ -619,9 +630,8 @@ void test_status_worktree__filemode_non755(void)
 	if (!cl_is_chmod_supported())
 		return;
 
-	opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED |
-		GIT_STATUS_OPT_INCLUDE_IGNORED |
-		GIT_STATUS_OPT_INCLUDE_UNMODIFIED;
+	opts.flags = GIT_STATUS_INCLUDE_IGNORED |
+	             GIT_STATUS_INCLUDE_UNMODIFIED;
 
 	git_str_joinpath(&executable_path, git_repository_workdir(repo), "exec_on");
 	cl_must_pass(p_chmod(git_str_cstr(&executable_path), 0744));
@@ -638,7 +648,7 @@ void test_status_worktree__filemode_non755(void)
 	counts.expected_statuses = filemode_statuses;
 
 	cl_git_pass(
-		git_status_foreach_ext(repo, &opts, cb_status__normal, &counts)
+		git_status_workdir_foreach(repo, &opts, cb_status__normal, &counts)
 	);
 
 	cl_assert_equal_i(counts.expected_entry_count, counts.entry_count);
@@ -665,7 +675,7 @@ void test_status_worktree__interruptable_foreach(void)
 	git_repository *repo = cl_git_sandbox_init("status");
 
 	cl_assert_equal_i(
-		-111, git_status_foreach(repo, cb_status__interrupt, &count)
+		-111, git_status_workdir_foreach(repo, NULL, cb_status__interrupt, &count)
 	);
 
 	cl_assert_equal_i(8, count);
@@ -686,7 +696,7 @@ void test_status_worktree__line_endings_dont_count_as_changes_with_autocrlf(void
 	 * file diff will be empty because of line-ending conversion - matches
 	 * the Git command-line behavior here.
 	 */
-	cl_assert_equal_i(GIT_STATUS_WT_MODIFIED, status);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_MODIFIED, status);
 }
 
 void test_status_worktree__line_endings_dont_count_as_changes_with_autocrlf_issue_1397(void)
@@ -731,7 +741,7 @@ void test_status_worktree__conflicted_item(void)
 		GIT_OID_SHA1);
 
 	cl_git_pass(git_status_file(&status, repo, "modified_file"));
-	cl_assert_equal_i(GIT_STATUS_WT_MODIFIED, status);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_MODIFIED, status);
 
 	cl_git_pass(git_repository_index(&index, repo));
 	cl_git_pass(git_index_conflict_add(index, &ancestor_entry,
@@ -748,9 +758,13 @@ void test_status_worktree__conflict_has_no_oid(void)
 	git_repository *repo = cl_git_sandbox_init("status");
 	git_index *index;
 	git_index_entry entry = {{0}};
-	git_status_list *statuslist;
+	git_status *statuslist;
+	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 	const git_status_entry *status;
 	git_oid zero_id = GIT_OID_SHA1_ZERO;
+
+	opts.flags = GIT_STATUS_INCLUDE_IGNORED | GIT_STATUS_RECURSE_UNTRACKED_DIRS;
+	opts.update_index = GIT_INDEX_UPDATE_NONE;
 
 	entry.mode = 0100644;
 	entry.path = "modified_file";
@@ -759,9 +773,9 @@ void test_status_worktree__conflict_has_no_oid(void)
 	cl_git_pass(git_repository_index(&index, repo));
 	cl_git_pass(git_index_conflict_add(index, &entry, &entry, &entry));
 
-	git_status_list_new(&statuslist, repo, NULL);
+	git_status_workdir(&statuslist, repo, &opts);
 
-	cl_assert_equal_i(16, git_status_list_entrycount(statuslist));
+	cl_assert_equal_i(16, git_status_entrycount(statuslist));
 
 	status = git_status_byindex(statuslist, 2);
 
@@ -786,7 +800,7 @@ void test_status_worktree__conflict_has_no_oid(void)
 	cl_assert(0 != status->index_to_workdir->new_file.size);
 
 	git_index_free(index);
-	git_status_list_free(statuslist);
+	git_status_free(statuslist);
 }
 
 static void assert_ignore_case(
@@ -838,7 +852,7 @@ void test_status_worktree__file_status_honors_core_ignorecase_true(void)
 
 void test_status_worktree__file_status_honors_core_ignorecase_false(void)
 {
-	assert_ignore_case(false, GIT_STATUS_WT_DELETED, GIT_STATUS_WT_NEW);
+	assert_ignore_case(false, GIT_STATUS_WORKDIR_DELETED, GIT_STATUS_WORKDIR_NEW);
 }
 
 void test_status_worktree__file_status_honors_case_ignorecase_regarding_untracked_files(void)
@@ -870,21 +884,20 @@ void test_status_worktree__simple_delete(void)
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 	int count;
 
-	opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED |
-		GIT_STATUS_OPT_DISABLE_PATHSPEC_MATCH |
-		GIT_STATUS_OPT_EXCLUDE_SUBMODULES |
-		GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS;
+	opts.flags = GIT_STATUS_DISABLE_PATHSPEC_MATCH |
+	             GIT_STATUS_EXCLUDE_SUBMODULES |
+	             GIT_STATUS_RECURSE_UNTRACKED_DIRS;
 
 	count = 0;
 	cl_git_pass(
-		git_status_foreach_ext(repo, &opts, cb_status__count, &count) );
+		git_status_workdir_foreach(repo, &opts, cb_status__count, &count) );
 	cl_assert_equal_i(0, count);
 
 	cl_must_pass(p_unlink("renames/untimely.txt"));
 
 	count = 0;
 	cl_git_pass(
-		git_status_foreach_ext(repo, &opts, cb_status__count, &count) );
+		git_status_workdir_foreach(repo, &opts, cb_status__count, &count) );
 	cl_assert_equal_i(1, count);
 }
 
@@ -892,36 +905,35 @@ void test_status_worktree__simple_delete_indexed(void)
 {
 	git_repository *repo = cl_git_sandbox_init("renames");
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
-	git_status_list *status;
+	git_status *status;
 
-	opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED |
-		GIT_STATUS_OPT_DISABLE_PATHSPEC_MATCH |
-		GIT_STATUS_OPT_EXCLUDE_SUBMODULES |
-		GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS;
+	opts.flags = GIT_STATUS_DISABLE_PATHSPEC_MATCH |
+	             GIT_STATUS_EXCLUDE_SUBMODULES |
+	             GIT_STATUS_RECURSE_UNTRACKED_DIRS;
 
-	cl_git_pass(git_status_list_new(&status, repo, &opts));
-	cl_assert_equal_sz(0, git_status_list_entrycount(status));
-	git_status_list_free(status);
+	cl_git_pass(git_status_workdir(&status, repo, &opts));
+	cl_assert_equal_sz(0, git_status_entrycount(status));
+	git_status_free(status);
 
 	cl_must_pass(p_unlink("renames/untimely.txt"));
 
-	cl_git_pass(git_status_list_new(&status, repo, &opts));
-	cl_assert_equal_sz(1, git_status_list_entrycount(status));
+	cl_git_pass(git_status_workdir(&status, repo, &opts));
+	cl_assert_equal_sz(1, git_status_entrycount(status));
 	cl_assert_equal_i(
-		GIT_STATUS_WT_DELETED, git_status_byindex(status, 0)->status);
-	git_status_list_free(status);
+		GIT_STATUS_WORKDIR_DELETED, git_status_byindex(status, 0)->status);
+	git_status_free(status);
 }
 
 static const char *icase_paths[] = { "B", "c", "g", "H" };
 static unsigned int icase_statuses[] = {
-	GIT_STATUS_WT_MODIFIED, GIT_STATUS_WT_DELETED,
-	GIT_STATUS_WT_MODIFIED, GIT_STATUS_WT_DELETED,
+	GIT_STATUS_WORKDIR_MODIFIED, GIT_STATUS_WORKDIR_DELETED,
+	GIT_STATUS_WORKDIR_MODIFIED, GIT_STATUS_WORKDIR_DELETED,
 };
 
 static const char *case_paths[] = { "B", "H", "c", "g" };
 static unsigned int case_statuses[] = {
-	GIT_STATUS_WT_MODIFIED, GIT_STATUS_WT_DELETED,
-	GIT_STATUS_WT_DELETED, GIT_STATUS_WT_MODIFIED,
+	GIT_STATUS_WORKDIR_MODIFIED, GIT_STATUS_WORKDIR_DELETED,
+	GIT_STATUS_WORKDIR_DELETED, GIT_STATUS_WORKDIR_MODIFIED,
 };
 
 void test_status_worktree__sorting_by_case(void)
@@ -942,7 +954,7 @@ void test_status_worktree__sorting_by_case(void)
 	counts.expected_paths = NULL;
 	counts.expected_statuses = NULL;
 	cl_git_pass(
-		git_status_foreach_ext(repo, &opts, cb_status__normal, &counts));
+		git_status_workdir_foreach(repo, &opts, cb_status__normal, &counts));
 	cl_assert_equal_i(counts.expected_entry_count, counts.entry_count);
 	cl_assert_equal_i(0, counts.wrong_status_flags_count);
 	cl_assert_equal_i(0, counts.wrong_sorted_path);
@@ -962,31 +974,31 @@ void test_status_worktree__sorting_by_case(void)
 		counts.expected_statuses = case_statuses;
 	}
 	cl_git_pass(
-		git_status_foreach_ext(repo, &opts, cb_status__normal, &counts));
+		git_status_workdir_foreach(repo, &opts, cb_status__normal, &counts));
 	cl_assert_equal_i(counts.expected_entry_count, counts.entry_count);
 	cl_assert_equal_i(0, counts.wrong_status_flags_count);
 	cl_assert_equal_i(0, counts.wrong_sorted_path);
 
-	opts.flags = GIT_STATUS_OPT_SORT_CASE_SENSITIVELY;
+	opts.flags = GIT_STATUS_SORT_CASE_SENSITIVELY;
 
 	memset(&counts, 0, sizeof(counts));
 	counts.expected_entry_count = 4;
 	counts.expected_paths = case_paths;
 	counts.expected_statuses = case_statuses;
 	cl_git_pass(
-		git_status_foreach_ext(repo, &opts, cb_status__normal, &counts));
+		git_status_workdir_foreach(repo, &opts, cb_status__normal, &counts));
 	cl_assert_equal_i(counts.expected_entry_count, counts.entry_count);
 	cl_assert_equal_i(0, counts.wrong_status_flags_count);
 	cl_assert_equal_i(0, counts.wrong_sorted_path);
 
-	opts.flags = GIT_STATUS_OPT_SORT_CASE_INSENSITIVELY;
+	opts.flags = GIT_STATUS_SORT_CASE_INSENSITIVELY;
 
 	memset(&counts, 0, sizeof(counts));
 	counts.expected_entry_count = 4;
 	counts.expected_paths = icase_paths;
 	counts.expected_statuses = icase_statuses;
 	cl_git_pass(
-		git_status_foreach_ext(repo, &opts, cb_status__normal, &counts));
+		git_status_workdir_foreach(repo, &opts, cb_status__normal, &counts));
 	cl_assert_equal_i(counts.expected_entry_count, counts.entry_count);
 	cl_assert_equal_i(0, counts.wrong_status_flags_count);
 	cl_assert_equal_i(0, counts.wrong_sorted_path);
@@ -996,7 +1008,7 @@ void test_status_worktree__long_filenames(void)
 {
 	char path[260*4+1] = {0};
 	const char *expected_paths[] = {path};
-	const unsigned int expected_statuses[] = {GIT_STATUS_WT_NEW};
+	const unsigned int expected_statuses[] = {GIT_STATUS_WORKDIR_NEW};
 
 	git_repository *repo = cl_git_sandbox_init("empty_standard_repo");
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
@@ -1014,10 +1026,11 @@ void test_status_worktree__long_filenames(void)
 	counts.expected_statuses = expected_statuses;
 
 	opts.show = GIT_STATUS_SHOW_WORKDIR_ONLY;
-	opts.flags = GIT_STATUS_OPT_DEFAULTS;
+	opts.flags = GIT_STATUS_INCLUDE_IGNORED |
+	             GIT_STATUS_RECURSE_UNTRACKED_DIRS;
 
 	cl_git_pass(
-		git_status_foreach_ext(repo, &opts, cb_status__normal, &counts) );
+		git_status_workdir_foreach(repo, &opts, cb_status__normal, &counts) );
 	cl_assert_equal_i(counts.expected_entry_count, counts.entry_count);
 	cl_assert_equal_i(0, counts.wrong_status_flags_count);
 	cl_assert_equal_i(0, counts.wrong_sorted_path);
@@ -1028,9 +1041,9 @@ void test_status_worktree__long_filenames(void)
  * while reducing the amount of work that needs to be done
  */
 
-static void check_status0(git_status_list *status)
+static void check_status0(git_status *status)
 {
-	size_t i, max_i = git_status_list_entrycount(status);
+	size_t i, max_i = git_status_entrycount(status);
 	cl_assert_equal_sz(entry_count0, max_i);
 	for (i = 0; i < max_i; ++i) {
 		const git_status_entry *entry = git_status_byindex(status, i);
@@ -1042,52 +1055,53 @@ void test_status_worktree__update_stat_cache_0(void)
 {
 	git_repository *repo = cl_git_sandbox_init("status");
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
-	git_status_list *status;
+	git_status *status;
 	git_diff_perfdata perf = GIT_DIFF_PERFDATA_INIT;
 	git_index *index;
 
-	opts.flags = GIT_STATUS_OPT_DEFAULTS;
+	opts.flags = GIT_STATUS_INCLUDE_IGNORED | GIT_STATUS_RECURSE_UNTRACKED_DIRS;
+	opts.update_index = GIT_INDEX_UPDATE_NONE;
 
-	cl_git_pass(git_status_list_new(&status, repo, &opts));
+	cl_git_pass(git_status_workdir(&status, repo, &opts));
 	check_status0(status);
-	cl_git_pass(git_status_list_get_perfdata(&perf, status));
+	cl_git_pass(git_status_get_perfdata(&perf, status));
 	cl_assert_equal_sz(13 + 3, perf.stat_calls);
 	cl_assert_equal_sz(5, perf.oid_calculations);
 
-	git_status_list_free(status);
+	git_status_free(status);
 
 	/* tick the index so we avoid recalculating racily-clean entries */
 	cl_git_pass(git_repository_index__weakptr(&index, repo));
 	tick_index(index);
 
-	opts.flags |= GIT_STATUS_OPT_UPDATE_INDEX;
+	opts.update_index = GIT_INDEX_UPDATE_REQUIRED;
 
-	cl_git_pass(git_status_list_new(&status, repo, &opts));
+	cl_git_pass(git_status_workdir(&status, repo, &opts));
 	check_status0(status);
-	cl_git_pass(git_status_list_get_perfdata(&perf, status));
+	cl_git_pass(git_status_get_perfdata(&perf, status));
 	cl_assert_equal_sz(13 + 3, perf.stat_calls);
 	cl_assert_equal_sz(5, perf.oid_calculations);
 
-	git_status_list_free(status);
+	git_status_free(status);
 
-	opts.flags &= ~GIT_STATUS_OPT_UPDATE_INDEX;
+	opts.update_index = GIT_INDEX_UPDATE_NONE;
 
 	/* tick again as the index updating from the previous diff might have reset the timestamp */
 	tick_index(index);
-	cl_git_pass(git_status_list_new(&status, repo, &opts));
+	cl_git_pass(git_status_workdir(&status, repo, &opts));
 	check_status0(status);
-	cl_git_pass(git_status_list_get_perfdata(&perf, status));
+	cl_git_pass(git_status_get_perfdata(&perf, status));
 	cl_assert_equal_sz(13 + 3, perf.stat_calls);
 	cl_assert_equal_sz(0, perf.oid_calculations);
 
-	git_status_list_free(status);
+	git_status_free(status);
 }
 
 void test_status_worktree__unreadable(void)
 {
 #ifndef GIT_WIN32
 	const char *expected_paths[] = { "no_permission/foo" };
-	const unsigned int expected_statuses[] = {GIT_STATUS_WT_UNREADABLE};
+	const unsigned int expected_statuses[] = {GIT_STATUS_WORKDIR_UNREADABLE};
 
 	git_repository *repo = cl_git_sandbox_init("empty_standard_repo");
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
@@ -1106,10 +1120,12 @@ void test_status_worktree__unreadable(void)
 	counts.expected_statuses = expected_statuses;
 
 	opts.show = GIT_STATUS_SHOW_WORKDIR_ONLY;
-	opts.flags = GIT_STATUS_OPT_DEFAULTS | GIT_STATUS_OPT_INCLUDE_UNREADABLE;
+	opts.flags = GIT_STATUS_INCLUDE_IGNORED |
+	             GIT_STATUS_INCLUDE_UNREADABLE |
+	             GIT_STATUS_RECURSE_UNTRACKED_DIRS;
 
 	cl_git_pass(
-		git_status_foreach_ext(repo, &opts, cb_status__normal, &counts) );
+		git_status_workdir_foreach(repo, &opts, cb_status__normal, &counts) );
 
 	/* Restore permissions so we can cleanup :) */
 	p_chmod("empty_standard_repo/no_permission", 0777);
@@ -1126,7 +1142,7 @@ void test_status_worktree__unreadable_not_included(void)
 {
 #ifndef GIT_WIN32
 	const char *expected_paths[] = { "no_permission/" };
-	const unsigned int expected_statuses[] = {GIT_STATUS_WT_NEW};
+	const unsigned int expected_statuses[] = {GIT_STATUS_WORKDIR_NEW};
 
 	git_repository *repo = cl_git_sandbox_init("empty_standard_repo");
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
@@ -1142,10 +1158,10 @@ void test_status_worktree__unreadable_not_included(void)
 	counts.expected_statuses = expected_statuses;
 
 	opts.show = GIT_STATUS_SHOW_WORKDIR_ONLY;
-	opts.flags = (GIT_STATUS_OPT_INCLUDE_IGNORED | GIT_STATUS_OPT_INCLUDE_UNTRACKED);
+	opts.flags = GIT_STATUS_INCLUDE_IGNORED;
 
 	cl_git_pass(
-		git_status_foreach_ext(repo, &opts, cb_status__normal, &counts) );
+		git_status_workdir_foreach(repo, &opts, cb_status__normal, &counts) );
 
 	/* Restore permissions so we can cleanup :) */
 	p_chmod("empty_standard_repo/no_permission", 0777);
@@ -1161,7 +1177,7 @@ void test_status_worktree__unreadable_not_included(void)
 void test_status_worktree__unreadable_as_untracked(void)
 {
 	const char *expected_paths[] = { "no_permission/foo" };
-	const unsigned int expected_statuses[] = {GIT_STATUS_WT_NEW};
+	const unsigned int expected_statuses[] = {GIT_STATUS_WORKDIR_NEW};
 
 	git_repository *repo = cl_git_sandbox_init("empty_standard_repo");
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
@@ -1177,12 +1193,13 @@ void test_status_worktree__unreadable_as_untracked(void)
 	counts.expected_statuses = expected_statuses;
 
 	opts.show = GIT_STATUS_SHOW_WORKDIR_ONLY;
-	opts.flags = GIT_STATUS_OPT_DEFAULTS |
-		GIT_STATUS_OPT_INCLUDE_UNREADABLE |
-		GIT_STATUS_OPT_INCLUDE_UNREADABLE_AS_UNTRACKED;
+	opts.flags = GIT_STATUS_INCLUDE_IGNORED |
+	             GIT_STATUS_RECURSE_UNTRACKED_DIRS |
+	             GIT_STATUS_INCLUDE_UNREADABLE |
+	             GIT_STATUS_INCLUDE_UNREADABLE_AS_UNTRACKED;
 
 	cl_git_pass(
-		git_status_foreach_ext(repo, &opts, cb_status__normal, &counts) );
+		git_status_workdir_foreach(repo, &opts, cb_status__normal, &counts) );
 
 	/* Restore permissions so we can cleanup :) */
 	p_chmod("empty_standard_repo/no_permission", 0777);
@@ -1202,10 +1219,11 @@ void test_status_worktree__update_index_with_symlink_doesnt_change_mode(void)
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 	status_entry_counts counts = {0};
 	const char *expected_paths[] = { "README" };
-	const unsigned int expected_statuses[] = {GIT_STATUS_WT_NEW};
+	const unsigned int expected_statuses[] = {GIT_STATUS_WORKDIR_NEW};
 
 	opts.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
-	opts.flags = GIT_STATUS_OPT_DEFAULTS | GIT_STATUS_OPT_UPDATE_INDEX;
+	opts.flags = GIT_STATUS_DEFAULT;
+	opts.update_index = GIT_INDEX_UPDATE_REQUIRED;
 
 	cl_git_pass(git_repository_head(&head, repo));
 	cl_git_pass(git_reference_peel(&head_object, head, GIT_OBJECT_COMMIT));
@@ -1222,7 +1240,7 @@ void test_status_worktree__update_index_with_symlink_doesnt_change_mode(void)
 	counts.expected_statuses = expected_statuses;
 
 	cl_git_pass(
-		git_status_foreach_ext(repo, &opts, cb_status__normal, &counts));
+		git_status_workdir_foreach(repo, &opts, cb_status__normal, &counts));
 	cl_assert_equal_i(1, counts.entry_count);
 
 	/* now ensure that the status's rewrite of the index did not screw
@@ -1259,7 +1277,7 @@ void test_status_worktree__with_directory_in_pathlist(void)
 	git_repository *repo = cl_git_sandbox_init("testrepo2");
 	git_index *index;
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
-	git_status_list *statuslist;
+	git_status *statuslist;
 	const git_status_entry *status;
 	size_t i, entrycount;
 	bool native_ignore_case;
@@ -1272,15 +1290,14 @@ void test_status_worktree__with_directory_in_pathlist(void)
 
 	opts.pathspec.strings = &subdir_path;
 	opts.pathspec.count = 1;
-	opts.flags =
-			GIT_STATUS_OPT_DEFAULTS |
-			GIT_STATUS_OPT_INCLUDE_UNMODIFIED |
-			GIT_STATUS_OPT_DISABLE_PATHSPEC_MATCH;
+	opts.flags = GIT_STATUS_DEFAULT |
+	             GIT_STATUS_INCLUDE_UNMODIFIED |
+	             GIT_STATUS_DISABLE_PATHSPEC_MATCH;
 
 	opts.show = GIT_STATUS_SHOW_WORKDIR_ONLY;
-	git_status_list_new(&statuslist, repo, &opts);
+	git_status_workdir(&statuslist, repo, &opts);
 
-	entrycount = git_status_list_entrycount(statuslist);
+	entrycount = git_status_entrycount(statuslist);
 	cl_assert_equal_i(4, entrycount);
 
 	for (i = 0; i < entrycount; i++) {
@@ -1292,12 +1309,12 @@ void test_status_worktree__with_directory_in_pathlist(void)
 			status->index_to_workdir->old_file.path);
 	}
 
-	git_status_list_free(statuslist);
+	git_status_free(statuslist);
 
 	opts.show = GIT_STATUS_SHOW_INDEX_ONLY;
-	git_status_list_new(&statuslist, repo, &opts);
+	git_status_workdir(&statuslist, repo, &opts);
 
-	entrycount = git_status_list_entrycount(statuslist);
+	entrycount = git_status_entrycount(statuslist);
 	cl_assert_equal_i(4, entrycount);
 
 	for (i = 0; i < entrycount; i++) {
@@ -1309,12 +1326,12 @@ void test_status_worktree__with_directory_in_pathlist(void)
 			status->head_to_index->old_file.path);
 	}
 
-	git_status_list_free(statuslist);
+	git_status_free(statuslist);
 
 	opts.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
-	git_status_list_new(&statuslist, repo, &opts);
+	git_status_workdir(&statuslist, repo, &opts);
 
-	entrycount = git_status_list_entrycount(statuslist);
+	entrycount = git_status_entrycount(statuslist);
 	cl_assert_equal_i(4, entrycount);
 
 	for (i = 0; i < entrycount; i++) {
@@ -1326,14 +1343,14 @@ void test_status_worktree__with_directory_in_pathlist(void)
 			status->index_to_workdir->old_file.path);
 	}
 
-	git_status_list_free(statuslist);
+	git_status_free(statuslist);
 }
 
 void test_status_worktree__at_head_parent(void)
 {
 	git_repository *repo = cl_git_sandbox_init("empty_standard_repo");
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
-	git_status_list *statuslist;
+	git_status *statuslist;
 	git_tree *parent_tree;
 	const git_status_entry *status;
 
@@ -1349,16 +1366,16 @@ void test_status_worktree__at_head_parent(void)
 
 	opts.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
 	opts.baseline = parent_tree;
-	cl_git_pass(git_status_list_new(&statuslist, repo, &opts));
+	cl_git_pass(git_status_workdir(&statuslist, repo, &opts));
 
-	cl_assert_equal_sz(1, git_status_list_entrycount(statuslist));
+	cl_assert_equal_sz(1, git_status_entrycount(statuslist));
 	status = git_status_byindex(statuslist, 0);
 	cl_assert(status != NULL);
 	cl_assert_equal_s("file2", status->index_to_workdir->old_file.path);
-	cl_assert_equal_i(GIT_STATUS_WT_MODIFIED | GIT_STATUS_INDEX_NEW, status->status);
+	cl_assert_equal_i(GIT_STATUS_WORKDIR_MODIFIED | GIT_STATUS_INDEX_NEW, status->status);
 
 	git_tree_free(parent_tree);
-	git_status_list_free(statuslist);
+	git_status_free(statuslist);
 }
 
 void test_status_worktree__skip_hash(void)
