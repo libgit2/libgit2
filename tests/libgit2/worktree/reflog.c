@@ -2,6 +2,8 @@
 #include "worktree_helpers.h"
 
 #include "reflog.h"
+#include "fs_path.h"
+#include "repository.h"
 
 #define COMMON_REPO "testrepo"
 #define WORKTREE_REPO "testrepo-worktree"
@@ -88,4 +90,85 @@ void test_worktree_reflog__append_then_read(void)
 	git_signature_free(sig);
 	git_reflog_free(reflog);
 	git_reflog_free(parent_reflog);
+}
+
+#define WORKTREE_REFLOG "refs/worktree/testref"
+
+static void create_logged_worktree_ref(git_repository *repo)
+{
+	git_reference *head, *ref;
+	git_config *config;
+
+	cl_git_pass(git_repository_config(&config, repo));
+	cl_git_pass(git_config_set_string(config, "core.logallrefupdates", "always"));
+	git_repository__configmap_lookup_cache_clear(repo);
+
+	cl_git_pass(git_repository_head(&head, repo));
+	cl_git_pass(git_reference_create(&ref, repo, WORKTREE_REFLOG,
+		git_reference_target(head), 0, REFLOG_MESSAGE));
+
+	git_reference_free(ref);
+	git_reference_free(head);
+	git_config_free(config);
+}
+
+void test_worktree_reflog__per_worktree_ref_uses_gitdir(void)
+{
+	git_str worktree_path = GIT_STR_INIT, common_path = GIT_STR_INIT;
+
+	if (!cl_repo_has_ref_format(fixture.worktree, "files"))
+		cl_skip();
+
+	create_logged_worktree_ref(fixture.worktree);
+
+	cl_git_pass(git_str_joinpath(&worktree_path,
+		git_repository_path(fixture.worktree), "logs/" WORKTREE_REFLOG));
+	cl_git_pass(git_str_joinpath(&common_path,
+		git_repository_commondir(fixture.worktree), "logs/" WORKTREE_REFLOG));
+
+	cl_assert(git_fs_path_isfile(worktree_path.ptr));
+	cl_assert(!git_fs_path_exists(common_path.ptr));
+
+	git_str_dispose(&worktree_path);
+	git_str_dispose(&common_path);
+}
+
+void test_worktree_reflog__per_worktree_ref_is_hidden_in_parent(void)
+{
+	git_reflog *reflog, *parent_reflog;
+	const git_reflog_entry *entry;
+
+	create_logged_worktree_ref(fixture.worktree);
+
+	cl_git_pass(git_reflog_read(&reflog, fixture.worktree, WORKTREE_REFLOG));
+	cl_assert_equal_i(1, git_reflog_entrycount(reflog));
+
+	entry = git_reflog_entry_byindex(reflog, 0);
+	cl_assert(entry != NULL);
+	cl_assert_equal_s(REFLOG_MESSAGE, git_reflog_entry_message(entry));
+
+	cl_git_pass(git_reflog_read(&parent_reflog, fixture.repo, WORKTREE_REFLOG));
+	cl_assert_equal_i(0, git_reflog_entrycount(parent_reflog));
+
+	git_reflog_free(reflog);
+	git_reflog_free(parent_reflog);
+}
+
+void test_worktree_reflog__delete_per_worktree_ref_removes_log(void)
+{
+	git_str worktree_path = GIT_STR_INIT;
+
+	if (!cl_repo_has_ref_format(fixture.worktree, "files"))
+		cl_skip();
+
+	create_logged_worktree_ref(fixture.worktree);
+
+	cl_git_pass(git_str_joinpath(&worktree_path,
+		git_repository_path(fixture.worktree), "logs/" WORKTREE_REFLOG));
+	cl_assert(git_fs_path_isfile(worktree_path.ptr));
+
+	cl_git_pass(git_reference_remove(fixture.worktree, WORKTREE_REFLOG));
+	cl_assert(!git_fs_path_exists(worktree_path.ptr));
+
+	git_str_dispose(&worktree_path);
 }
