@@ -466,6 +466,20 @@ void test_refs_revparse__date(void)
 	test_object("with-empty-log@{2 days ago}", NULL);
 }
 
+void test_refs_revparse__numeric_date_boundary(void)
+{
+	/* Values below 100000000 are reflog positions; that value and
+	 * above are timestamps. Both timestamps predate this reflog. */
+	cl_assert_equal_i(GIT_ENOTFOUND,
+		git_revparse_single(&g_obj, g_repo, "HEAD@{99999999}"));
+	cl_assert_equal_i(GIT_ENOTFOUND,
+		git_revparse_single(&g_obj, g_repo, "master@{99999999}"));
+	test_object("HEAD@{100000000}", "be3563ae3f795b2b4353bcce3a527ad0a4f7f644");
+	test_object("master@{100000000}", "be3563ae3f795b2b4353bcce3a527ad0a4f7f644");
+	test_object("HEAD@{100000001}", "be3563ae3f795b2b4353bcce3a527ad0a4f7f644");
+	test_object("master@{100000001}", "be3563ae3f795b2b4353bcce3a527ad0a4f7f644");
+}
+
 void test_refs_revparse__invalid_date(void)
 {
 	/*
