@@ -782,15 +782,8 @@ int git_attr_fnmatch__parse(
 		if ((error = unquote_pattern(&unquoted, &quote_end, pattern)) < 0)
 			goto done;
 
-		if (quote_end) {
-			if (!unquoted.size) {
-				*base = git__next_line(pattern);
-				error = GIT_ENOTFOUND;
-				goto done;
-			}
-
+		if (quote_end)
 			pattern = unquoted.ptr;
-		}
 	}
 
 	if (*pattern == '[' && (spec->flags & GIT_ATTR_FNMATCH_ALLOWMACRO) != 0) {
@@ -881,12 +874,16 @@ int git_attr_fnmatch__parse(
 	if (!spec->pattern) {
 		*base = git__next_line(quote_end ? quote_end : pattern);
 		error = -1;
-	} else {
+	} else if (!quote_end) {
 		/* strip '\' that might have been used for internal whitespace */
 		spec->length = unescape_spaces(spec->pattern);
 	}
 
 done:
+	/* A quoted pattern that matches nothing skips its whole line. */
+	if (error == GIT_ENOTFOUND && quote_end)
+		*base = git__next_line(quote_end);
+
 	git_str_dispose(&unquoted);
 	return error;
 }

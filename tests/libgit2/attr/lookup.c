@@ -279,6 +279,9 @@ void test_attr_lookup__quoted_patterns(void)
 		{ "spaced ", "sp", EXPECT_TRUE, NULL },
 		{ "spaced", "sp", EXPECT_UNDEFINED, NULL },
 		{ "\"bad", "bad", EXPECT_TRUE, NULL },
+		{ "x", "zero", EXPECT_UNDEFINED, NULL },
+		{ "foo", "back", EXPECT_UNDEFINED, NULL },
+		{ "a b", "esc", EXPECT_TRUE, NULL },
 		{ NULL, NULL, 0, NULL }
 	};
 
@@ -291,9 +294,12 @@ void test_attr_lookup__quoted_patterns(void)
 		"\"sub dir/*.txt\" glob\n"
 		"\"caf\\303\\251\" octal\n"
 		"\"spaced \" sp\n"
+		"\"\\000\" * zero\n"
+		"\"foo\\\\\" back\n"
+		"\"a\\\\ b\" esc\n"
 		"\"bad bad\n", true));
 
-	cl_assert(file->rules.length == 7);
+	cl_assert(file->rules.length == 9);
 
 	run_test_cases(file, cases, 0);
 
