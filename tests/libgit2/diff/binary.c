@@ -559,3 +559,65 @@ void test_diff_binary__blob_to_blob(void)
 	git_str_dispose(&diff_data.old_binary_base85);
 	git_str_dispose(&diff_data.new_binary_base85);
 }
+
+static void assert_metadata_only_binary_patch(int rename, unsigned int flags)
+{
+	git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
+	git_diff_find_options find = GIT_DIFF_FIND_OPTIONS_INIT;
+	git_index_entry entry = {0};
+	git_index *old, *new;
+	git_diff *diff;
+	git_patch *patch;
+	git_buf actual = GIT_BUF_INIT;
+	const char *expected = rename ?
+		"diff --git a/old.bin b/new.bin\n"
+		"similarity index 100%\n"
+		"rename from old.bin\n"
+		"rename to new.bin\n" :
+		"diff --git a/binary.bin b/binary.bin\n"
+		"old mode 100644\n"
+		"new mode 100755\n";
+
+	cl_git_pass(git_blob_create_from_buffer(&entry.id, repo, "\0binary", 7));
+	cl_git_pass(git_index_new(&old));
+	cl_git_pass(git_index_new(&new));
+	entry.mode = GIT_FILEMODE_BLOB;
+	entry.path = rename ? "old.bin" : "binary.bin";
+	cl_git_pass(git_index_add(old, &entry));
+	entry.mode = rename ? GIT_FILEMODE_BLOB : GIT_FILEMODE_BLOB_EXECUTABLE;
+	entry.path = rename ? "new.bin" : "binary.bin";
+	cl_git_pass(git_index_add(new, &entry));
+	opts.flags = flags;
+	cl_git_pass(git_diff_index_to_index(&diff, repo, old, new, &opts));
+	if (rename) {
+		find.flags = GIT_DIFF_FIND_RENAMES | GIT_DIFF_FIND_EXACT_MATCH_ONLY;
+		cl_git_pass(git_diff_find_similar(diff, &find));
+	}
+	cl_assert_equal_sz(1, git_diff_num_deltas(diff));
+	cl_git_pass(git_patch_from_diff(&patch, diff, 0));
+	cl_git_pass(git_patch_to_buf(&actual, patch));
+	cl_assert_equal_s(expected, actual.ptr);
+	git_buf_dispose(&actual);
+	cl_git_pass(git_diff_print(diff, GIT_DIFF_FORMAT_PATCH, git_diff_print_callback__to_buf, &actual));
+	cl_assert_equal_s(expected, actual.ptr);
+
+	git_buf_dispose(&actual);
+	git_patch_free(patch);
+	git_diff_free(diff);
+	git_index_free(old);
+	git_index_free(new);
+}
+
+void test_diff_binary__mode_only(void)
+{
+	repo = cl_git_sandbox_init("diff_format_email");
+	assert_metadata_only_binary_patch(0, 0);
+	assert_metadata_only_binary_patch(0, GIT_DIFF_SHOW_BINARY);
+}
+
+void test_diff_binary__exact_rename(void)
+{
+	repo = cl_git_sandbox_init("diff_format_email");
+	assert_metadata_only_binary_patch(1, 0);
+	assert_metadata_only_binary_patch(1, GIT_DIFF_SHOW_BINARY);
+}

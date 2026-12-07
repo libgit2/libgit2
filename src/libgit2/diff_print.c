@@ -660,6 +660,11 @@ static int diff_print_patch_binary(
 	if ((error = flush_file_header(delta, pi)) < 0)
 		return error;
 
+	/* Metadata-only changes still have a file header, but identical
+	 * binary contents must not be described as a content change. */
+	if (!git_oid_is_zero(&delta->old_file.id) && delta_is_unchanged(delta))
+		return 0;
+
 	/*
 	 * If the caller only wants the header, we just needed to make sure to
 	 * call flush_file_header
