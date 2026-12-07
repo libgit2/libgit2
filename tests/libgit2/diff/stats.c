@@ -397,3 +397,75 @@ void test_diff_stats__new_file(void)
 	git_buf_dispose(&buf);
 	git_diff_free(diff);
 }
+
+static void check_number_column(
+	size_t lines,
+	bool binary,
+	const char *prefix)
+{
+	git_treebuilder *builder;
+	git_tree *tree;
+	git_oid id, tree_id;
+	git_diff *diff;
+	git_str contents = GIT_STR_INIT, expected = GIT_STR_INIT;
+	git_buf buf = GIT_BUF_INIT;
+	size_t i;
+
+	cl_git_pass(git_treebuilder_new(&builder, _repo, NULL));
+	for (i = 0; i < lines; i++)
+		cl_git_pass(git_str_puts(&contents, "line\n"));
+	cl_git_pass(git_blob_create_from_buffer(&id, _repo,
+		contents.ptr, contents.size));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, "text", &id,
+		GIT_FILEMODE_BLOB));
+	git_str_dispose(&contents);
+
+	if (binary) {
+		cl_git_pass(git_blob_create_from_buffer(&id, _repo,
+			"\0test", 5));
+		cl_git_pass(git_treebuilder_insert(NULL, builder, "bin", &id,
+			GIT_FILEMODE_BLOB));
+	}
+
+	cl_git_pass(git_treebuilder_write(&tree_id, builder));
+	git_treebuilder_free(builder);
+	cl_git_pass(git_tree_lookup(&tree, _repo, &tree_id));
+	cl_git_pass(git_diff_tree_to_tree(&diff, _repo, NULL, tree, NULL));
+	cl_git_pass(git_diff_get_stats(&_stats, diff));
+	git_diff_free(diff);
+	git_tree_free(tree);
+
+	cl_git_pass(git_str_puts(&expected, prefix));
+	cl_git_pass(git_str_putcn(&expected, '+', lines));
+	cl_git_pass(git_str_printf(&expected,
+		"\n %s changed, %" PRIuZ " insertions(+)\n",
+		binary ? "2 files" : "1 file", lines));
+	cl_git_pass(git_diff_stats_to_buf(&buf, _stats, GIT_DIFF_STATS_FULL, 0));
+	cl_assert_equal_s(expected.ptr, buf.ptr);
+	git_str_dispose(&expected);
+	git_buf_dispose(&buf);
+}
+
+void test_diff_stats__number_column_single_digit(void)
+{
+	check_number_column(9, false, " text | 9 ");
+}
+
+void test_diff_stats__number_column_two_digits(void)
+{
+	check_number_column(99, false, " text | 99 ");
+}
+
+void test_diff_stats__number_column_binary(void)
+{
+	check_number_column(9, true,
+		" bin  | Bin 0 -> 5 bytes\n"
+		" text |   9 ");
+}
+
+void test_diff_stats__number_column_wide_binary(void)
+{
+	check_number_column(1000, true,
+		" bin  |  Bin 0 -> 5 bytes\n"
+		" text | 1000 ");
+}
