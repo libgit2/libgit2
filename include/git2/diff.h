@@ -58,9 +58,12 @@ typedef enum {
 	/** Include unmodified files in the diff */
 	GIT_DIFF_INCLUDE_UNMODIFIED = (1u << 5),
 
-	/** Normally, a type change between files will be converted into a
-	 *  DELETED record for the old and an ADDED record for the new; this
-	 *  options enabled the generation of TYPECHANGE delta records.
+	/**
+	 * Normally, a type change between files will be converted into a
+	 * DELETED record for the old and an ADDED record for the new.
+	 * This option generates a single TYPECHANGE delta instead. When both
+	 * sides have file contents, they are compared directly. Leave this
+	 * option unset to generate separate deletion and addition patches.
 	 */
 	GIT_DIFF_INCLUDE_TYPECHANGE = (1u << 6),
 
