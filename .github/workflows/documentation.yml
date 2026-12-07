@@ -25,19 +25,22 @@ jobs:
 
     name: "Generate documentation"
     runs-on: "ubuntu-latest"
+    outputs:
+      changes: ${{ steps.patch.outputs.changes }}
     steps:
     - name: Check out source repository
-      uses: actions/checkout@v4
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         path: source
         fetch-depth: 0
+        persist-credentials: false
     - name: Check out documentation repository
-      uses: actions/checkout@v4
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         repository: libgit2/www.libgit2.org
+        ref: main
         path: www
-        fetch-depth: 0
-        ssh-key: ${{ secrets.DOCS_PUBLISH_KEY }}
+        persist-credentials: false
     - name: Prepare branches
       run: |
         for a in main $(git branch -r --list 'origin/maint/*' | sed -e "s/^  origin\///"); do
@@ -57,23 +60,123 @@ jobs:
         npm install
         ./generate --verbose $args ../.. ../../../www/docs
       working-directory: source/script/api-docs
-    - name: Examine changes
+    - name: Create documentation patch
+      id: patch
       run: |
-        if [ -n "$(git diff --name-only)" ]; then
-           echo "changes=true" >> $GITHUB_OUTPUT
-        else
-           echo "changes=false" >> $GITHUB_OUTPUT
+        set -euo pipefail
+
+        git add --all -- docs
+        if git diff --cached --quiet -- docs; then
+          echo "changes=false" >> "$GITHUB_OUTPUT"
+          exit 0
         fi
-      id: check
+
+        git diff --cached --no-renames --binary --full-index -- docs > "$GITHUB_WORKSPACE/documentation.patch"
+        test -s "$GITHUB_WORKSPACE/documentation.patch"
+        echo "changes=true" >> "$GITHUB_OUTPUT"
       working-directory: www
-    - name: Publish documentation
+    - name: Upload documentation patch
+      if: steps.patch.outputs.changes == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: documentation-patch
+        path: documentation.patch
+        if-no-files-found: error
+        retention-days: 1
+
+  publish:
+    name: "Publish documentation"
+    needs: documentation
+    if: needs.documentation.outputs.changes == 'true'
+    runs-on: "ubuntu-latest"
+    permissions:
+      contents: read
+    steps:
+    - name: Download documentation patch
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: documentation-patch
+        path: artifact
+    - name: Check out documentation repository for validation
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: libgit2/www.libgit2.org
+        ref: main
+        path: docs-base
+        persist-credentials: false
+    - name: Validate documentation patch
+      id: validate
+      env:
+        PATCH_PATH: ${{ github.workspace }}/artifact/documentation.patch
       run: |
+        set -euo pipefail
+
+        test -s "$PATCH_PATH"
+        git apply --index --check "$PATCH_PATH"
+        git apply --index "$PATCH_PATH"
+
+        changed=false
+        while IFS= read -r -d '' path; do
+          changed=true
+
+          case "$path" in
+            docs/*) ;;
+            *)
+              printf '::error::Patch changes a path outside docs/: %q\n' "$path" >&2
+              exit 1
+              ;;
+          esac
+
+          case "/$path/" in
+            */../*|*/./*|*/.git/*|*/.gitmodules/*)
+              printf '::error::Patch contains an unsafe path: %q\n' "$path" >&2
+              exit 1
+              ;;
+          esac
+        done < <(git diff --cached --no-renames --name-only -z)
+
+        if [ "$changed" = false ]; then
+          echo "::error::Documentation patch is empty" >&2
+          exit 1
+        fi
+
+        invalid_modes="$(git ls-files -s -- docs | awk '$1 != "100644" && $1 != "100755"')"
+        if [ -n "$invalid_modes" ]; then
+          echo "::error::Documentation patch contains links or special files" >&2
+          printf '%s\n' "$invalid_modes" >&2
+          exit 1
+        fi
+
+        git ls-files --error-unmatch docs >/dev/null
+        sha256sum "$PATCH_PATH" | awk '{ print "sha256=" $1 }' >> "$GITHUB_OUTPUT"
+      working-directory: docs-base
+    - name: Check out documentation repository for publishing
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: libgit2/www.libgit2.org
+        ref: main
+        path: www
+        ssh-key: ${{ secrets.DOCS_PUBLISH_KEY }}
+    - name: Apply and publish documentation patch
+      env:
+        EXPECTED_PATCH_SHA256: ${{ steps.validate.outputs.sha256 }}
+        PATCH_PATH: ${{ github.workspace }}/artifact/documentation.patch
+      run: |
+        set -euo pipefail
+
+        actual_sha256="$(sha256sum "$PATCH_PATH" | awk '{ print $1 }')"
+        if [ "$actual_sha256" != "$EXPECTED_PATCH_SHA256" ]; then
+          echo "::error::Documentation patch changed after validation" >&2
+          exit 1
+        fi
+
+        git apply --index --check "$PATCH_PATH"
+        git apply --index "$PATCH_PATH"
+
         DATE=$(date +"%Y-%m-%d")
 
         git config user.name 'Documentation Site Generator'
         git config user.email 'libgit2@users.noreply.github.com'
-        git add .
-        git commit -m"Documentation update ${DATE}"
-        git push origin main
-      if: steps.check.outputs.changes == 'true'
+        git commit -m "Documentation update ${DATE}"
+        git push origin HEAD:main
       working-directory: www
