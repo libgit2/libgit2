@@ -56,6 +56,26 @@ static void test_parse_invalid_diff(const char *invalid_diff)
 	git_str_dispose(&buf);
 }
 
+void test_diff_parse__patch_null_output(void)
+{
+	const char *content = PATCH_ORIGINAL_TO_CHANGE_FIRSTLINE;
+	git_diff *diff;
+	git_patch *patch;
+	git_buf buf = GIT_BUF_INIT;
+
+	cl_git_pass(diff_from_buffer(&diff, content, strlen(content)));
+	cl_assert_equal_sz(1, git_diff_num_deltas(diff));
+	cl_git_pass(git_patch_from_diff(NULL, diff, 0));
+	cl_git_fail(git_patch_from_diff(NULL, diff, 1));
+
+	cl_git_pass(git_patch_from_diff(&patch, diff, 0));
+	cl_git_pass(git_patch_to_buf(&buf, patch));
+	cl_assert_equal_s(content, buf.ptr);
+	git_buf_dispose(&buf);
+	git_patch_free(patch);
+	git_diff_free(diff);
+}
+
 void test_diff_parse__exact_rename(void)
 {
 	const char *content =
