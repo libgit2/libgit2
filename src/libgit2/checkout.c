@@ -1818,6 +1818,64 @@ static int checkout_blob(
 	return error;
 }
 
+/*
+ * Like git, skip removing a path when a leading directory is a symlink:
+ * removing it would follow the link and modify its target instead.
+ */
+static int checkout_has_symlinked_parent(
+	bool *out, checkout_data *data, const char *path)
+{
+	const char *slash;
+	struct stat st;
+	int error = 0;
+
+	*out = false;
+
+	for (slash = strchr(path, '/');
+	     slash && slash[1];
+	     slash = strchr(slash + 1, '/')) {
+		git_str_truncate(&data->target_path, data->target_len);
+
+		if ((error = git_str_put(&data->target_path,
+				path, (size_t)(slash - path))) < 0)
+			break;
+
+		data->perfdata.stat_calls++;
+
+		if (p_lstat(data->target_path.ptr, &st) < 0)
+			break;
+
+		if (S_ISLNK(st.st_mode)) {
+			*out = true;
+			break;
+		}
+
+		if (!S_ISDIR(st.st_mode))
+			break;
+	}
+
+	git_str_truncate(&data->target_path, data->target_len);
+	return error;
+}
+
+static int checkout_remove_path(
+	checkout_data *data, const char *path, uint32_t flags)
+{
+	git_str *fullpath;
+	bool symlinked;
+
+	if (checkout_has_symlinked_parent(&symlinked, data, path) < 0)
+		return -1;
+
+	if (symlinked)
+		return 0;
+
+	if (checkout_target_fullpath(&fullpath, data, NULL) < 0)
+		return -1;
+
+	return git_futils_rmdir_r(path, fullpath->ptr, flags);
+}
+
 static int checkout_remove_the_old(
 	unsigned int *actions,
 	checkout_data *data)
@@ -1826,20 +1884,16 @@ static int checkout_remove_the_old(
 	git_diff_delta *delta;
 	const char *str;
 	size_t i;
-	git_str *fullpath;
 	uint32_t flg = GIT_RMDIR_EMPTY_PARENTS |
 		GIT_RMDIR_REMOVE_FILES | GIT_RMDIR_REMOVE_BLOCKERS;
 
 	if (data->opts.checkout_strategy & GIT_CHECKOUT_SKIP_LOCKED_DIRECTORIES)
 		flg |= GIT_RMDIR_SKIP_NONEMPTY;
 
-	if (checkout_target_fullpath(&fullpath, data, NULL) < 0)
-		return -1;
-
 	git_vector_foreach(&data->diff->deltas, i, delta) {
 		if (actions[i] & CHECKOUT_ACTION__REMOVE) {
-			error = git_futils_rmdir_r(
-				delta->old_file.path, fullpath->ptr, flg);
+			error = checkout_remove_path(
+				data, delta->old_file.path, flg);
 
 			if (error < 0)
 				return error;
@@ -1857,7 +1911,7 @@ static int checkout_remove_the_old(
 	}
 
 	git_vector_foreach(&data->removes, i, str) {
-		error = git_futils_rmdir_r(str, fullpath->ptr, flg);
+		error = checkout_remove_path(data, str, flg);
 		if (error < 0)
 			return error;
 
