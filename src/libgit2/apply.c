@@ -848,6 +848,10 @@ static int apply_one(
 				post_contents.ptr, post_contents.size)) < 0)
 			goto done;
 
+		/* As in git, a patch without a mode keeps the preimage's. */
+		if (!delta->new_file.mode && delta->status != GIT_DELTA_ADDED)
+			mode = pre_filemode;
+
 		memset(&post_entry, 0, sizeof(git_index_entry));
 		post_entry.path = filename;
 		post_entry.mode = mode;

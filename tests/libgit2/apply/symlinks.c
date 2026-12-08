@@ -63,10 +63,19 @@ static void remove_link(const char *path)
 		cl_must_pass(p_unlink(path));
 }
 
+static bool path_lexists(const char *path)
+{
+	struct stat st;
+
+	return (p_lstat(path, &st) == 0);
+}
+
 void test_apply_symlinks__cleanup(void)
 {
 	/* clar cannot remove dangling directory symlinks on Windows */
 	remove_link(REPO_PATH "/h");
+	remove_link(REPO_PATH "/h2");
+	remove_link(REPO_PATH "/c");
 	remove_link(REPO_PATH "/ext");
 	remove_link(REPO_PATH "/link");
 
@@ -704,6 +713,218 @@ void test_apply_symlinks__modify_beyond_removed_link(void)
 	cl_assert(git_fs_path_islink(REPO_PATH "/h"));
 	cl_assert_equal_file("#!/bin/sh\necho pwned\n", 0,
 		REPO_PATH "/.git/hooks/post-checkout");
+}
+
+#define DIFF_RENAME_LINK \
+	"diff --git a/h b/h2\n" \
+	"similarity index 100%\n" \
+	"rename from h\n" \
+	"rename to h2\n"
+
+#define DIFF_ADD_RENAMED_HOOK \
+	"diff --git a/h2/post-checkout b/h2/post-checkout\n" \
+	"new file mode 100755\n" \
+	"index 0000000..83e1ebb\n" \
+	"--- /dev/null\n" \
+	"+++ b/h2/post-checkout\n" \
+	"@@ -0,0 +1,2 @@\n" \
+	"+#!/bin/sh\n" \
+	"+echo pwned\n"
+
+static void assert_link(const char *path, const char *expected)
+{
+	git_str target = GIT_STR_INIT;
+	char buf[64];
+	ssize_t len;
+
+	cl_assert(git_fs_path_islink(path));
+	cl_assert((len = p_readlink(path, buf, sizeof(buf))) > 0);
+	cl_git_pass(git_str_put(&target, buf, (size_t)len));
+	cl_assert_equal_s(expected, target.ptr);
+	git_str_dispose(&target);
+}
+
+static void assert_index_mode(const char *path, uint16_t mode)
+{
+	const git_index_entry *entry;
+	git_index *index;
+
+	cl_git_pass(git_repository_index(&index, repo));
+	cl_git_pass(git_index_read(index, 1));
+
+	entry = git_index_get_bypath(index, path, 0);
+
+	if (mode) {
+		cl_assert(entry != NULL);
+		cl_assert_equal_i(mode, entry->mode);
+	} else {
+		cl_assert(entry == NULL);
+	}
+
+	git_index_free(index);
+}
+
+static void assert_symlink_renamed(git_apply_location_t location)
+{
+	cl_must_pass(p_symlink(".git/hooks", REPO_PATH "/h"));
+	commit_symlink("h");
+
+	cl_git_pass(apply_buf(DIFF_RENAME_LINK, location, 0));
+
+	if (location == GIT_APPLY_LOCATION_INDEX) {
+		assert_link(REPO_PATH "/h", ".git/hooks");
+		cl_assert(!path_lexists(REPO_PATH "/h2"));
+	} else {
+		cl_assert(!path_lexists(REPO_PATH "/h"));
+		assert_link(REPO_PATH "/h2", ".git/hooks");
+	}
+
+	if (location == GIT_APPLY_LOCATION_WORKDIR) {
+		assert_index_mode("h", GIT_FILEMODE_LINK);
+		assert_index_mode("h2", 0);
+	} else {
+		assert_index_mode("h", 0);
+		assert_index_mode("h2", GIT_FILEMODE_LINK);
+	}
+}
+
+/* As in git, a rename without a mode keeps the file a symlink. */
+void test_apply_symlinks__rename_symlink_without_mode(void)
+{
+	assert_symlink_renamed(GIT_APPLY_LOCATION_WORKDIR);
+}
+
+void test_apply_symlinks__rename_symlink_without_mode_index(void)
+{
+	assert_symlink_renamed(GIT_APPLY_LOCATION_INDEX);
+}
+
+void test_apply_symlinks__rename_symlink_without_mode_both(void)
+{
+	assert_symlink_renamed(GIT_APPLY_LOCATION_BOTH);
+}
+
+static void assert_rejected_beyond_renamed_link(
+	const char *patch,
+	const char *added,
+	git_apply_location_t location)
+{
+	cl_git_fail_with(GIT_EAPPLYFAIL, apply_buf(patch, location, 0));
+	cl_assert(strstr(git_error_last()->message,
+		"beyond a symbolic link") != NULL);
+
+	cl_assert(!git_fs_path_exists(REPO_PATH "/.git/hooks/post-checkout"));
+	assert_link(REPO_PATH "/h", ".git/hooks");
+	cl_assert(!path_lexists(REPO_PATH "/h2"));
+	assert_index_mode("h", GIT_FILEMODE_LINK);
+	assert_index_mode("h2", 0);
+	assert_index_mode(added, 0);
+}
+
+static void assert_rejected_beyond_rename(const char *added,
+	const char *rename_then_add, const char *add_then_rename)
+{
+	cl_must_pass(p_symlink(".git/hooks", REPO_PATH "/h"));
+	commit_symlink("h");
+
+	assert_rejected_beyond_renamed_link(rename_then_add, added,
+		GIT_APPLY_LOCATION_WORKDIR);
+	assert_rejected_beyond_renamed_link(rename_then_add, added,
+		GIT_APPLY_LOCATION_INDEX);
+	assert_rejected_beyond_renamed_link(rename_then_add, added,
+		GIT_APPLY_LOCATION_BOTH);
+	assert_rejected_beyond_renamed_link(add_then_rename, added,
+		GIT_APPLY_LOCATION_WORKDIR);
+	assert_rejected_beyond_renamed_link(add_then_rename, added,
+		GIT_APPLY_LOCATION_INDEX);
+	assert_rejected_beyond_renamed_link(add_then_rename, added,
+		GIT_APPLY_LOCATION_BOTH);
+}
+
+/* The new name of a renamed symlink is a symlink in the postimage. */
+void test_apply_symlinks__symlink_parent_renamed_by_patch(void)
+{
+	assert_rejected_beyond_rename("h2/post-checkout",
+		DIFF_RENAME_LINK DIFF_ADD_RENAMED_HOOK,
+		DIFF_ADD_RENAMED_HOOK DIFF_RENAME_LINK);
+}
+
+/*
+ * As in git, a rename without a mode does not remove the symlink at
+ * its old name.
+ */
+void test_apply_symlinks__symlink_parent_renamed_without_mode(void)
+{
+	assert_rejected_beyond_rename("h/post-checkout",
+		DIFF_RENAME_LINK DIFF_ADD_HOOK,
+		DIFF_ADD_HOOK DIFF_RENAME_LINK);
+}
+
+#define DIFF_ADD_COPIED_HOOK \
+	"diff --git a/c/post-checkout b/c/post-checkout\n" \
+	"new file mode 100755\n" \
+	"index 0000000..83e1ebb\n" \
+	"--- /dev/null\n" \
+	"+++ b/c/post-checkout\n" \
+	"@@ -0,0 +1,2 @@\n" \
+	"+#!/bin/sh\n" \
+	"+echo pwned\n"
+
+void test_apply_symlinks__copy_symlink_without_mode(void)
+{
+	cl_must_pass(p_symlink(".git/hooks", REPO_PATH "/h"));
+	commit_symlink("h");
+
+	cl_git_pass(apply_buf(DIFF_COPY_LINK, GIT_APPLY_LOCATION_INDEX, 0));
+	assert_index_mode("h", GIT_FILEMODE_LINK);
+	assert_index_mode("c", GIT_FILEMODE_LINK);
+}
+
+void test_apply_symlinks__symlink_parent_copied_by_patch(void)
+{
+	cl_must_pass(p_symlink(".git/hooks", REPO_PATH "/h"));
+	commit_symlink("h");
+
+	cl_git_fail_with(GIT_EAPPLYFAIL, apply_buf(
+		DIFF_ADD_COPIED_HOOK DIFF_COPY_LINK,
+		GIT_APPLY_LOCATION_WORKDIR, 0));
+	cl_git_fail_with(GIT_EAPPLYFAIL, apply_buf(
+		DIFF_COPY_LINK DIFF_ADD_COPIED_HOOK,
+		GIT_APPLY_LOCATION_BOTH, 0));
+
+	cl_assert(!git_fs_path_exists(REPO_PATH "/.git/hooks/post-checkout"));
+	cl_assert(!path_lexists(REPO_PATH "/c"));
+	assert_index_mode("c/post-checkout", 0);
+}
+
+#define DIFF_MODIFY_WITHOUT_MODE \
+	"diff --git a/script b/script\n" \
+	"index 9a3e1b0..f00c965\n" \
+	"--- a/script\n" \
+	"+++ b/script\n" \
+	"@@ -1 +1 @@\n" \
+	"-echo one\n" \
+	"+echo two\n"
+
+/* As in git, a modification without a mode keeps the preimage's mode. */
+void test_apply_symlinks__modify_without_mode_keeps_mode(void)
+{
+	git_index *index;
+	git_index_entry entry;
+
+	cl_git_pass(git_repository_index(&index, repo));
+
+	memset(&entry, 0, sizeof(entry));
+	entry.path = "script";
+	entry.mode = GIT_FILEMODE_BLOB_EXECUTABLE;
+	cl_git_pass(git_index_add_from_buffer(index, &entry,
+		"echo one\n", 9));
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+
+	cl_git_pass(apply_buf(DIFF_MODIFY_WITHOUT_MODE,
+		GIT_APPLY_LOCATION_INDEX, 0));
+	assert_index_mode("script", GIT_FILEMODE_BLOB_EXECUTABLE);
 }
 
 #define DIFF_MODIFY_TRAVERSAL \
