@@ -59,6 +59,7 @@ typedef struct {
 
 	bool revalidate;
 	bool *skipped;
+	bool *from_postimage;
 	git_hashset_str links_added;
 	git_hashset_str links_removed;
 
@@ -97,6 +98,9 @@ static int apply_context_init(
 
 	ctx->skipped = git__calloc(count ? count : 1, sizeof(bool));
 	GIT_ERROR_CHECK_ALLOC(ctx->skipped);
+
+	ctx->from_postimage = git__calloc(count ? count : 1, sizeof(bool));
+	GIT_ERROR_CHECK_ALLOC(ctx->from_postimage);
 
 	/*
 	 * As in git, a symlink that the patch deletes or renames away is
@@ -179,14 +183,10 @@ static int apply_context_is_link(
 static int apply_context_check(
 	apply_context *ctx,
 	const char *path,
-	uint16_t mode,
 	bool postimage)
 {
 	const char *c;
 	int is_link;
-
-	if (!git_path_is_valid(ctx->repo, path, mode, ctx->path_flags))
-		return apply_err("invalid path '%s'", path);
 
 	for (c = strchr(path, '/'); c; c = strchr(c + 1, '/')) {
 		git_str_clear(&ctx->prefix);
@@ -215,25 +215,46 @@ static int apply_context_check(
 /*
  * Paths are validated before anything is read, so that (for example)
  * check mode does not reveal whether a file outside of the working
- * directory exists.  The preimage is always examined as it is (a
- * symlink that the patch removes is still on disk when we read); the
- * postimage paths account for symlinks that the patch creates or
- * removes.
+ * directory exists.
+ */
+static int apply_context_validate(
+	apply_context *ctx,
+	const git_diff_delta *delta)
+{
+	if (delta->status != GIT_DELTA_ADDED &&
+	    !git_path_is_valid(ctx->repo, delta->old_file.path,
+			delta->old_file.mode, ctx->path_flags))
+		return apply_err("invalid path '%s'", delta->old_file.path);
+
+	if (delta->status != GIT_DELTA_DELETED &&
+	    !git_path_is_valid(ctx->repo, delta->new_file.path,
+			delta->new_file.mode, ctx->path_flags))
+		return apply_err("invalid path '%s'", delta->new_file.path);
+
+	return 0;
+}
+
+/*
+ * A preimage that is read from the index or the working directory is
+ * examined as it is (a symlink that the patch removes is still on disk
+ * when we read); one that an earlier delta produced, and the postimage
+ * paths, account for symlinks that the patch creates or removes.
  */
 static int apply_context_check_delta(
 	apply_context *ctx,
-	const git_diff_delta *delta)
+	const git_diff_delta *delta,
+	size_t i)
 {
 	int error = 0;
 
 	if (delta->status != GIT_DELTA_ADDED &&
 	    (error = apply_context_check(ctx, delta->old_file.path,
-			delta->old_file.mode, false)) < 0)
+			ctx->from_postimage[i])) < 0)
 		return error;
 
 	if (delta->status != GIT_DELTA_DELETED &&
-	    (error = apply_context_check(ctx, delta->new_file.path,
-			delta->new_file.mode, true)) < 0)
+	    (error = apply_context_check(ctx,
+			delta->new_file.path, true)) < 0)
 		return error;
 
 	return 0;
@@ -274,7 +295,7 @@ static int apply_context_revalidate(apply_context *ctx, git_diff *diff)
 			continue;
 
 		if ((error = apply_context_check_delta(ctx,
-				git_diff_get_delta(diff, i))) < 0)
+				git_diff_get_delta(diff, i), i)) < 0)
 			return error;
 	}
 
@@ -287,6 +308,7 @@ static void apply_context_dispose(apply_context *ctx)
 	git_hashset_str_dispose(&ctx->links_added);
 	git_hashset_str_dispose(&ctx->links_removed);
 	git__free(ctx->skipped);
+	git__free(ctx->from_postimage);
 	git_str_dispose(&ctx->prefix);
 	git_str_dispose(&ctx->fullpath);
 }
@@ -738,7 +760,7 @@ static int apply_one(
 		}
 	}
 
-	if (ctx && (error = apply_context_check_delta(ctx, delta)) < 0)
+	if (ctx && (error = apply_context_validate(ctx, delta)) < 0)
 		goto done;
 
 	/*
@@ -770,6 +792,13 @@ static int apply_one(
 		} else {
 			goto done;
 		}
+	}
+
+	if (ctx) {
+		ctx->from_postimage[i] = skip_preimage;
+
+		if ((error = apply_context_check_delta(ctx, delta, i)) < 0)
+			goto done;
 	}
 
 	if (!skip_preimage && delta->status != GIT_DELTA_ADDED) {
