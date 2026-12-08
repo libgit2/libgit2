@@ -31,6 +31,10 @@ void test_rmdir__cleanup(void)
 {
 	if (git_fs_path_exists(empty_tmp_dir))
 		cl_git_pass(git_futils_rmdir_r(empty_tmp_dir, NULL, GIT_RMDIR_REMOVE_FILES));
+
+	if (git_fs_path_exists("rmdir_target"))
+		cl_git_pass(git_futils_rmdir_r("rmdir_target", NULL,
+			GIT_RMDIR_REMOVE_FILES));
 }
 
 /* make sure empty dir can be deleted recursively */
@@ -117,4 +121,24 @@ void test_rmdir__can_remove_empty_parents(void)
 	git_str_dispose(&file);
 
 	cl_git_pass(git_futils_rmdir_r(empty_tmp_dir, NULL, GIT_RMDIR_EMPTY_HIERARCHY));
+}
+
+void test_rmdir__does_not_remove_empty_parents_through_symlinks(void)
+{
+	git_str path = GIT_STR_INIT;
+
+	if (!git_fs_path_supports_symlinks(clar_sandbox_path()))
+		cl_skip();
+
+	cl_must_pass(p_mkdir("rmdir_target", 0777));
+	cl_git_pass(git_str_joinpath(&path, empty_tmp_dir, "link"));
+	cl_must_pass(p_symlink("../rmdir_target", path.ptr));
+
+	cl_git_pass(git_futils_rmdir_r("link/missing", empty_tmp_dir,
+		GIT_RMDIR_EMPTY_PARENTS));
+
+	cl_assert(git_fs_path_islink(path.ptr));
+	cl_assert(git_fs_path_isdir("rmdir_target"));
+
+	git_str_dispose(&path);
 }

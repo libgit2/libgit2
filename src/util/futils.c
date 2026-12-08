@@ -826,12 +826,38 @@ static int futils__rmdir_recurs_foreach(void *opaque, git_str *path)
 	return error;
 }
 
+static int futils__is_symlink(bool *out, const char *path)
+{
+	git_str nonslash = GIT_STR_INIT;
+	size_t len = strlen(path);
+	struct stat st;
+
+	while (len > 1 && path[len - 1] == '/')
+		len--;
+
+	if (git_str_put(&nonslash, path, len) < 0)
+		return -1;
+
+	*out = (p_lstat(nonslash.ptr, &st) == 0 && S_ISLNK(st.st_mode));
+
+	git_str_dispose(&nonslash);
+	return 0;
+}
+
 static int futils__rmdir_empty_parent(void *opaque, const char *path)
 {
 	futils__rmdir_data *data = opaque;
+	bool is_symlink = false;
 	int error = 0;
 
 	if (strlen(path) <= data->baselen)
+		error = GIT_ITEROVER;
+
+	/* rmdir("link/") may follow the link and remove its target. */
+	else if (futils__is_symlink(&is_symlink, path) < 0)
+		error = -1;
+
+	else if (is_symlink)
 		error = GIT_ITEROVER;
 
 	else if (p_rmdir(path) < 0) {
