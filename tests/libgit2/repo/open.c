@@ -881,6 +881,98 @@ void test_repo_open__can_handle_win32_unc_safe_paths(void)
 #endif
 }
 
+void test_repo_open__gitfile_rejects_nonlocal_path_until_allowlisted(void)
+{
+#ifdef GIT_WIN32
+	git_repository *repo;
+	git_str unc_gitdir = GIT_STR_INIT,
+		safe_path = GIT_STR_INIT,
+		gitlink = GIT_STR_INIT,
+		config_path = GIT_STR_INIT,
+		config_filename = GIT_STR_INIT,
+		config_data = GIT_STR_INIT;
+
+	cl_git_pass(git_libgit2_opts(GIT_OPT_SET_OWNER_VALIDATION, 1));
+
+	cl_fixture_sandbox("empty_standard_repo");
+	cl_git_pass(cl_rename(
+		"empty_standard_repo/.gitted",
+		"empty_standard_repo/.git"));
+
+	/*
+	 * Map the local repository to its administrative UNC share:
+	 *
+	 *     C:/path/to/repo/.git
+	 *     //localhost/C$/path/to/repo/.git
+	 *
+	 * This gives us a real, accessible UNC target while still exercising
+	 * the protection against touching it before safe.directory is checked.
+	 */
+	cl_git_pass(git_str_printf(
+		&unc_gitdir,
+		"//localhost/%s/%s",
+		clar_sandbox_path(),
+		"empty_standard_repo/.git"));
+
+	if (unc_gitdir.ptr[13] != ':' || unc_gitdir.ptr[14] != '/')
+		cl_skip();
+
+	unc_gitdir.ptr[13] = '$';
+
+	make_gitlink_dir("alternate", "");
+	cl_git_pass(git_str_printf(&gitlink, "gitdir: %s\n", unc_gitdir.ptr));
+	cl_git_rewritefile("alternate/.git", gitlink.ptr);
+
+	/*
+	 * The gitfile target must not be accessed until the worktree containing
+	 * the gitfile has been explicitly trusted.
+	 */
+	cl_git_fail_with(GIT_EOWNER, git_repository_open(&repo, "alternate"));
+
+	/* Retry with path we know doesn't exist to get GIT_EOWNER again (instead of no repo) */
+	git_str_clear(&gitlink);
+	cl_git_pass(git_str_printf(&gitlink, "gitdir: %s/missing_gitdir\n", unc_gitdir.ptr));
+	cl_git_rewritefile("alternate/.git", gitlink.ptr);
+	cl_git_fail_with(GIT_EOWNER, git_repository_open(&repo, "alternate"));
+
+	git_str_clear(&gitlink);
+	cl_git_pass(git_str_printf(&gitlink, "gitdir: %s\n", unc_gitdir.ptr));
+	cl_git_rewritefile("alternate/.git", gitlink.ptr);
+
+	cl_git_pass(git_fs_path_prettify(&safe_path, "alternate", NULL));
+
+	git_str_joinpath(&config_path, clar_sandbox_path(), "__global_config");
+	cl_must_pass(p_mkdir(config_path.ptr, 0777));
+	cl_git_pass(git_libgit2_opts(
+		GIT_OPT_SET_SEARCH_PATH,
+		GIT_CONFIG_LEVEL_GLOBAL,
+		config_path.ptr));
+
+	git_str_joinpath(
+		&config_filename, config_path.ptr, ".gitconfig");
+	cl_git_pass(git_str_printf(
+		&config_data,
+		"[safe]\n"
+		"\tdirectory = %s\n",
+		safe_path.ptr));
+	cl_git_rewritefile(config_filename.ptr, config_data.ptr);
+
+	cl_git_pass(git_repository_open(&repo, "alternate"));
+	cl_git_pass(git_fs_path_to_dir(&unc_gitdir));
+	cl_assert_equal_s(git_repository_path(repo), unc_gitdir.ptr);
+
+	git_repository_free(repo);
+	git_str_dispose(&unc_gitdir);
+	git_str_dispose(&safe_path);
+	git_str_dispose(&gitlink);
+	git_str_dispose(&config_path);
+	git_str_dispose(&config_filename);
+	git_str_dispose(&config_data);
+#else
+	cl_skip();
+#endif
+}
+
 void test_repo_open__can_reset_safe_directory_list(void)
 {
 	git_repository *repo;
