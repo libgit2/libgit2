@@ -323,7 +323,7 @@ void test_apply_symlinks__untracked_symlink_parent_index(void)
 	git_index_free(index);
 }
 
-#define DIFF_ADD_LINK_AND_HOOK \
+#define DIFF_ADD_LINK \
 	"diff --git a/h b/h\n" \
 	"new file mode 120000\n" \
 	"index 0000000..6f1d4f6\n" \
@@ -331,8 +331,9 @@ void test_apply_symlinks__untracked_symlink_parent_index(void)
 	"+++ b/h\n" \
 	"@@ -0,0 +1 @@\n" \
 	"+.git/hooks\n" \
-	"\\ No newline at end of file\n" \
-	DIFF_ADD_HOOK
+	"\\ No newline at end of file\n"
+
+#define DIFF_ADD_LINK_AND_HOOK DIFF_ADD_LINK DIFF_ADD_HOOK
 
 void test_apply_symlinks__symlink_parent_created_by_patch(void)
 {
@@ -479,19 +480,35 @@ static int skip_deletes(const git_diff_delta *delta, void *payload)
 	return (delta->status == GIT_DELTA_DELETED) ? 1 : 0;
 }
 
-static int apply_buf_skipping_deletes(const char *patch)
+static int skip_link_adds(const git_diff_delta *delta, void *payload)
+{
+	GIT_UNUSED(payload);
+	return (delta->status == GIT_DELTA_ADDED &&
+		delta->new_file.mode == GIT_FILEMODE_LINK) ? 1 : 0;
+}
+
+static int apply_buf_skipping(
+	const char *patch,
+	git_apply_location_t location,
+	git_apply_delta_cb skip_cb)
 {
 	git_apply_options opts = GIT_APPLY_OPTIONS_INIT;
 	git_diff *diff;
 	int error;
 
-	opts.delta_cb = skip_deletes;
+	opts.delta_cb = skip_cb;
 
 	cl_git_pass(git_diff_from_buffer(&diff, patch, strlen(patch)));
-	error = git_apply(repo, diff, GIT_APPLY_LOCATION_WORKDIR, &opts);
+	error = git_apply(repo, diff, location, &opts);
 	git_diff_free(diff);
 
 	return error;
+}
+
+static int apply_buf_skipping_deletes(const char *patch)
+{
+	return apply_buf_skipping(patch,
+		GIT_APPLY_LOCATION_WORKDIR, skip_deletes);
 }
 
 /* A symlink is not removed when the caller skips its deletion. */
@@ -515,6 +532,66 @@ void test_apply_symlinks__skipped_symlink_removal_after_add(void)
 		DIFF_ADD_HOOK DIFF_DELETE_LINK));
 	cl_assert(!git_fs_path_exists(REPO_PATH "/.git/hooks/post-checkout"));
 	cl_assert(git_fs_path_islink(REPO_PATH "/h"));
+}
+
+void test_apply_symlinks__symlink_parent_created_by_patch_after_add(void)
+{
+	cl_git_fail_with(GIT_EAPPLYFAIL, apply_buf(
+		DIFF_ADD_HOOK DIFF_ADD_LINK,
+		GIT_APPLY_LOCATION_WORKDIR, 0));
+	cl_assert(!git_fs_path_exists(REPO_PATH "/.git/hooks/post-checkout"));
+	cl_assert(!git_fs_path_exists(REPO_PATH "/h"));
+}
+
+static void assert_skipped_symlink_addition(
+	const char *patch,
+	git_apply_location_t location)
+{
+	git_index *index;
+
+	cl_git_pass(apply_buf_skipping(patch, location, skip_link_adds));
+	cl_assert(!git_fs_path_exists(REPO_PATH "/.git/hooks/post-checkout"));
+
+	cl_git_pass(git_repository_index(&index, repo));
+	cl_git_pass(git_index_read(index, 1));
+	cl_assert(git_index_get_bypath(index, "h", 0) == NULL);
+
+	cl_assert_equal_b(location != GIT_APPLY_LOCATION_WORKDIR,
+		git_index_get_bypath(index, "h/post-checkout", 0) != NULL);
+
+	if (location == GIT_APPLY_LOCATION_INDEX) {
+		cl_assert(!git_fs_path_exists(REPO_PATH "/h"));
+	} else {
+		cl_assert(!git_fs_path_islink(REPO_PATH "/h"));
+		cl_assert(git_fs_path_isfile(REPO_PATH "/h/post-checkout"));
+	}
+
+	git_index_free(index);
+}
+
+/* A symlink is not created when the caller skips its addition. */
+void test_apply_symlinks__skipped_symlink_addition(void)
+{
+	assert_skipped_symlink_addition(DIFF_ADD_LINK_AND_HOOK,
+		GIT_APPLY_LOCATION_WORKDIR);
+}
+
+void test_apply_symlinks__skipped_symlink_addition_after_add(void)
+{
+	assert_skipped_symlink_addition(DIFF_ADD_HOOK DIFF_ADD_LINK,
+		GIT_APPLY_LOCATION_WORKDIR);
+}
+
+void test_apply_symlinks__skipped_symlink_addition_index(void)
+{
+	assert_skipped_symlink_addition(DIFF_ADD_LINK_AND_HOOK,
+		GIT_APPLY_LOCATION_INDEX);
+}
+
+void test_apply_symlinks__skipped_symlink_addition_both(void)
+{
+	assert_skipped_symlink_addition(DIFF_ADD_HOOK DIFF_ADD_LINK,
+		GIT_APPLY_LOCATION_BOTH);
 }
 
 #define DIFF_MODIFY_TRAVERSAL \
