@@ -244,10 +244,10 @@ void test_posix__open_rejects_fifo(void)
 
 	cl_assert(mkfifo("fifo", 0777) == 0);
 
-	cl_git_fail(fd = p_open("fifo", O_RDONLY));
+	cl_must_fail(fd = p_open("fifo", O_RDONLY));
 	cl_assert_equal_i(ENXIO, errno);
 
-	cl_git_fail(fd = p_open("fifo", O_WRONLY));
+	cl_must_fail(fd = p_open("fifo", O_WRONLY));
 	cl_assert_equal_i(ENXIO, errno);
 
 	cl_must_pass(p_unlink("fifo"));
