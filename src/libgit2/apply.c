@@ -66,8 +66,6 @@ typedef struct {
 	git_str fullpath;
 } apply_context;
 
-static int apply_context_add_link(apply_context *ctx, const char *path);
-
 static int apply_context_init(
 	apply_context *ctx,
 	git_repository *repo,
@@ -103,7 +101,8 @@ static int apply_context_init(
 	/*
 	 * As in git, a symlink that the patch deletes or renames away is
 	 * no longer an obstacle; one that the patch creates (or keeps)
-	 * is.
+	 * is.  Created symlinks are recorded as their deltas are applied,
+	 * so that a delta that the caller skips does not count.
 	 */
 	for (i = 0; i < count; i++) {
 		delta = git_diff_get_delta(diff, i);
@@ -113,12 +112,6 @@ static int apply_context_init(
 		    delta->old_file.mode == GIT_FILEMODE_LINK &&
 		    (error = git_hashset_str_add(&ctx->links_removed,
 				delta->old_file.path)) < 0)
-			return error;
-
-		if (delta->status != GIT_DELTA_DELETED &&
-		    delta->new_file.mode == GIT_FILEMODE_LINK &&
-		    (error = apply_context_add_link(ctx,
-				(void *)delta->new_file.path)) < 0)
 			return error;
 	}
 
@@ -833,6 +826,11 @@ static int apply_one(
 		git_oid_cpy(&post_entry.id, &post_id);
 
 		if ((error = git_index_add(postimage, &post_entry)) < 0)
+			goto done;
+
+		if (ctx && mode == GIT_FILEMODE_LINK &&
+		    (error = apply_context_add_link(ctx,
+				delta->new_file.path)) < 0)
 			goto done;
 	}
 
