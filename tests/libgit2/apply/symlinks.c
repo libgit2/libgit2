@@ -594,6 +594,108 @@ void test_apply_symlinks__skipped_symlink_addition_both(void)
 		GIT_APPLY_LOCATION_BOTH);
 }
 
+#define DIFF_MODIFY_HOOK \
+	"diff --git a/h/post-checkout b/h/post-checkout\n" \
+	"index 83e1ebb..6a1b2c3 100755\n" \
+	"--- a/h/post-checkout\n" \
+	"+++ b/h/post-checkout\n" \
+	"@@ -1,2 +1,2 @@\n" \
+	" #!/bin/sh\n" \
+	"-echo pwned\n" \
+	"+echo changed\n"
+
+static void assert_modified_after_link_removed(
+	const char *patch,
+	git_apply_location_t location)
+{
+	git_index *index;
+
+	cl_must_pass(p_symlink(".git/hooks", REPO_PATH "/h"));
+	commit_symlink("h");
+
+	cl_git_pass(apply_buf(patch, location, 0));
+	cl_assert(!git_fs_path_exists(REPO_PATH "/.git/hooks/post-checkout"));
+
+	cl_git_pass(git_repository_index(&index, repo));
+	cl_git_pass(git_index_read(index, 1));
+
+	if (location == GIT_APPLY_LOCATION_WORKDIR) {
+		cl_assert(git_index_get_bypath(index, "h", 0) != NULL);
+	} else {
+		cl_assert(git_index_get_bypath(index, "h", 0) == NULL);
+		cl_assert(git_index_get_bypath(index,
+			"h/post-checkout", 0) != NULL);
+	}
+
+	if (location == GIT_APPLY_LOCATION_INDEX) {
+		cl_assert(git_fs_path_islink(REPO_PATH "/h"));
+	} else {
+		cl_assert(!git_fs_path_islink(REPO_PATH "/h"));
+		cl_assert_equal_file("#!/bin/sh\necho changed\n", 0,
+			REPO_PATH "/h/post-checkout");
+	}
+
+	git_index_free(index);
+}
+
+/*
+ * As in git, a file that the patch adds beyond a symlink that it
+ * removes can be modified by a later delta of the same patch.
+ */
+void test_apply_symlinks__modify_file_added_after_link_removed(void)
+{
+	assert_modified_after_link_removed(
+		DIFF_DELETE_LINK DIFF_ADD_HOOK DIFF_MODIFY_HOOK,
+		GIT_APPLY_LOCATION_WORKDIR);
+}
+
+void test_apply_symlinks__modify_file_added_before_link_removed(void)
+{
+	assert_modified_after_link_removed(
+		DIFF_ADD_HOOK DIFF_DELETE_LINK DIFF_MODIFY_HOOK,
+		GIT_APPLY_LOCATION_WORKDIR);
+}
+
+void test_apply_symlinks__modify_file_added_after_link_removed_index(void)
+{
+	assert_modified_after_link_removed(
+		DIFF_DELETE_LINK DIFF_ADD_HOOK DIFF_MODIFY_HOOK,
+		GIT_APPLY_LOCATION_INDEX);
+}
+
+void test_apply_symlinks__modify_file_added_after_link_removed_both(void)
+{
+	assert_modified_after_link_removed(
+		DIFF_DELETE_LINK DIFF_ADD_HOOK DIFF_MODIFY_HOOK,
+		GIT_APPLY_LOCATION_BOTH);
+}
+
+/* A file that the patch does not add is still read beyond the link. */
+void test_apply_symlinks__modify_beyond_removed_link(void)
+{
+	cl_git_mkfile(REPO_PATH "/.git/hooks/post-checkout",
+		"#!/bin/sh\necho pwned\n");
+	cl_must_pass(p_symlink(".git/hooks", REPO_PATH "/h"));
+	commit_symlink("h");
+
+	cl_git_fail_with(GIT_EAPPLYFAIL, apply_buf(
+		DIFF_DELETE_LINK DIFF_MODIFY_HOOK,
+		GIT_APPLY_LOCATION_WORKDIR, GIT_APPLY_CHECK));
+	cl_assert(strstr(git_error_last()->message,
+		"reading from 'h/post-checkout' beyond a symbolic") != NULL);
+
+	cl_git_fail_with(GIT_EAPPLYFAIL, apply_buf(
+		DIFF_DELETE_LINK DIFF_MODIFY_HOOK,
+		GIT_APPLY_LOCATION_WORKDIR, 0));
+	cl_git_fail_with(GIT_EAPPLYFAIL, apply_buf(
+		DIFF_DELETE_LINK DIFF_MODIFY_HOOK,
+		GIT_APPLY_LOCATION_BOTH, 0));
+
+	cl_assert(git_fs_path_islink(REPO_PATH "/h"));
+	cl_assert_equal_file("#!/bin/sh\necho pwned\n", 0,
+		REPO_PATH "/.git/hooks/post-checkout");
+}
+
 #define DIFF_MODIFY_TRAVERSAL \
 	"diff --git a/../outside/secret.txt b/../outside/secret.txt\n" \
 	"index 1d6a8d1..4bd6dc2 100644\n" \
