@@ -379,6 +379,12 @@ on_error:
 	return error;
 }
 
+static bool spec_is_up_to_date(const push_spec *spec)
+{
+	return !git_oid_is_zero(&spec->loid) &&
+	       git_oid_equal(&spec->loid, &spec->roid);
+}
+
 static int add_update(git_push *push, push_spec *spec)
 {
 	git_push_update *u = git__calloc(1, sizeof(git_push_update));
@@ -429,18 +435,90 @@ static int calculate_work(git_push *push)
 			}
 		}
 
-		if (add_update(push, spec) < 0)
+		/* Up-to-date refs are not sent, so don't announce them */
+		if (!spec_is_up_to_date(spec) && add_update(push, spec) < 0)
 			return -1;
 	}
 
 	return 0;
 }
 
+/*
+ * Move the specs whose remote ref already points at the local object
+ * out of `push->specs`, so that the transport doesn't send them. Like
+ * git, we don't send an update command for a ref that is up to date:
+ * the server would treat it as a push that changes nothing (running
+ * hooks and, for some servers, reporting it as a forced update).
+ */
+static int remove_up_to_date_specs(git_vector *up_to_date, git_push *push)
+{
+	push_spec *spec;
+	size_t i;
+
+	git_vector_rforeach(&push->specs, i, spec) {
+		if (!spec_is_up_to_date(spec))
+			continue;
+
+		if (git_vector_insert(up_to_date, spec) < 0)
+			return -1;
+
+		git_vector_remove(&push->specs, i);
+	}
+
+	return 0;
+}
+
+static int add_up_to_date_status(git_push *push, push_spec *spec)
+{
+	push_status *status = git__calloc(1, sizeof(push_status));
+	GIT_ERROR_CHECK_ALLOC(status);
+
+	status->ok = true;
+	status->ref = git__strdup(spec->refspec.dst);
+
+	if (!status->ref || git_vector_insert(&push->status, status) < 0) {
+		git_push_status_free(status);
+		return -1;
+	}
+
+	return 0;
+}
+
+/*
+ * Put the up-to-date specs back into `push->specs`. If the push
+ * succeeded, also report them as successful updates, so that their
+ * remote-tracking refs get updated and the callbacks see them.
+ */
+static int restore_up_to_date_specs(
+	git_push *push,
+	git_vector *up_to_date,
+	bool add_status)
+{
+	push_spec *spec;
+	size_t i;
+	int error = 0;
+
+	git_vector_foreach(up_to_date, i, spec) {
+		if (git_vector_insert(&push->specs, spec) < 0) {
+			free_refspec(spec);
+			error = -1;
+			continue;
+		}
+
+		if (add_status && !error)
+			error = add_up_to_date_status(push, spec);
+	}
+
+	git_vector_clear(up_to_date);
+	return error;
+}
+
 static int do_push(git_push *push)
 {
-	int error = 0;
+	int error = 0, restore_error;
 	git_transport *transport = push->remote->transport;
 	git_remote_callbacks *callbacks = &push->callbacks;
+	git_vector up_to_date = GIT_VECTOR_INIT;
 
 	if (!transport->push) {
 		git_error_set(GIT_ERROR_NET, "remote transport doesn't support push");
@@ -463,7 +541,8 @@ static int do_push(git_push *push)
 		if ((error = git_packbuilder_set_callbacks(push->pb, callbacks->pack_progress, callbacks->payload)) < 0)
 			goto on_error;
 
-	if ((error = calculate_work(push)) < 0)
+	if ((error = calculate_work(push)) < 0 ||
+	    (error = remove_up_to_date_specs(&up_to_date, push)) < 0)
 		goto on_error;
 
 	if (callbacks && callbacks->push_negotiation) {
@@ -487,6 +566,11 @@ static int do_push(git_push *push)
 		goto on_error;
 
 on_error:
+	restore_error = restore_up_to_date_specs(push, &up_to_date, !error);
+	if (!error)
+		error = restore_error;
+
+	git_vector_dispose(&up_to_date);
 	git_packbuilder_free(push->pb);
 	return error;
 }
