@@ -850,7 +850,13 @@ static int gen_pktline(git_str *buf, git_push *push)
 		git_str_putc(buf, '\n');
 	}
 
-	if (git_vector_length(&push->remote_push_options) > 0) {
+	/*
+	 * Push options follow the commands, and the capability is sent with
+	 * the first command. With no commands the server stops reading at
+	 * the flush, so don't send them.
+	 */
+	if (git_vector_length(&push->specs) > 0 &&
+	    git_vector_length(&push->remote_push_options) > 0) {
 		git_str_printf(buf, "0000");
 		git_vector_foreach(&push->remote_push_options, i, option) {
 			git_str_printf(buf, "%04"PRIxZ"%s", strlen(option) + 4 , option);

@@ -829,11 +829,17 @@ void test_online_push__force(void)
 		NULL);
 }
 
+/*
+ * Push b1 and check the options that the server's hook received. A ref
+ * that is already up to date is not sent and the hooks would not run,
+ * so delete b1 from the remote afterwards.
+ */
 static void push_option_test(git_strarray given_options, const char *expected_option)
 {
 	const char *specs[] = { "refs/heads/b1:refs/heads/b1" };
 	push_status exp_stats[] = { { "refs/heads/b1", 1 } };
 	expected_ref exp_refs[] = { { "refs/heads/b1", &_oid_b1 } };
+	const char *specs_del[] = { ":refs/heads/b1" };
 	git_str push_options_path = GIT_STR_INIT;
 	git_str push_options_result = GIT_STR_INIT;
 	char *options[16];
@@ -852,6 +858,7 @@ static void push_option_test(git_strarray given_options, const char *expected_op
 	for (i = 0; i < given_options.count; i++)
 		options[i + 1] = given_options.strings[i];
 
+	record_callbacks_data_clear(&_record_cbs_data);
 	do_push(specs, ARRAY_SIZE(specs),
 		exp_stats, ARRAY_SIZE(exp_stats),
 		exp_refs, ARRAY_SIZE(exp_refs),
@@ -864,6 +871,13 @@ static void push_option_test(git_strarray given_options, const char *expected_op
 	cl_assert_equal_s(expected_option, git_str_cstr(&push_options_result));
 	git_str_dispose(&push_options_result);
 	git_str_dispose(&push_options_path);
+
+	record_callbacks_data_clear(&_record_cbs_data);
+	do_push(specs_del, ARRAY_SIZE(specs_del),
+		exp_stats, ARRAY_SIZE(exp_stats),
+		NULL, 0,
+		0, 0, 0,
+		NULL);
 }
 
 void test_online_push__options(void)
@@ -884,6 +898,32 @@ void test_online_push__options(void)
 	push_option_test(push_options_test_2, "test_stringanother arg?");
 	push_option_test(push_options_test_3, "👨🏿‍💻 but can it do unicode? 🇺🇦");
 	push_option_test(push_options_test_4, "\0\0\0");
+}
+
+/* Push options are not sent when every ref is up to date */
+void test_online_push__options_up_to_date(void)
+{
+	const char *specs[] = { "refs/heads/b1:refs/heads/b1" };
+	push_status exp_stats[] = { { "refs/heads/b1", 1 } };
+	expected_ref exp_refs[] = { { "refs/heads/b1", &_oid_b1 } };
+	char *options[] = { "test_string" };
+	git_strarray push_options = { options, 1 };
+
+	if (!_remote_push_options)
+		cl_skip();
+
+	do_push(specs, ARRAY_SIZE(specs),
+		exp_stats, ARRAY_SIZE(exp_stats),
+		exp_refs, ARRAY_SIZE(exp_refs),
+		0, 1, 1,
+		NULL);
+
+	record_callbacks_data_clear(&_record_cbs_data);
+	do_push(specs, ARRAY_SIZE(specs),
+		exp_stats, ARRAY_SIZE(exp_stats),
+		exp_refs, ARRAY_SIZE(exp_refs),
+		0, 0, 0,
+		&push_options);
 }
 
 void test_online_push__delete(void)
