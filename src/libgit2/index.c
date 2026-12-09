@@ -45,6 +45,7 @@ static const unsigned int INDEX_HEADER_SIG = 0x44495243;
 static const char INDEX_EXT_TREECACHE_SIG[] = {'T', 'R', 'E', 'E'};
 static const char INDEX_EXT_UNMERGED_SIG[] = {'R', 'E', 'U', 'C'};
 static const char INDEX_EXT_CONFLICT_NAME_SIG[] = {'N', 'A', 'M', 'E'};
+static const char INDEX_EXT_SPARSE_DIRECTORY_SIG[] = {'s', 'd', 'i', 'r'};
 
 #define INDEX_OWNER(idx) ((git_repository *)(GIT_REFCOUNT_OWNER(idx)))
 
@@ -427,10 +428,11 @@ int git_index_options_init(git_index_options *opts, unsigned int version)
 	return 0;
 }
 
-int git_index_open_ext(
+static int index_open_ext_internal(
 	git_index **index_out,
 	const char *index_path,
-	const git_index_options *opts)
+	const git_index_options *opts,
+	git_repository *repo)
 {
 	git_index *index;
 	int error = -1;
@@ -443,6 +445,7 @@ int git_index_open_ext(
 
 	index = git__calloc(1, sizeof(git_index));
 	GIT_ERROR_CHECK_ALLOC(index);
+	GIT_REFCOUNT_OWN(index, repo);
 
 	index->oid_type = opts && opts->oid_type ?  opts->oid_type :
 		GIT_OID_DEFAULT;
@@ -482,9 +485,28 @@ int git_index_open_ext(
 	return 0;
 
 fail:
+	GIT_REFCOUNT_OWN(index, NULL);
 	git_pool_clear(&index->tree_pool);
 	git_index_free(index);
 	return error;
+}
+
+int git_index_open_ext(
+	git_index **index_out,
+	const char *index_path,
+	const git_index_options *opts)
+{
+	return index_open_ext_internal(index_out, index_path, opts, NULL);
+}
+
+int git_index__open_ext_for_repo(
+	git_index **index_out,
+	const char *index_path,
+	const git_index_options *opts,
+	git_repository *repo)
+{
+	GIT_ASSERT_ARG(repo);
+	return index_open_ext_internal(index_out, index_path, opts, repo);
 }
 
 int git_index_open(git_index **index_out, const char *index_path)
@@ -582,6 +604,7 @@ int git_index_clear(git_index *index)
 	GIT_ASSERT_ARG(index);
 
 	index->dirty = 1;
+	index->sparse = 0;
 	index->tree = NULL;
 	git_pool_clear(&index->tree_pool);
 
@@ -2835,6 +2858,13 @@ static int read_extension(size_t *read_len, git_index *index, size_t checksum_si
 
 			git_vector_insert_sorted(&index->extensions, ext, extension_ondup);
 		}
+	} else if (memcmp(dest.signature, INDEX_EXT_SPARSE_DIRECTORY_SIG, 4) == 0) {
+		if (index->sparse)
+			return index_error_invalid("duplicate sparse index extension");
+		if (dest.extension_size != 0)
+			return index_error_invalid("invalid sparse index extension");
+
+		index->sparse = 1;
 	} else {
 		/* we cannot handle non-ignorable extensions */
 		git_error_set(GIT_ERROR_INDEX, "unsupported mandatory extension: '%.4s'", dest.signature);
@@ -2844,6 +2874,169 @@ static int read_extension(size_t *read_len, git_index *index, size_t checksum_si
 	*read_len = total_size;
 
 	return 0;
+}
+
+typedef struct sparse_directory_expand_data {
+	git_index *index;
+	git_vector *entries;
+	const char *prefix;
+} sparse_directory_expand_data;
+
+static int expand_sparse_directory_cb(
+	const char *root,
+	const git_tree_entry *tree_entry,
+	void *payload)
+{
+	sparse_directory_expand_data *data = payload;
+	git_index_entry *entry = NULL;
+	git_str relative_path = GIT_STR_INIT;
+	git_str full_path = GIT_STR_INIT;
+	int error = -1;
+
+	if (git_tree_entry__is_tree(tree_entry))
+		return 0;
+
+	if (git_str_joinpath(&relative_path, root, tree_entry->filename) < 0 ||
+	    git_str_joinpath(&full_path, data->prefix, relative_path.ptr) < 0 ||
+	    index_entry_create(&entry, INDEX_OWNER(data->index), full_path.ptr, NULL, false) < 0)
+		goto done;
+
+	entry->mode = tree_entry->attr;
+	git_oid_cpy(&entry->id, git_tree_entry_id(tree_entry));
+	entry->flags_extended = GIT_INDEX_ENTRY_SKIP_WORKTREE;
+	index_entry_adjust_namemask(entry, full_path.size);
+
+	if (git_vector_insert(data->entries, entry) < 0)
+		goto done;
+
+	entry = NULL;
+	error = 0;
+
+done:
+	git_str_dispose(&relative_path);
+	git_str_dispose(&full_path);
+	index_entry_free(entry);
+	return error;
+}
+
+static int index_expand_sparse_directories(git_index *index)
+{
+	git_repository *repo = INDEX_OWNER(index);
+	git_vector expanded_entries = GIT_VECTOR_INIT;
+	git_index_entrymap expanded_map = GIT_INDEX_ENTRYMAP_INIT;
+	git_index_entry *entry, *expanded_entry;
+	git_tree *tree = NULL;
+	struct index_extension *ext;
+	size_t i, path_len;
+	bool has_sparse_directories = false;
+	int error = 0;
+
+	git_vector_foreach(&index->entries, i, entry) {
+		if (entry->mode != GIT_FILEMODE_TREE)
+			continue;
+
+		has_sparse_directories = true;
+
+		if (!index->sparse) {
+			error = index_error_invalid(
+				"sparse directory entry is missing the 'sdir' extension");
+			goto done;
+		}
+
+		path_len = strlen(entry->path);
+		if (git_index_entry_stage(entry) != 0 ||
+		    entry->flags_extended != GIT_INDEX_ENTRY_SKIP_WORKTREE ||
+		    path_len == 0 || entry->path[path_len - 1] != '/') {
+			error = index_error_invalid("invalid sparse directory entry");
+			goto done;
+		}
+	}
+
+	if (!has_sparse_directories) {
+		index->sparse = 0;
+		return 0;
+	}
+
+	if (!repo) {
+		git_error_set(GIT_ERROR_INDEX,
+			"cannot expand sparse index without a repository");
+		error = -1;
+		goto done;
+	}
+
+	expanded_map.ignore_case = index->entries_map.ignore_case;
+	git_vector_set_cmp(&expanded_entries, index->entries._cmp);
+
+	git_vector_foreach(&index->entries, i, entry) {
+		if (entry->mode != GIT_FILEMODE_TREE) {
+			if ((error = index_entry_dup(&expanded_entry, index, entry)) < 0)
+				goto done;
+			if (git_vector_insert(&expanded_entries, expanded_entry) < 0) {
+				index_entry_free(expanded_entry);
+				error = -1;
+				goto done;
+			}
+			continue;
+		}
+
+		if ((error = git_tree_lookup(&tree, repo, &entry->id)) < 0)
+			goto done;
+
+		{
+			sparse_directory_expand_data data;
+			data.index = index;
+			data.entries = &expanded_entries;
+			data.prefix = entry->path;
+
+			error = git_tree_walk(tree, GIT_TREEWALK_POST,
+				expand_sparse_directory_cb, &data);
+		}
+
+		git_tree_free(tree);
+		tree = NULL;
+		if (error < 0)
+			goto done;
+	}
+
+	git_vector_sort(&expanded_entries);
+
+	if ((error = git_index_entrymap_resize(&expanded_map, expanded_entries.length)) < 0)
+		goto done;
+
+	git_vector_foreach(&expanded_entries, i, entry) {
+		if ((error = git_index_entrymap_put(&expanded_map, entry)) < 0)
+			goto done;
+	}
+
+	/* The cached tree and unknown optional extensions may describe the sparse
+	 * representation, so discard them after expanding the index. */
+	index->tree = NULL;
+	git_pool_clear(&index->tree_pool);
+	git_vector_foreach(&index->extensions, i, ext)
+		git__free(ext);
+	git_vector_clear(&index->extensions);
+
+	git_index_entrymap_swap(&index->entries_map, &expanded_map);
+	git_index_entrymap_dispose(&expanded_map);
+
+	git_vector_foreach(&index->entries, i, entry)
+		index_entry_free(entry);
+	git_vector_dispose(&index->entries);
+	git_vector_swap(&index->entries, &expanded_entries);
+
+	index->sparse = 0;
+
+ done:
+	git_tree_free(tree);
+
+	if (error < 0) {
+		git_index_entrymap_dispose(&expanded_map);
+		git_vector_foreach(&expanded_entries, i, entry)
+			index_entry_free(entry);
+	}
+
+	git_vector_dispose(&expanded_entries);
+	return error;
 }
 
 static int parse_index(git_index *index, const char *buffer, size_t buffer_size)
@@ -2953,6 +3146,9 @@ static int parse_index(git_index *index, const char *buffer, size_t buffer_size)
 	}
 
 	memcpy(index->checksum, checksum, checksum_size);
+
+	if ((error = index_expand_sparse_directories(index)) < 0)
+		goto done;
 
 #undef seek_forward
 

@@ -1210,6 +1210,13 @@ static int handle_unmatched_old_item(
 	git_delta_t delta_type = GIT_DELTA_DELETED;
 	int error;
 
+	/* A skip-worktree entry may legitimately be absent from the workdir. */
+	if (info->old_iter->type == GIT_ITERATOR_INDEX &&
+	    info->new_iter->type == GIT_ITERATOR_WORKDIR &&
+	    !git_index_entry_is_conflict(info->oitem) &&
+	    (info->oitem->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0)
+		return iterator_advance(&info->oitem, info->old_iter);
+
 	/* update delta_type if this item is conflicted */
 	if (git_index_entry_is_conflict(info->oitem))
 		delta_type = GIT_DELTA_CONFLICTED;
