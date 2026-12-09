@@ -379,6 +379,12 @@ on_error:
 	return error;
 }
 
+static bool spec_is_up_to_date(const push_spec *spec)
+{
+	return !git_oid_is_zero(&spec->loid) &&
+	       git_oid_equal(&spec->loid, &spec->roid);
+}
+
 static int add_update(git_push *push, push_spec *spec)
 {
 	git_push_update *u = git__calloc(1, sizeof(git_push_update));
@@ -429,18 +435,116 @@ static int calculate_work(git_push *push)
 			}
 		}
 
-		if (add_update(push, spec) < 0)
+		/* Up-to-date refs are not sent, so don't announce them */
+		if (!spec_is_up_to_date(spec) && add_update(push, spec) < 0)
 			return -1;
 	}
 
 	return 0;
 }
 
+/*
+ * Take the specs whose remote ref already points at the local object
+ * out of `push->specs`, so that the transport doesn't send them. Like
+ * git, we don't send an update command for a ref that is up to date:
+ * the server would treat it as a push that changes nothing (running
+ * hooks and, for some servers, reporting it as a forced update).
+ *
+ * `all_specs` keeps every spec, in refspec order, so that they can be
+ * put back afterwards.
+ */
+static int remove_up_to_date_specs(git_vector *all_specs, git_push *push)
+{
+	push_spec *spec;
+	size_t i;
+
+	if (git_vector_dup(all_specs, &push->specs, NULL) < 0)
+		return -1;
+
+	git_vector_rforeach(&push->specs, i, spec) {
+		if (spec_is_up_to_date(spec))
+			git_vector_remove(&push->specs, i);
+	}
+
+	return 0;
+}
+
+static int add_up_to_date_status(
+	git_push *push,
+	push_spec *spec,
+	size_t idx)
+{
+	push_status *status = git__calloc(1, sizeof(push_status));
+	GIT_ERROR_CHECK_ALLOC(status);
+
+	status->ok = true;
+	status->ref = git__strdup(spec->refspec.dst);
+
+	if (!status->ref ||
+	    git_vector_insert_null(&push->status, idx, 1) < 0) {
+		git_push_status_free(status);
+		return -1;
+	}
+
+	git_vector_set(NULL, &push->status, idx, status);
+	git_vector_set_sorted(&push->status, push->status.length <= 1);
+	return 0;
+}
+
+/*
+ * Put every spec back into `push->specs`, in refspec order. If the push
+ * succeeded, also report the up-to-date ones as successful updates, so
+ * that their remote-tracking refs get updated and the callbacks see
+ * them.
+ *
+ * Keep the order that the transport would have reported had they been
+ * sent: the local transport reports in refspec order, and the smart
+ * transport sorts the statuses by ref name.
+ */
+static int restore_up_to_date_specs(
+	git_push *push,
+	git_vector *all_specs,
+	bool add_status)
+{
+	bool sorted = git_vector_is_sorted(&push->status);
+	push_spec *spec;
+	size_t i;
+	int error;
+
+	/* We failed before any spec was taken out */
+	if (!all_specs->contents)
+		return 0;
+
+	git_vector_swap(&push->specs, all_specs);
+
+	if (!add_status)
+		return 0;
+
+	/*
+	 * In refspec order, status `i` belongs to spec `i`, so put each
+	 * new status at the position of its spec.
+	 */
+	git_vector_foreach(&push->specs, i, spec) {
+		if (!spec_is_up_to_date(spec))
+			continue;
+
+		if ((error = add_up_to_date_status(push, spec,
+				min(i, push->status.length))) < 0)
+			return error;
+	}
+
+	if (sorted)
+		git_vector_sort(&push->status);
+
+	return 0;
+}
+
 static int do_push(git_push *push)
 {
-	int error = 0;
+	int error = 0, restore_error;
 	git_transport *transport = push->remote->transport;
 	git_remote_callbacks *callbacks = &push->callbacks;
+	git_vector all_specs = GIT_VECTOR_INIT;
 
 	if (!transport->push) {
 		git_error_set(GIT_ERROR_NET, "remote transport doesn't support push");
@@ -463,7 +567,8 @@ static int do_push(git_push *push)
 		if ((error = git_packbuilder_set_callbacks(push->pb, callbacks->pack_progress, callbacks->payload)) < 0)
 			goto on_error;
 
-	if ((error = calculate_work(push)) < 0)
+	if ((error = calculate_work(push)) < 0 ||
+	    (error = remove_up_to_date_specs(&all_specs, push)) < 0)
 		goto on_error;
 
 	if (callbacks && callbacks->push_negotiation) {
@@ -487,6 +592,11 @@ static int do_push(git_push *push)
 		goto on_error;
 
 on_error:
+	restore_error = restore_up_to_date_specs(push, &all_specs, !error);
+	if (!error)
+		error = restore_error;
+
+	git_vector_dispose(&all_specs);
 	git_packbuilder_free(push->pb);
 	return error;
 }

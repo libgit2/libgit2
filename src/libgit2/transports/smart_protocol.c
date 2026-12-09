@@ -850,7 +850,13 @@ static int gen_pktline(git_str *buf, git_push *push)
 		git_str_putc(buf, '\n');
 	}
 
-	if (git_vector_length(&push->remote_push_options) > 0) {
+	/*
+	 * Push options follow the commands, and the capability is sent with
+	 * the first command. With no commands the server stops reading at
+	 * the flush, so don't send them.
+	 */
+	if (git_vector_length(&push->specs) > 0 &&
+	    git_vector_length(&push->remote_push_options) > 0) {
 		git_str_printf(buf, "0000");
 		git_vector_foreach(&push->remote_push_options, i, option) {
 			git_str_printf(buf, "%04"PRIxZ"%s", strlen(option) + 4 , option);
@@ -1218,6 +1224,18 @@ int git_smart__push(git_transport *transport, git_push *push)
 	}
 }
 #endif
+
+	/*
+	 * With no commands there is nothing to send. Like git, don't make
+	 * a request at all over a stateless (HTTP) connection: we would
+	 * start a POST and never read its response. Over a stateful
+	 * connection, still send the flush so that the server stops
+	 * waiting for commands.
+	 */
+	if (!push->specs.length && t->rpc) {
+		push->unpack_ok = 1;
+		return 0;
+	}
 
 	/*
 	 * Figure out if we need to send a packfile; which is in all
