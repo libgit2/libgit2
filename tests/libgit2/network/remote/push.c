@@ -222,3 +222,48 @@ void test_network_remote_push__only_refs_that_are_not_up_to_date_are_sent(void)
 	cl_git_pass(git_reference_name_to_id(&copy_id, _repo, "refs/heads/master-copy"));
 	cl_assert_equal_oid(&master_id, &copy_id);
 }
+
+struct recorded_refnames {
+	char *names[8];
+	size_t count;
+};
+
+static int record_update_reference_cb(const char *refname, const char *status, void *payload)
+{
+	struct recorded_refnames *recorded = payload;
+
+	cl_assert_equal_p(NULL, status);
+	cl_assert(recorded->count < ARRAY_SIZE(recorded->names));
+	recorded->names[recorded->count++] = git__strdup(refname);
+
+	return 0;
+}
+
+void test_network_remote_push__up_to_date_ref_keeps_its_place(void)
+{
+	git_push_options opts = GIT_PUSH_OPTIONS_INIT;
+	struct recorded_refnames recorded = {{0}};
+	git_oid master_id;
+	char *refspec_strings[] = {
+		"refs/heads/master:refs/heads/zz",
+		"refs/heads/master",
+		"refs/heads/master:refs/heads/aa",
+	};
+	const git_strarray refspecs = { refspec_strings, 3 };
+	size_t i;
+
+	setup_up_to_date_master(&master_id);
+
+	opts.callbacks.push_update_reference = record_update_reference_cb;
+	opts.callbacks.payload = &recorded;
+	cl_git_pass(git_remote_push(_remote, &refspecs, &opts));
+
+	/* The local transport reports the refs in refspec order */
+	cl_assert_equal_i(3, recorded.count);
+	cl_assert_equal_s("refs/heads/zz", recorded.names[0]);
+	cl_assert_equal_s("refs/heads/master", recorded.names[1]);
+	cl_assert_equal_s("refs/heads/aa", recorded.names[2]);
+
+	for (i = 0; i < recorded.count; i++)
+		git__free(recorded.names[i]);
+}

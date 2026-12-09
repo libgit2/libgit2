@@ -1226,6 +1226,18 @@ int git_smart__push(git_transport *transport, git_push *push)
 #endif
 
 	/*
+	 * With no commands there is nothing to send. Like git, don't make
+	 * a request at all over a stateless (HTTP) connection: we would
+	 * start a POST and never read its response. Over a stateful
+	 * connection, still send the flush so that the server stops
+	 * waiting for commands.
+	 */
+	if (!push->specs.length && t->rpc) {
+		push->unpack_ok = 1;
+		return 0;
+	}
+
+	/*
 	 * Figure out if we need to send a packfile; which is in all
 	 * cases except when we only send delete commands
 	 */
