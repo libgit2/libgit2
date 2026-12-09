@@ -1,0 +1,12 @@
+[core]
+	repositoryformatversion = 0
+	filemode = true
+	bare = false
+	logallrefupdates = true
+[user]
+	name = Sparse Index Fixture
+	email = sparse-index-fixture@example.invalid
+[index]
+	version = 4
+[extensions]
+	worktreeConfig = true

@@ -1716,11 +1716,9 @@ int git_repository_index__weakptr(git_index **out, git_repository *repo)
 			return error;
 
 		index_opts.oid_type = repo->oid_type;
-		error = git_index_open_ext(&index, index_path.ptr, &index_opts);
+		error = git_index__open_ext_for_repo(&index, index_path.ptr, &index_opts, repo);
 
 		if (!error) {
-			GIT_REFCOUNT_OWN(index, repo);
-
 			if (git_atomic_compare_and_swap(&repo->_index, NULL, index) != NULL) {
 				GIT_REFCOUNT_OWN(index, NULL);
 				git_index_free(index);
