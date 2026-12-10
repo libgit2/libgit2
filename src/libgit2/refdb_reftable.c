@@ -1516,10 +1516,14 @@ static int refdb_reftable_reflog_read(git_reflog **out,
 		GIT_ERROR_CHECK_ALLOC(entry);
 		entry->committer = signature;
 
-		/* Compatibility hacks with the file-based reflog implementation. */
-		if (record.value.update.message && record.value.update.message[0] == '\0') {
-			git__free(record.value.update.message);
-		} else if (record.value.update.message) {
+		/*
+		 * Compatibility hacks with the file-based reflog
+		 * implementation. The message buffer belongs to the record,
+		 * which the iterator reuses and then releases, so we must not
+		 * free it here. An empty message trims down to nothing and
+		 * thus leaves `entry->msg` unset, as before.
+		 */
+		if (record.value.update.message) {
 			size_t len = strlen(record.value.update.message);
 			while (len) {
 				if (!git__isspace(record.value.update.message[len - 1]))
