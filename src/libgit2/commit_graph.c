@@ -522,14 +522,14 @@ void git_commit_graph_refresh(git_commit_graph *cgraph)
 	if (!cgraph->checked)
 		return;
 
-	if (cgraph->file
-	    && git_commit_graph_file_needs_refresh(cgraph->file, git_str_cstr(&cgraph->filename))) {
-		/* We just free the commit graph. The next time it is requested, it will be
-		 * re-loaded. */
-		git_commit_graph_file_free(cgraph->file);
-		cgraph->file = NULL;
-	}
-	/* Force a lazy re-check next time it is needed. */
+	/* Leave an unchanged mapping checked so the next lookup reuses it. */
+	if (cgraph->file &&
+	    !git_commit_graph_file_needs_refresh(cgraph->file, git_str_cstr(&cgraph->filename)))
+		return;
+
+	/* Retry changed or previously missing graphs on the next lookup. */
+	git_commit_graph_file_free(cgraph->file);
+	cgraph->file = NULL;
 	cgraph->checked = 0;
 }
 
