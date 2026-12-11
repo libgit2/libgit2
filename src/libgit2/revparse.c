@@ -110,6 +110,8 @@ static int revparse_lookup_object(
 
 		if (!error)
 			*reference_out = ref;
+		else
+			git_reference_free(ref);
 
 		return error;
 	}
