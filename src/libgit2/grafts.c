@@ -24,6 +24,7 @@ struct git_grafts {
 
 	/* File backing the graft. NULL if it's an in-memory graft */
 	char *path;
+	git_grafts_file_t file_type;
 	unsigned char path_checksum[GIT_HASH_SHA256_SIZE];
 };
 
@@ -45,7 +46,8 @@ int git_grafts_new(git_grafts **out, git_oid_t oid_type)
 int git_grafts_open(
 	git_grafts **out,
 	const char *path,
-	git_oid_t oid_type)
+	git_oid_t oid_type,
+	git_grafts_file_t file_type)
 {
 	git_grafts *grafts = NULL;
 	int error;
@@ -55,6 +57,7 @@ int git_grafts_open(
 	if ((error = git_grafts_new(&grafts, oid_type)) < 0)
 		goto error;
 
+	grafts->file_type = file_type;
 	grafts->path = git__strdup(path);
 	GIT_ERROR_CHECK_ALLOC(grafts->path);
 
@@ -73,11 +76,12 @@ error:
 int git_grafts_open_or_refresh(
 	git_grafts **out,
 	const char *path,
-	git_oid_t oid_type)
+	git_oid_t oid_type,
+	git_grafts_file_t file_type)
 {
 	GIT_ASSERT_ARG(out && path && oid_type);
 
-	return *out ? git_grafts_refresh(*out) : git_grafts_open(out, path, oid_type);
+	return *out ? git_grafts_refresh(*out) : git_grafts_open(out, path, oid_type, file_type);
 }
 
 void git_grafts_free(git_grafts *grafts)
@@ -139,6 +143,11 @@ cleanup:
 	return error;
 }
 
+static bool is_separator(char c, git_grafts_file_t type)
+{
+	return c == ' ' || (type == GIT_GRAFTS_FILE_INFO && (c == '\t' || c == '\r'));
+}
+
 int git_grafts_parse(git_grafts *grafts, const char *buf, size_t len)
 {
 	git_array_oid_t parents = GIT_ARRAY_INIT;
@@ -151,19 +160,33 @@ int git_grafts_parse(git_grafts *grafts, const char *buf, size_t len)
 		goto error;
 
 	for (; parser.remain_len; git_parse_advance_line(&parser)) {
+		const char *end = parser.line + parser.line_len;
 		git_oid graft_oid;
+
+		if (end[-1] == '\n')
+			end--;
+
+		if (grafts->file_type == GIT_GRAFTS_FILE_INFO) {
+			while (end > parser.line && is_separator(end[-1], grafts->file_type))
+				end--;
+			if (end == parser.line || parser.line[0] == '#')
+				continue;
+		}
 
 		if ((error = git_parse_advance_oid(&graft_oid, &parser, grafts->oid_type)) < 0) {
 			git_error_set(GIT_ERROR_GRAFTS, "invalid graft OID at line %" PRIuZ, parser.line_num);
 			goto error;
 		}
 
-		while (parser.line_len && git_parse_advance_expected(&parser, "\n", 1) != 0) {
+		while (parser.line < end) {
+			char sep = *parser.line;
 			git_oid *id = git_array_alloc(parents);
 			GIT_ERROR_CHECK_ALLOC(id);
 
-			if ((error = git_parse_advance_expected(&parser, " ", 1)) < 0 ||
-			    (error = git_parse_advance_oid(id, &parser, grafts->oid_type)) < 0) {
+			git_parse_advance_chars(&parser, 1);
+			if (!is_separator(sep, grafts->file_type) ||
+			    git_parse_advance_oid(id, &parser, grafts->oid_type) < 0) {
+				error = -1;
 				git_error_set(GIT_ERROR_GRAFTS, "invalid parent OID at line %" PRIuZ, parser.line_num);
 				goto error;
 			}
