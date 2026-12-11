@@ -937,8 +937,25 @@ static int load_grafts(git_repository *repo)
 		if (!repo->grafts && (error = git_grafts_new(&repo->grafts, repo->oid_type)) < 0)
 			return error;
 
-		if (!repo->shallow_grafts && (error = git_grafts_new(&repo->shallow_grafts, repo->oid_type)) < 0)
-			return error;
+		/*
+		 * The shallow file lives in the gitdir, not in the info directory,
+		 * so it can still be opened and re-read here.
+		 */
+		if (!repo->shallow_grafts) {
+			git_str shallow = GIT_STR_INIT;
+
+			if ((error = git_str_joinpath(&shallow, repo->gitdir, "shallow")) < 0) {
+				git_str_dispose(&shallow);
+				return error;
+			}
+
+			error = git_grafts_open_or_refresh(
+				&repo->shallow_grafts, shallow.ptr, repo->oid_type);
+			git_str_dispose(&shallow);
+
+			if (error < 0)
+				return error;
+		}
 
 		return 0;
 	}

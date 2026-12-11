@@ -32,15 +32,6 @@ struct pack_backend {
 	git_vector packs;
 	struct git_pack_file *last_found;
 	char *pack_folder;
-
-	/*
-	 * Sorted names of the packs we already know about. This is only
-	 * populated while `pack_backend__refresh` walks the pack folder, so
-	 * that the directory callback can skip known packs in logarithmic
-	 * time instead of scanning both pack lists for every index file.
-	 */
-	const char **known_pack_names;
-	size_t known_pack_names_len;
 };
 
 struct pack_writepack {
@@ -211,31 +202,6 @@ static int packfile_byname_search_cmp(const void *path_, const void *p_)
 	return strncmp(p->pack_name, git_str_cstr(path), git_str_len(path));
 }
 
-/* A pack name that is not NUL-terminated at its end. */
-typedef struct {
-	const char *name;
-	size_t len;
-} packfile_byname_key;
-
-static int packfile_name_sort_cmp(const void *a_, const void *b_)
-{
-	return strcmp(a_, b_);
-}
-
-/*
- * Compares a `packfile_byname_key` against a known pack name. The key is a
- * view into the scanned index path, so only its first `len` bytes are
- * meaningful; a known pack name is a full path to the ".pack" file, which
- * shares that prefix with the ".idx" path being scanned.
- */
-static int packfile_byname_bsearch_cmp(const void *key_, const void *name_)
-{
-	const packfile_byname_key *key = key_;
-	const char *name = name_;
-
-	return strncmp(key->name, name, key->len);
-}
-
 static int packfile_sort__cb(const void *a_, const void *b_)
 {
 	const struct git_pack_file *a = a_;
@@ -281,14 +247,10 @@ static int packfile_load__cb(void *data, git_str *path)
 	cmp_len -= strlen(".idx");
 	git_str_attach_notowned(&index_prefix, path_str, cmp_len);
 
-	if (backend->known_pack_names != NULL) {
-		packfile_byname_key key = { path_str, cmp_len };
-
-		if (git__bsearch((void **)backend->known_pack_names,
-				backend->known_pack_names_len, &key,
-				packfile_byname_bsearch_cmp, NULL) == 0)
-			return 0;
-	}
+	if (git_vector_search2(NULL, &backend->midx_packs, packfile_byname_search_cmp, &index_prefix) == 0)
+		return 0;
+	if (git_vector_search2(NULL, &backend->packs, packfile_byname_search_cmp, &index_prefix) == 0)
+		return 0;
 
 	error = git_mwindow_get_pack(&pack, path->ptr, backend->opts.oid_type);
 
@@ -548,52 +510,6 @@ static int refresh_multi_pack_index(struct pack_backend *backend)
  * Implement the git_odb_backend API calls
  *
  ***********************************************************/
-/*
- * Gathers the names of all packs we already have loaded, sorted so that
- * `packfile_load__cb` can look them up with a binary search. Without this,
- * every index file found in the pack folder is compared against every known
- * pack, which makes a refresh cost O(packs^2).
- */
-static int pack_backend__collect_known_pack_names(struct pack_backend *backend)
-{
-	struct git_pack_file *pack;
-	const char **names;
-	size_t i, count = 0, pos = 0;
-
-	git_vector_foreach(&backend->midx_packs, i, pack) {
-		if (pack != NULL)
-			count++;
-	}
-
-	git_vector_foreach(&backend->packs, i, pack) {
-		if (pack != NULL)
-			count++;
-	}
-
-	if (count == 0)
-		return 0;
-
-	names = git__calloc(count, sizeof(const char *));
-	GIT_ERROR_CHECK_ALLOC(names);
-
-	git_vector_foreach(&backend->midx_packs, i, pack) {
-		if (pack != NULL)
-			names[pos++] = pack->pack_name;
-	}
-
-	git_vector_foreach(&backend->packs, i, pack) {
-		if (pack != NULL)
-			names[pos++] = pack->pack_name;
-	}
-
-	git__tsort((void **)names, count, packfile_name_sort_cmp);
-
-	backend->known_pack_names = names;
-	backend->known_pack_names_len = count;
-
-	return 0;
-}
-
 static int pack_backend__refresh(git_odb_backend *backend_)
 {
 	int error;
@@ -617,13 +533,7 @@ static int pack_backend__refresh(git_odb_backend *backend_)
 
 	/* reload all packs */
 	git_str_sets(&path, backend->pack_folder);
-
-	if ((error = pack_backend__collect_known_pack_names(backend)) == 0)
-		error = git_fs_path_direach(&path, 0, packfile_load__cb, backend);
-
-	git__free(backend->known_pack_names);
-	backend->known_pack_names = NULL;
-	backend->known_pack_names_len = 0;
+	error = git_fs_path_direach(&path, 0, packfile_load__cb, backend);
 
 	git_str_dispose(&path);
 	git_vector_sort(&backend->packs);

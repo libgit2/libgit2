@@ -718,7 +718,16 @@ int git_commit__parse_ext(
 				  git_odb_object_size(odb_obj), parse_opts)) < 0)
 		return error;
 
-	/* Perform necessary grafts */
+	/* Perform necessary grafts. Refresh the shallow boundary first: another
+	 * process may have rewritten the shallow file since this repository was
+	 * opened. A malformed file keeps the previous boundary.
+	 */
+	if (repo->shallow_grafts &&
+	    (error = git_grafts_refresh(repo->shallow_grafts)) < 0) {
+		git_error_clear();
+		error = 0;
+	}
+
 	if (git_grafts_get(&graft, repo->grafts, git_odb_object_id(odb_obj)) != 0 &&
 		git_grafts_get(&graft, repo->shallow_grafts, git_odb_object_id(odb_obj)) != 0)
 		return 0;
