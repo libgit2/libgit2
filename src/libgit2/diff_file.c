@@ -102,8 +102,10 @@ int git_diff_file_content__init_from_diff(
 	fc->file = use_old ? &delta->old_file : &delta->new_file;
 	fc->src  = use_old ? diff->old_src : diff->new_src;
 
-	if (git_diff_driver_lookup(&fc->driver, fc->repo,
-		    &diff->attrsession, fc->file->path) < 0)
+	/* Only regular files use path-specific diff drivers. This also keeps
+	 * an absent side from forcing a symlink or gitlink patch to binary. */
+	if (git_diff_driver_lookup(&fc->driver, fc->repo, &diff->attrsession,
+		    S_ISREG(fc->file->mode) ? fc->file->path : NULL) < 0)
 		return -1;
 
 	switch (delta->status) {
