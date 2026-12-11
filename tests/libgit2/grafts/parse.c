@@ -118,9 +118,26 @@ void test_grafts_parse__multiple_spaces_fails(void)
 	assert_parse_fails(grafts, OID1 "  " OID2);
 }
 
-void test_grafts_parse__trailing_space_fails(void)
+void test_grafts_parse__comments_and_whitespace(void)
 {
-	assert_parse_fails(grafts, OID1 " " OID2 " ");
+	assert_parse_succeeds(grafts,
+		"# ignored\r\n"
+		OID1 " \t\r\n"
+		"\n \t\r\n"
+		OID2 "\t" OID3 " " OID4 "\r\n"
+		OID5 " " OID6 " ", 3);
+	assert_graft_contains(grafts, OID1, 0);
+	assert_graft_contains(grafts, OID2, 2, OID3, OID4);
+	assert_graft_contains(grafts, OID5, 1, OID6);
+}
+
+void test_grafts_parse__whitespace_does_not_hide_invalid_records(void)
+{
+	assert_parse_fails(grafts, " " OID1);
+	assert_parse_fails(grafts, " # not a comment");
+	assert_parse_fails(grafts, OID1 " # not a parent");
+	assert_parse_fails(grafts, OID1 "\t\t" OID2);
+	assert_parse_fails(grafts, OID1 " " OID_TRUNCATED "\r\n");
 }
 
 void test_grafts_parse__invalid_character_inbetween_fails(void)

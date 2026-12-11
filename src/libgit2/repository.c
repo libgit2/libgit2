@@ -945,13 +945,13 @@ static int load_grafts(git_repository *repo)
 
 	/* load grafts from disk */
 	if ((error = git_str_joinpath(&path, path.ptr, "grafts")) < 0 ||
-	    (error = git_grafts_open_or_refresh(&repo->grafts, path.ptr, repo->oid_type)) < 0)
+	    (error = git_grafts_open_or_refresh(&repo->grafts, path.ptr, repo->oid_type, GIT_GRAFTS_FILE_INFO)) < 0)
 		goto error;
 
 	git_str_clear(&path);
 
 	if ((error = git_str_joinpath(&path, repo->gitdir, "shallow")) < 0 ||
-	    (error = git_grafts_open_or_refresh(&repo->shallow_grafts, path.ptr, repo->oid_type)) < 0)
+	    (error = git_grafts_open_or_refresh(&repo->shallow_grafts, path.ptr, repo->oid_type, GIT_GRAFTS_FILE_SHALLOW)) < 0)
 		goto error;
 
 error:
