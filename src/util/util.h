@@ -300,15 +300,10 @@ GIT_INLINE(uint64_t) git_time_monotonic(void)
 
 GIT_INLINE(uint64_t) git_time_monotonic(void)
 {
-	static double scaling_factor = 0;
+	mach_timebase_info_data_t info;
+	double scaling_factor;
 
-	if (scaling_factor == 0) {
-		mach_timebase_info_data_t info;
-
-		scaling_factor = mach_timebase_info(&info) == KERN_SUCCESS ?
-			((double)info.numer / (double)info.denom) / 1.0E6 :
-			-1;
-	} else if (scaling_factor < 0) {
+	if (mach_timebase_info(&info) != KERN_SUCCESS) {
 		struct timeval tv;
 
 		/* mach_timebase_info failed; fall back to gettimeofday */
@@ -316,6 +311,7 @@ GIT_INLINE(uint64_t) git_time_monotonic(void)
 		return (tv.tv_sec * 1000) + (tv.tv_usec / 1000);
 	}
 
+	scaling_factor = ((double)info.numer / (double)info.denom) / 1.0E6;
 	return (uint64_t)(mach_absolute_time() * scaling_factor);
 }
 
