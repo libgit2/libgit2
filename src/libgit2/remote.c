@@ -2498,7 +2498,8 @@ static int rename_remote_references(
 static int rename_fetch_refspecs(git_vector *problems, git_remote *remote, const char *new_name)
 {
 	git_config *config;
-	git_str base = GIT_STR_INIT, var = GIT_STR_INIT, val = GIT_STR_INIT;
+	git_str base = GIT_STR_INIT, var = GIT_STR_INIT, val = GIT_STR_INIT,
+		regex = GIT_STR_INIT;
 	const git_refspec *spec;
 	size_t i;
 	int error = 0;
@@ -2533,22 +2534,27 @@ static int rename_fetch_refspecs(git_vector *problems, git_remote *remote, const
 
 		git_str_clear(&val);
 		git_str_clear(&var);
+		git_str_clear(&regex);
 
 		if (default_fetchspec_for_name(&val, new_name) < 0 ||
-			git_str_printf(&var, "remote.%s.fetch", new_name) < 0)
+			git_str_printf(&var, "remote.%s.fetch", new_name) < 0 ||
+			git_str_putc(&regex, '^') < 0 ||
+			git_str_puts_escape_regex(&regex, git_str_cstr(&base)) < 0 ||
+			git_str_putc(&regex, '$') < 0)
 		{
 			error = -1;
 			break;
 		}
 
-		if ((error = git_config_set_string(
-				config, git_str_cstr(&var), git_str_cstr(&val))) < 0)
+		if ((error = git_config_set_multivar(config, git_str_cstr(&var),
+				git_str_cstr(&regex), git_str_cstr(&val))) < 0)
 			break;
 	}
 
 	git_str_dispose(&base);
 	git_str_dispose(&var);
 	git_str_dispose(&val);
+	git_str_dispose(&regex);
 
 	if (error < 0) {
 		char *str;
