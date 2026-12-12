@@ -53,6 +53,7 @@ void test_odb_mixed__dup_oid_prefix_0(void) {
 		GIT_EAMBIGUOUS, git_odb_read_prefix(&obj, _odb, &oid, strlen(hex)));
 	cl_assert_equal_i(
 		GIT_EAMBIGUOUS, git_odb_exists_prefix(&found, _odb, &oid, strlen(hex)));
+	cl_assert_equal_i(GIT_ERROR_ODB, git_error_last()->klass);
 
 	strncpy(hex, "dea509d09", sizeof(hex));
 	cl_git_pass(git_oid__fromstrn(&oid, hex, strlen(hex), GIT_OID_SHA1));
