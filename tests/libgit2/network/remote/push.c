@@ -113,3 +113,24 @@ void test_network_remote_push__create_notification(void)
 	cl_git_pass(git_reference_lookup(&ref, _repo, "refs/heads/empty-tree"));
 	git_reference_free(ref);
 }
+
+void test_network_remote_push__oid_type_mismatch(void)
+{
+	git_repository *repo;
+	git_remote *remote;
+	char *refspec = "refs/heads/master";
+	const git_strarray refspecs = {
+		&refspec,
+		1,
+	};
+
+	cl_git_pass(git_repository_open(&repo, cl_fixture("testrepo_256.git")));
+	cl_git_pass(git_remote_create_anonymous(&remote, repo, cl_git_path_url("testrepo.git")));
+
+	cl_git_fail(git_remote_push(remote, &refspecs, NULL));
+	cl_assert_equal_s("the remote uses sha1 object ids, but the repository uses sha256",
+		git_error_last()->message);
+
+	git_remote_free(remote);
+	git_repository_free(repo);
+}

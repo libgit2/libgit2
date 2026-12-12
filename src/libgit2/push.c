@@ -513,6 +513,7 @@ int git_push_finish(git_push *push)
 {
 	int error;
 	unsigned int remote_caps;
+	git_oid_t remote_oid_type, repo_oid_type;
 
 	if (!git_remote_connected(push->remote)) {
 		git_error_set(GIT_ERROR_NET, "remote is disconnected");
@@ -527,6 +528,19 @@ int git_push_finish(git_push *push)
 	if (git_vector_length(&push->remote_push_options) > 0 &&
 	    !(remote_caps & GIT_REMOTE_CAPABILITY_PUSH_OPTIONS)) {
 		git_error_set(GIT_ERROR_INVALID, "push-options not supported by remote");
+		return -1;
+	}
+
+	if ((error = git_remote_oid_type(&remote_oid_type, push->remote)) < 0)
+		return error;
+
+	repo_oid_type = git_repository_oid_type(push->repo);
+
+	if (remote_oid_type != repo_oid_type) {
+		git_error_set(GIT_ERROR_NET,
+			"the remote uses %s object ids, but the repository uses %s",
+			git_oid_type_name(remote_oid_type),
+			git_oid_type_name(repo_oid_type));
 		return -1;
 	}
 

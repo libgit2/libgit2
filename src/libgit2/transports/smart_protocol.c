@@ -792,13 +792,17 @@ done:
 	return error;
 }
 
-static int gen_pktline(git_str *buf, git_push *push)
+static int gen_pktline(git_str *buf, git_push *push, transport_smart *t)
 {
 	push_spec *spec;
 	char *option;
+	const char *object_format = NULL;
 	size_t i, len;
 	char old_id[GIT_OID_MAX_HEXSIZE + 1], new_id[GIT_OID_MAX_HEXSIZE + 1];
 	size_t old_id_len, new_id_len;
+
+	if (t->caps.object_format)
+		object_format = git_oid_type_name(git_repository_oid_type(push->repo));
 
 	git_vector_foreach(&push->specs, i, spec) {
 		len = strlen(spec->refspec.dst) + 7;
@@ -814,6 +818,9 @@ static int gen_pktline(git_str *buf, git_push *push)
 				len += strlen(GIT_CAP_PUSH_OPTIONS) + 1;
 
 			len += strlen(GIT_CAP_SIDE_BAND_64K) + 1;
+
+			if (object_format)
+				len += strlen(GIT_CAP_OBJECT_FORMAT) + strlen(object_format) + 1;
 		}
 
 		old_id_len = git_oid_hexsize(git_oid_type(&spec->roid));
@@ -845,6 +852,9 @@ static int gen_pktline(git_str *buf, git_push *push)
 			}
 			git_str_putc(buf, ' ');
 			git_str_printf(buf, GIT_CAP_SIDE_BAND_64K);
+
+			if (object_format)
+				git_str_printf(buf, " %s%s", GIT_CAP_OBJECT_FORMAT, object_format);
 		}
 
 		git_str_putc(buf, '\n');
@@ -1235,7 +1245,7 @@ int git_smart__push(git_transport *transport, git_push *push)
 		goto done;
 
 	if ((error = git_smart__get_push_stream(t, &packbuilder_payload.stream)) < 0 ||
-		(error = gen_pktline(&pktline, push)) < 0 ||
+		(error = gen_pktline(&pktline, push, t)) < 0 ||
 		(error = packbuilder_payload.stream->write(packbuilder_payload.stream, git_str_cstr(&pktline), git_str_len(&pktline))) < 0)
 		goto done;
 
