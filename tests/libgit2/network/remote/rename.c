@@ -121,6 +121,25 @@ void test_network_remote_rename__renaming_a_remote_with_multiple_fetchrefspecs(v
 	git_remote_free(remote);
 }
 
+void test_network_remote_rename__renaming_a_remote_keeps_escaped_values(void)
+{
+	git_config *config;
+	git_remote *remote;
+	git_strarray problems = {0};
+	const char *url = "C:\\repos\\\"quoted\" repo";
+
+	cl_git_pass(git_repository_config__weakptr(&config, _repo));
+	cl_git_pass(git_config_set_string(config, "remote.test.url", url));
+
+	cl_git_pass(git_remote_rename(&problems, _repo, _remote_name, "just/renamed"));
+	git_strarray_dispose(&problems);
+
+	cl_git_pass(git_remote_lookup(&remote, _repo, "just/renamed"));
+	cl_assert_equal_s(url, git_remote_url(remote));
+
+	git_remote_free(remote);
+}
+
 void test_network_remote_rename__new_name_can_contain_dots(void)
 {
 	git_strarray problems = {0};
