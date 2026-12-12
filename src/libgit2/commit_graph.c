@@ -23,12 +23,11 @@
 
 #define COMMIT_GRAPH_SIGNATURE 0x43475048 /* "CGPH" */
 #define COMMIT_GRAPH_VERSION 1
-#define COMMIT_GRAPH_OBJECT_ID_VERSION 1
 
 struct git_commit_graph_header {
 	uint32_t signature;
 	uint8_t version;
-	uint8_t object_id_version;
+	uint8_t object_id_version; /* Same values as git_oid_t: 1 for SHA-1, 2 for SHA-256. */
 	uint8_t chunks;
 	uint8_t base_graph_files;
 };
@@ -260,7 +259,7 @@ int git_commit_graph_file_parse(
 	hdr = ((struct git_commit_graph_header *)data);
 
 	if (hdr->signature != htonl(COMMIT_GRAPH_SIGNATURE) || hdr->version != COMMIT_GRAPH_VERSION
-	    || hdr->object_id_version != COMMIT_GRAPH_OBJECT_ID_VERSION) {
+	    || !checksum_size || hdr->object_id_version != file->oid_type) {
 		return commit_graph_error("unsupported commit-graph version");
 	}
 	if (hdr->chunks == 0)
@@ -1134,7 +1133,7 @@ static int commit_graph_write(
 
 	hdr.signature = htonl(COMMIT_GRAPH_SIGNATURE);
 	hdr.version = COMMIT_GRAPH_VERSION;
-	hdr.object_id_version = COMMIT_GRAPH_OBJECT_ID_VERSION;
+	hdr.object_id_version = (uint8_t)w->oid_type;
 	hdr.chunks = 0;
 	hdr.base_graph_files = 0;
 	hash_cb_data.write_cb = write_cb;
