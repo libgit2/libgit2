@@ -88,6 +88,28 @@ typedef struct {
 	             submodule:1;
 } checkout_conflictdata;
 
+static int checkout_poll(checkout_data *data, const char *path)
+{
+	int error;
+
+	if (!data->opts.notify_cb || !(data->opts.notify_flags & GIT_CHECKOUT_NOTIFY_POLL))
+		return 0;
+
+	error = data->opts.notify_cb(GIT_CHECKOUT_NOTIFY_POLL, path,
+		NULL, NULL, NULL, data->opts.notify_payload);
+	return git_error_set_after_callback_function(error, "git_checkout poll");
+}
+
+static int checkout_diff_progress(
+	const git_diff *diff,
+	const char *old_path,
+	const char *new_path,
+	void *payload)
+{
+	GIT_UNUSED(diff);
+	return checkout_poll(payload, new_path ? new_path : old_path);
+}
+
 static int checkout_notify(
 	checkout_data *data,
 	git_checkout_notify_t why,
@@ -695,6 +717,9 @@ static int checkout_action(
 	while (1) {
 		const git_index_entry *wd = *wditem;
 
+		if ((error = checkout_poll(data, wd ? wd->path : delta->new_file.path)) != 0)
+			return error;
+
 		if (!wd)
 			return checkout_action_no_wd(action, data, delta);
 
@@ -794,8 +819,11 @@ static int checkout_remaining_wd_items(
 {
 	int error = 0;
 
-	while (wd && !error)
+	while (wd && !error) {
+		if ((error = checkout_poll(data, wd->path)) != 0)
+			return error;
 		error = checkout_action_wd_only(data, workdir, &wd, spec);
+	}
 
 	if (error == GIT_ITEROVER)
 		error = 0;
@@ -1725,7 +1753,7 @@ static int checkout_submodule(
 	return checkout_submodule_update_index(data, file);
 }
 
-static void report_progress(
+static int report_progress(
 	checkout_data *data,
 	const char *path)
 {
@@ -1733,6 +1761,8 @@ static void report_progress(
 		data->opts.progress_cb(
 			path, data->completed_steps, data->total_steps,
 			data->opts.progress_payload);
+
+	return checkout_poll(data, path);
 }
 
 static int checkout_safe_for_update_only(
@@ -1854,7 +1884,8 @@ static int checkout_remove_the_old(
 				return error;
 
 			data->completed_steps++;
-			report_progress(data, delta->old_file.path);
+			if ((error = report_progress(data, delta->old_file.path)) != 0)
+				return error;
 
 			if ((actions[i] & CHECKOUT_ACTION__UPDATE_BLOB) == 0 &&
 				(data->strategy & GIT_CHECKOUT_DONT_UPDATE_INDEX) == 0 &&
@@ -1871,7 +1902,8 @@ static int checkout_remove_the_old(
 			return error;
 
 		data->completed_steps++;
-		report_progress(data, str);
+		if ((error = report_progress(data, str)) != 0)
+			return error;
 
 		if ((data->strategy & GIT_CHECKOUT_DONT_UPDATE_INDEX) == 0 &&
 			data->index != NULL)
@@ -1899,7 +1931,8 @@ static int checkout_create_the_new(
 			if ((error = checkout_blob(data, &delta->new_file)) < 0)
 				return error;
 			data->completed_steps++;
-			report_progress(data, delta->new_file.path);
+			if ((error = report_progress(data, delta->new_file.path)) != 0)
+				return error;
 		}
 	}
 
@@ -1908,7 +1941,8 @@ static int checkout_create_the_new(
 			if ((error = checkout_blob(data, &delta->new_file)) < 0)
 				return error;
 			data->completed_steps++;
-			report_progress(data, delta->new_file.path);
+			if ((error = report_progress(data, delta->new_file.path)) != 0)
+				return error;
 		}
 	}
 
@@ -1929,7 +1963,8 @@ static int checkout_create_submodules(
 				return error;
 
 			data->completed_steps++;
-			report_progress(data, delta->new_file.path);
+			if ((error = report_progress(data, delta->new_file.path)) != 0)
+				return error;
 		}
 	}
 
@@ -2279,9 +2314,11 @@ static int checkout_create_conflicts(checkout_data *data)
 			break;
 
 		data->completed_steps++;
-		report_progress(data,
+		error = report_progress(data,
 			conflict->ours ? conflict->ours->path :
 			(conflict->theirs ? conflict->theirs->path : conflict->ancestor->path));
+		if (error)
+			break;
 	}
 
 	return error;
@@ -2290,9 +2327,12 @@ static int checkout_create_conflicts(checkout_data *data)
 static int checkout_remove_conflicts(checkout_data *data)
 {
 	const char *conflict;
+	int error;
 	size_t i;
 
 	git_vector_foreach(&data->remove_conflicts, i, conflict) {
+		if ((error = checkout_poll(data, conflict)) != 0)
+			return error;
 		if (git_index_conflict_remove(data->index, conflict) < 0)
 			return -1;
 
@@ -2314,6 +2354,8 @@ static int checkout_extensions_update_index(checkout_data *data)
 
 	if (data->update_reuc) {
 		git_vector_foreach(data->update_reuc, i, reuc_entry) {
+			if ((error = checkout_poll(data, reuc_entry->path)) != 0)
+				goto done;
 			if ((error = git_index_reuc_add(data->index, reuc_entry->path,
 				reuc_entry->mode[0], &reuc_entry->oid[0],
 				reuc_entry->mode[1], &reuc_entry->oid[1],
@@ -2324,6 +2366,8 @@ static int checkout_extensions_update_index(checkout_data *data)
 
 	if (data->update_names) {
 		git_vector_foreach(data->update_names, i, name_entry) {
+			if ((error = checkout_poll(data, name_entry->ancestor)) != 0)
+				goto done;
 			if ((error = git_index_name_add(data->index, name_entry->ancestor,
 				name_entry->ours, name_entry->theirs)) < 0)
 				goto done;
@@ -2596,6 +2640,10 @@ int git_checkout_iterator(
 		diff_opts.flags |= GIT_DIFF_DISABLE_PATHSPEC_MATCH;
 	if (data.opts.paths.count > 0)
 		diff_opts.pathspec = data.opts.paths;
+	if (data.opts.notify_cb && (data.opts.notify_flags & GIT_CHECKOUT_NOTIFY_POLL)) {
+		diff_opts.progress_cb = checkout_diff_progress;
+		diff_opts.payload = &data;
+	}
 
 	/* set up iterators */
 
@@ -2638,7 +2686,7 @@ int git_checkout_iterator(
 	 * every possible update that might need to be made.
 	 */
 	if ((error = git_diff__from_iterators(
-			&data.diff, data.repo, baseline, target, &diff_opts)) < 0)
+			&data.diff, data.repo, baseline, target, &diff_opts)) != 0)
 		goto cleanup;
 
 	/* Loop through diff (and working directory iterator) building a list of
@@ -2657,33 +2705,34 @@ int git_checkout_iterator(
 		counts[CHECKOUT_ACTION__UPDATE_SUBMODULE] +
 		counts[CHECKOUT_ACTION__UPDATE_CONFLICT];
 
-	report_progress(&data, NULL); /* establish 0 baseline */
+	if ((error = report_progress(&data, NULL)) != 0) /* establish 0 baseline */
+		goto cleanup;
 
 	/* To deal with some order dependencies, perform remaining checkout
 	 * in three passes: removes, then update blobs, then update submodules.
 	 */
 	if (counts[CHECKOUT_ACTION__REMOVE] > 0 &&
-		(error = checkout_remove_the_old(actions, &data)) < 0)
+		(error = checkout_remove_the_old(actions, &data)) != 0)
 		goto cleanup;
 
 	if (counts[CHECKOUT_ACTION__REMOVE_CONFLICT] > 0 &&
-		(error = checkout_remove_conflicts(&data)) < 0)
+		(error = checkout_remove_conflicts(&data)) != 0)
 		goto cleanup;
 
 	if (counts[CHECKOUT_ACTION__UPDATE_BLOB] > 0 &&
-		(error = checkout_create_the_new(actions, &data)) < 0)
+		(error = checkout_create_the_new(actions, &data)) != 0)
 		goto cleanup;
 
 	if (counts[CHECKOUT_ACTION__UPDATE_SUBMODULE] > 0 &&
-		(error = checkout_create_submodules(actions, &data)) < 0)
+		(error = checkout_create_submodules(actions, &data)) != 0)
 		goto cleanup;
 
 	if (counts[CHECKOUT_ACTION__UPDATE_CONFLICT] > 0 &&
-		(error = checkout_create_conflicts(&data)) < 0)
+		(error = checkout_create_conflicts(&data)) != 0)
 		goto cleanup;
 
 	if (data.index != git_iterator_index(target) &&
-		(error = checkout_extensions_update_index(&data)) < 0)
+		(error = checkout_extensions_update_index(&data)) != 0)
 		goto cleanup;
 
 	GIT_ASSERT(data.completed_steps == data.total_steps);

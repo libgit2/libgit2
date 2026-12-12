@@ -633,6 +633,91 @@ void test_checkout_tree__donot_update_deleted_file_by_default(void)
 	git_index_free(index);
 }
 
+struct checkout_poll_state {
+	size_t completed, polls, stop_after;
+	int error;
+};
+
+static void record_checkout_progress(
+	const char *path, size_t completed, size_t total, void *payload)
+{
+	struct checkout_poll_state *state = payload;
+
+	GIT_UNUSED(path);
+	GIT_UNUSED(total);
+	state->completed = completed;
+}
+
+static int cancel_checkout_poll(
+	git_checkout_notify_t why,
+	const char *path,
+	const git_diff_file *baseline,
+	const git_diff_file *target,
+	const git_diff_file *workdir,
+	void *payload)
+{
+	struct checkout_poll_state *state = payload;
+
+	GIT_UNUSED(path);
+
+	if (why != GIT_CHECKOUT_NOTIFY_POLL)
+		return 0;
+
+	cl_assert(!baseline && !target && !workdir);
+	state->polls++;
+
+	return state->completed >= state->stop_after ? state->error : 0;
+}
+
+void test_checkout_tree__can_cancel_during_planning(void)
+{
+	struct checkout_poll_state state = { 0 };
+
+	cl_git_pass(git_revparse_single(&g_object, g_repo, "subtrees"));
+	g_opts.notify_flags = GIT_CHECKOUT_NOTIFY_POLL;
+	g_opts.notify_cb = cancel_checkout_poll;
+	g_opts.notify_payload = &state;
+	g_opts.checkout_strategy |= GIT_CHECKOUT_DRY_RUN;
+
+	state.error = GIT_EUSER;
+	cl_git_fail_with(GIT_EUSER, git_checkout_tree(g_repo, g_object, &g_opts));
+	cl_assert_equal_i(1, state.polls);
+}
+
+void test_checkout_tree__can_cancel_between_updates(void)
+{
+	struct checkout_poll_state state = { 0 };
+	char *paths[] = { "ab/de/" };
+
+	cl_git_pass(git_revparse_single(&g_object, g_repo, "subtrees"));
+	g_opts.paths.strings = paths;
+	g_opts.paths.count = 1;
+	g_opts.notify_flags = GIT_CHECKOUT_NOTIFY_POLL;
+	g_opts.notify_cb = cancel_checkout_poll;
+	g_opts.notify_payload = &state;
+	g_opts.progress_cb = record_checkout_progress;
+	g_opts.progress_payload = &state;
+
+	state.stop_after = 1;
+	state.error = 123;
+	cl_git_fail_with(123, git_checkout_tree(g_repo, g_object, &g_opts));
+	cl_assert_equal_i(1, state.completed);
+	cl_assert(git_fs_path_isfile("testrepo/ab/de/2.txt") !=
+		git_fs_path_isfile("testrepo/ab/de/fgh/1.txt"));
+}
+
+void test_checkout_tree__poll_is_opt_in(void)
+{
+	struct checkout_poll_state state = { 0 };
+
+	cl_git_pass(git_revparse_single(&g_object, g_repo, "subtrees"));
+	g_opts.notify_flags = GIT_CHECKOUT_NOTIFY_ALL;
+	g_opts.notify_cb = cancel_checkout_poll;
+	g_opts.notify_payload = &state;
+	cl_git_pass(git_checkout_tree(g_repo, g_object, &g_opts));
+	cl_assert_equal_i(0, state.polls);
+}
+
 struct checkout_cancel_at {
 	const char *filename;
 	int error;

@@ -215,9 +215,9 @@ typedef enum {
  * The non-zero return value will be propagated back and returned by the
  * git_checkout_... call.
  *
- * Notification callbacks are made prior to modifying any files on disk,
- * so canceling on any notification will still happen prior to any files
- * being modified.
+ * File state notifications are made before modifying any files on disk.
+ * To also allow cancellation while applying updates, explicitly request
+ * GIT_CHECKOUT_NOTIFY_POLL.
  *
  * @flags
  */
@@ -251,7 +251,15 @@ typedef enum {
 	 */
 	GIT_CHECKOUT_NOTIFY_IGNORED   = (1u << 4),
 
-	GIT_CHECKOUT_NOTIFY_ALL       = 0x0FFFFu
+	GIT_CHECKOUT_NOTIFY_ALL       = 0x0FFFFu,
+
+	/**
+	 * Poll for cancellation during planning and between checkout updates.
+	 * The path may be NULL; baseline, target and workdir are always NULL.
+	 * Returning a non-zero value stops checkout without rolling back any
+	 * updates already applied. This is not part of GIT_CHECKOUT_NOTIFY_ALL.
+	 */
+	GIT_CHECKOUT_NOTIFY_POLL      = (1u << 16)
 } git_checkout_notify_t;
 
 /** Checkout performance-reporting structure */
@@ -265,7 +273,7 @@ typedef struct {
  * Checkout notification callback function.
  *
  * @param why the notification reason
- * @param path the path to the file being checked out
+ * @param path the path to the file being checked out, or NULL for some polls
  * @param baseline the baseline's diff file information
  * @param target the checkout target diff file information
  * @param workdir the working directory diff file information
