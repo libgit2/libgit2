@@ -50,6 +50,22 @@ void test_graph_commitgraph__parse(void)
 	git_str_dispose(&commit_graph_path);
 }
 
+void test_graph_commitgraph__refresh_unchanged(void)
+{
+	git_commit_graph *graph;
+	git_commit_graph_file *before, *after;
+
+	cl_git_pass(git_commit_graph_new(&graph, cl_fixture("testrepo.git/objects"),
+		false, GIT_OID_SHA1));
+	cl_git_pass(git_commit_graph_get_file(&before, graph));
+
+	git_commit_graph_refresh(graph);
+	cl_git_pass(git_commit_graph_get_file(&after, graph));
+	cl_assert_equal_p(before, after);
+
+	git_commit_graph_free(graph);
+}
+
 void test_graph_commitgraph__parse_octopus_merge(void)
 {
 	git_repository *repo;
