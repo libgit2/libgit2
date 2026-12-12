@@ -14,6 +14,7 @@
 #include "delta.h"
 #include "futils.h"
 #include "hash.h"
+#include "hashmap_str.h"
 #include "midx.h"
 #include "mwindow.h"
 #include "odb.h"
@@ -395,6 +396,49 @@ static int remove_multi_pack_index(struct pack_backend *backend)
 	return 0;
 }
 
+GIT_HASHMAP_STR_SETUP(pack_position_map, size_t);
+
+static int find_open_pack(
+	size_t *position,
+	pack_position_map *by_name,
+	const git_vector *packs,
+	size_t i,
+	const git_str *idx_path)
+{
+	struct git_pack_file *pack;
+	size_t pos, prefix_len = idx_path->size - strlen(".idx");
+	char *pack_name;
+	int error;
+
+	/*
+	 * When rewriting the same MIDX, open packs are already in order.
+	 * Index the remaining positions only on the first mismatch.
+	 */
+	if (!pack_position_map_size(by_name)) {
+		if (!(pack = git_vector_get(packs, i)))
+			return GIT_ENOTFOUND;
+
+		if (!strncmp(pack->pack_name, idx_path->ptr, prefix_len) &&
+		    !strcmp(pack->pack_name + prefix_len, ".pack")) {
+			*position = i;
+			return 0;
+		}
+
+		for (pos = i; pos < git_vector_length(packs); pos++) {
+			pack = git_vector_get(packs, pos);
+			if ((error = pack_position_map_put(by_name, pack->pack_name, pos)) < 0)
+				return error;
+		}
+	}
+
+	if ((error = git_packfile__name(&pack_name, idx_path->ptr)) < 0)
+		return error;
+
+	error = pack_position_map_get(position, by_name, pack_name);
+	git__free(pack_name);
+	return error;
+}
+
 /*
  * Loads a single .pack file referred to by the multi-pack-index. These must
  * match the order in which they are declared in the multi-pack-index file,
@@ -402,43 +446,46 @@ static int remove_multi_pack_index(struct pack_backend *backend)
  */
 static int process_multi_pack_index_pack(
 		struct pack_backend *backend,
+		pack_position_map *by_name,
 		size_t i,
 		const char *packfile_name)
 {
 	int error;
 	struct git_pack_file *pack;
 	size_t found_position;
-	git_str pack_path = GIT_STR_INIT, index_prefix = GIT_STR_INIT;
+	git_str pack_path = GIT_STR_INIT;
 
 	error = git_str_joinpath(&pack_path, backend->pack_folder, packfile_name);
 	if (error < 0)
 		return error;
 
 	/* This is ensured by midx_parse_packfile_name() */
-	if (git_str_len(&pack_path) <= strlen(".idx") || git__suffixcmp(git_str_cstr(&pack_path), ".idx") != 0)
-		return git_odb__error_notfound("midx file contained a non-index", NULL, 0);
-
-	git_str_attach_notowned(&index_prefix, git_str_cstr(&pack_path), git_str_len(&pack_path) - strlen(".idx"));
-
-	if (git_vector_search2(&found_position, &backend->packs, packfile_byname_search_cmp, &index_prefix) == 0) {
-		/* Pack was found in the packs list. Moving it to the midx_packs list. */
+	if (git_str_len(&pack_path) <= strlen(".idx") || git__suffixcmp(git_str_cstr(&pack_path), ".idx") != 0) {
 		git_str_dispose(&pack_path);
-		git_vector_set(NULL, &backend->midx_packs, i, git_vector_get(&backend->packs, found_position));
-		git_vector_remove(&backend->packs, found_position);
-		return 0;
+		return git_odb__error_notfound("midx file contained a non-index", NULL, 0);
 	}
 
-	/* Pack was not found. Allocate a new one. */
-	error = git_mwindow_get_pack(
-		&pack,
-		git_str_cstr(&pack_path),
-		backend->opts.oid_type);
+	error = find_open_pack(&found_position, by_name, &backend->packs, i, &pack_path);
+	if (!error) {
+		/* MIDX names are unique. Keep positions stable until the last lookup. */
+		pack = git_vector_get(&backend->packs, found_position);
+		git_vector_set(NULL, &backend->packs, found_position, NULL);
+	} else if (error == GIT_ENOTFOUND) {
+		error = git_mwindow_get_pack(&pack, pack_path.ptr, backend->opts.oid_type);
+	}
+
 	git_str_dispose(&pack_path);
 	if (error < 0)
 		return error;
 
 	git_vector_set(NULL, &backend->midx_packs, i, pack);
 	return 0;
+}
+
+static int empty_pack(const git_vector *packs, size_t i, void *payload)
+{
+	GIT_UNUSED(payload);
+	return git_vector_get(packs, i) == NULL;
 }
 
 /*
@@ -451,7 +498,8 @@ static int refresh_multi_pack_index(struct pack_backend *backend)
 	int error;
 	git_str midx_path = GIT_STR_INIT;
 	const char *packfile_name;
-	size_t i;
+	pack_position_map by_name = GIT_HASHMAP_INIT;
+	size_t i = 0;
 
 	error = git_str_joinpath(&midx_path, backend->pack_folder, "multi-pack-index");
 	if (error < 0)
@@ -482,25 +530,25 @@ static int refresh_multi_pack_index(struct pack_backend *backend)
 	if (error < 0)
 		return error;
 
-	git_vector_resize_to(&backend->midx_packs, git_vector_length(&backend->midx->packfile_names));
+	if ((error = git_vector_resize_to(&backend->midx_packs, git_vector_length(&backend->midx->packfile_names))) < 0)
+		goto done;
 
 	git_vector_foreach(&backend->midx->packfile_names, i, packfile_name) {
-		error = process_multi_pack_index_pack(backend, i, packfile_name);
-		if (error < 0) {
-			/*
-			 * Something failed during reading multi-pack-index.
-			 * Restore the state of backend as if the
-			 * multi-pack-index was never there, and move all
-			 * packfiles that have been processed so far to the
-			 * unindexed packs.
-			 */
-			git_vector_resize_to(&backend->midx_packs, i);
-			remove_multi_pack_index(backend);
-			return error;
-		}
+		if ((error = process_multi_pack_index_pack(backend, &by_name, i, packfile_name)) < 0)
+			goto done;
 	}
 
-	return 0;
+done:
+	pack_position_map_dispose(&by_name);
+	git_vector_remove_matching(&backend->packs, empty_pack, NULL);
+
+	if (error < 0) {
+		/* Restore only the packs successfully moved or opened so far. */
+		git_vector_resize_to(&backend->midx_packs, i);
+		remove_multi_pack_index(backend);
+	}
+
+	return error;
 }
 
 /***********************************************************
