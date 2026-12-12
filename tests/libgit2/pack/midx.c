@@ -78,7 +78,7 @@ void test_pack_midx__writer(void)
 	git_repository_free(repo);
 }
 
-void test_pack_midx__odb_create(void)
+static void assert_odb_create(bool partial)
 {
 	git_repository *repo;
 	git_odb *odb;
@@ -93,6 +93,23 @@ void test_pack_midx__odb_create(void)
 	cl_git_fail(p_stat(git_str_cstr(&midx_path), &st));
 
 	cl_git_pass(git_repository_odb(&odb, repo));
+
+	if (partial) {
+		git_midx_writer *w;
+		git_str pack_dir = GIT_STR_INIT;
+
+		/* Adopt one open pack and leave the others outside the MIDX. */
+		cl_git_pass(git_odb_refresh(odb));
+		cl_git_pass(git_str_joinpath(&pack_dir, git_repository_path(repo), "objects/pack"));
+		cl_git_pass(git_midx_writer_new(&w, git_str_cstr(&pack_dir), NULL));
+		cl_git_pass(git_midx_writer_add(w, "pack-d7c6adf9f61318f041845b01440d09aa7a91e1b5.idx"));
+		cl_git_pass(git_midx_writer_commit(w));
+		git_midx_writer_free(w);
+		git_str_dispose(&pack_dir);
+		cl_git_pass(git_odb_refresh(odb));
+	}
+
+	/* Both groups of packs must contribute to the complete index. */
 	cl_git_pass(git_odb_write_multi_pack_index(odb));
 	git_odb_free(odb);
 
@@ -109,4 +126,14 @@ void test_pack_midx__odb_create(void)
 	git_str_dispose(&expected_midx);
 
 	cl_git_pass(git_futils_rmdir_r("./clone.git", NULL, GIT_RMDIR_REMOVE_FILES));
+}
+
+void test_pack_midx__odb_create(void)
+{
+	assert_odb_create(false);
+}
+
+void test_pack_midx__odb_expand_partial_index(void)
+{
+	assert_odb_create(true);
 }
