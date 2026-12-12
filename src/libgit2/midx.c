@@ -20,7 +20,8 @@
 
 #define MIDX_SIGNATURE 0x4d494458 /* "MIDX" */
 #define MIDX_VERSION 1
-#define MIDX_OBJECT_ID_VERSION 1
+#define MIDX_OBJECT_ID_VERSION_SHA1 1
+#define MIDX_OBJECT_ID_VERSION_SHA256 2
 struct git_midx_header {
 	uint32_t signature;
 	uint8_t version;
@@ -35,6 +36,13 @@ struct git_midx_header {
 #define MIDX_OID_LOOKUP_ID 0x4f49444c	   /* "OIDL" */
 #define MIDX_OBJECT_OFFSETS_ID 0x4f4f4646	   /* "OOFF" */
 #define MIDX_OBJECT_LARGE_OFFSETS_ID 0x4c4f4646 /* "LOFF" */
+
+static uint8_t midx_object_id_version(git_oid_t oid_type)
+{
+	return oid_type == GIT_OID_SHA256 ?
+		MIDX_OBJECT_ID_VERSION_SHA256 :
+		MIDX_OBJECT_ID_VERSION_SHA1;
+}
 
 struct git_midx_chunk {
 	off64_t offset;
@@ -191,7 +199,7 @@ int git_midx_parse(
 
 	if (hdr->signature != htonl(MIDX_SIGNATURE) ||
 	    hdr->version != MIDX_VERSION ||
-	    hdr->object_id_version != MIDX_OBJECT_ID_VERSION) {
+	    hdr->object_id_version != midx_object_id_version(idx->oid_type)) {
 		return midx_error("unsupported multi-pack index version");
 	}
 	if (hdr->chunks == 0)
@@ -710,7 +718,7 @@ static int midx_write(
 
 	hdr.signature = htonl(MIDX_SIGNATURE);
 	hdr.version = MIDX_VERSION;
-	hdr.object_id_version = MIDX_OBJECT_ID_VERSION;
+	hdr.object_id_version = midx_object_id_version(w->oid_type);
 	hdr.base_midx_files = 0;
 
 	hash_cb_data.write_cb = write_cb;
