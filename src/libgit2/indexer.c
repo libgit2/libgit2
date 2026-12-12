@@ -1373,14 +1373,6 @@ int git_indexer_commit(git_indexer *idx, git_indexer_progress *stats)
 
 	git_filebuf_write(&index_file, checksum, checksum_size);
 
-	/* Figure out what the final name should be */
-	if (index_path(&filename, idx, ".idx") < 0)
-		goto on_error;
-
-	/* Commit file */
-	if (git_filebuf_commit_at(&index_file, filename.ptr) < 0)
-		goto on_error;
-
 	if (git_mwindow_free_all(&idx->pack->mwf) < 0)
 		goto on_error;
 
@@ -1394,7 +1386,7 @@ int git_indexer_commit(git_indexer *idx, git_indexer_progress *stats)
 	 */
 	if (p_ftruncate(idx->pack->mwf.fd, idx->pack->mwf.size) < 0) {
 		git_error_set(GIT_ERROR_OS, "failed to truncate pack file '%s'", idx->pack->pack_name);
-		return -1;
+		goto on_error;
 	}
 #endif
 
@@ -1416,6 +1408,12 @@ int git_indexer_commit(git_indexer *idx, git_indexer_progress *stats)
 
 	/* And don't forget to rename the packfile to its new place. */
 	if (p_rename(idx->pack->pack_name, git_str_cstr(&filename)) < 0)
+		goto on_error;
+
+	/* ODB readers discover packs by scanning for .idx files. Publish
+	 * the index only after the corresponding pack is in place. */
+	if (index_path(&filename, idx, ".idx") < 0 ||
+	    git_filebuf_commit_at(&index_file, filename.ptr) < 0)
 		goto on_error;
 
 	/* And fsync the parent directory if we're asked to. */
