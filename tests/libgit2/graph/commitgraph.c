@@ -173,3 +173,24 @@ void test_graph_commitgraph__validate_corrupt(void)
 
 	cl_fixture_cleanup("testrepo.git");
 }
+
+void test_graph_commitgraph__writer_add_index_file_sha256(void)
+{
+	git_repository *repo;
+	git_commit_graph_writer *w = NULL;
+	git_commit_graph_writer_options opts = GIT_COMMIT_GRAPH_WRITER_OPTIONS_INIT;
+	git_str path = GIT_STR_INIT;
+
+	cl_git_pass(git_repository_open(&repo, cl_fixture("testrepo_256.git")));
+
+	opts.oid_type = GIT_OID_SHA256;
+	cl_git_pass(git_commit_graph_writer_new(&w, "info", &opts));
+
+	cl_git_pass(git_str_joinpath(&path, git_repository_path(repo),
+		"objects/pack/pack-b87f1f214098b19ce092afb9ef6e7643653c03e7f91faa27b767e3eb8225f0f6.idx"));
+	cl_git_pass(git_commit_graph_writer_add_index_file(w, repo, git_str_cstr(&path)));
+
+	git_str_dispose(&path);
+	git_commit_graph_writer_free(w);
+	git_repository_free(repo);
+}
