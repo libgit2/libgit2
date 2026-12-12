@@ -23,5 +23,7 @@ fi
 
 mkdir -p "$BUILD_TEMP"
 
+choco install unzip -y
+
 curl -s -L "$MINGW_URI" -o "$BUILD_TEMP"/mingw-"$ARCH".zip
 unzip -q "$BUILD_TEMP"/mingw-"$ARCH".zip -d "$BUILD_TEMP"

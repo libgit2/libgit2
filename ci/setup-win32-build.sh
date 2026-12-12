@@ -23,5 +23,7 @@ fi
 
 mkdir -p "$BUILD_TEMP"
 
+choco install unzip -y
+
 curl -s -L "$LIBSSH2_URI" -o "$BUILD_TEMP"/libssh2-"$ARCH".zip
 unzip -q "$BUILD_TEMP"/libssh2-"$ARCH".zip -d "$BUILD_TEMP"
