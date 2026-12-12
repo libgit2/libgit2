@@ -298,6 +298,13 @@ static int recv_pkt(
 
 	git_staticstr_consume(&t->buffer, line_end);
 
+	/* Both ERR and sideband channel 3 terminate the exchange. */
+	if (pkt->type == GIT_PKT_ERR) {
+		git_error_set(GIT_ERROR_NET, "remote error: %s", ((git_pkt_err *)pkt)->error);
+		git_pkt_free(pkt);
+		return -1;
+	}
+
 	if (out_type != NULL)
 		*out_type = pkt->type;
 	if (out_pkt != NULL)
