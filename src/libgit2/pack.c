@@ -1344,7 +1344,7 @@ int git_pack_foreach_entry(
 
 			git_vector_sort(&offsets);
 			git_vector_foreach(&offsets, i, current)
-				git_vector_insert(&oids, (void*)&index[5 * (current - off)]);
+				git_vector_insert(&oids, (void*)&index[(p->oid_size / 4) * (current - off)]);
 		} else {
 			for (i = 0; i < p->num_objects; i++)
 				git_vector_insert(&offsets, (void*)&index[(p->oid_size + 4) * i]);

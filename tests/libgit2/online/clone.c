@@ -1413,6 +1413,55 @@ void test_online_clone__sha256(void)
 	git_reference_free(head);
 }
 
+void test_online_clone__sha256_push(void)
+{
+	git_clone_options options = GIT_CLONE_OPTIONS_INIT;
+	char *refspec = "refs/heads/sha256-push:refs/heads/sha256-push";
+	git_strarray specs = { NULL, 1 };
+	git_signature *signature;
+	git_commit *parent;
+	git_tree *tree;
+	git_remote *remote;
+	const git_remote_head **heads;
+	size_t heads_len, i;
+	git_oid commit_id;
+	bool found = false;
+
+	if (!_remote_url)
+		cl_skip();
+
+	specs.strings = &refspec;
+
+	cl_git_pass(git_clone(&g_repo, _remote_url, "./sha256_push", &options));
+	cl_assert_equal_i(GIT_OID_SHA256, git_repository_oid_type(g_repo));
+
+	cl_git_pass(git_revparse_single((git_object **)&parent, g_repo, "HEAD^{commit}"));
+	cl_git_pass(git_commit_tree(&tree, parent));
+	cl_git_pass(git_signature_now(&signature, "libgit2", "libgit2@example.com"));
+	cl_git_pass(git_commit_create_v(&commit_id, g_repo, "refs/heads/sha256-push",
+		signature, signature, NULL, "sha256 push\n", tree, 1, parent));
+
+	cl_git_pass(git_remote_lookup(&remote, g_repo, "origin"));
+	cl_git_pass(git_remote_push(remote, &specs, NULL));
+
+	cl_git_pass(git_remote_connect(remote, GIT_DIRECTION_FETCH, NULL, NULL, NULL));
+	cl_git_pass(git_remote_ls(&heads, &heads_len, remote));
+
+	for (i = 0; i < heads_len; i++) {
+		if (strcmp(heads[i]->name, "refs/heads/sha256-push") == 0) {
+			cl_assert(git_oid_equal(&commit_id, &heads[i]->oid));
+			found = true;
+		}
+	}
+
+	cl_assert(found);
+
+	git_remote_free(remote);
+	git_signature_free(signature);
+	git_tree_free(tree);
+	git_commit_free(parent);
+}
+
 void test_online_clone__connect_timeout_configurable(void)
 {
 #ifdef GIT_HTTPS_WINHTTP

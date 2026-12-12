@@ -78,6 +78,40 @@ void test_pack_midx__writer(void)
 	git_repository_free(repo);
 }
 
+void test_pack_midx__writer_sha256(void)
+{
+	git_midx_writer *w = NULL;
+	git_midx_writer_options opts = GIT_MIDX_WRITER_OPTIONS_INIT;
+	struct git_midx_file *idx;
+	struct git_midx_entry e;
+	git_buf dump = GIT_BUF_INIT;
+	git_oid id;
+
+	cl_fixture_sandbox("testrepo_256.git");
+
+	opts.oid_type = GIT_OID_SHA256;
+	cl_git_pass(git_midx_writer_new(&w, cl_git_sandbox_path(0, "testrepo_256.git", "objects", "pack", NULL), &opts));
+
+	cl_git_pass(git_midx_writer_add(w, "pack-b87f1f214098b19ce092afb9ef6e7643653c03e7f91faa27b767e3eb8225f0f6.idx"));
+	cl_git_pass(git_midx_writer_add(w, "pack-e2f07f30db7e480ea84a0e64ee791b9b270067124b2609019b74f33f256f33fa.idx"));
+	cl_git_pass(git_midx_writer_add(w, "pack-f72bbfa35af982c2a60735152c80b24ee981cf102db76764c383f9b87935d0d3.idx"));
+
+	cl_git_pass(git_midx_writer_dump(&dump, w));
+	cl_assert_equal_i(2, (unsigned char)dump.ptr[5]);
+
+	cl_git_pass(git_midx_writer_commit(w));
+
+	cl_git_pass(git_midx_open(&idx, "testrepo_256.git/objects/pack/multi-pack-index", GIT_OID_SHA256));
+	cl_git_pass(git_oid_from_string(&id, "66fe8385c6378bfa5ca5573bd0fdd773e4eadb0e86416b483f2c50c839859ecb", GIT_OID_SHA256));
+	cl_git_pass(git_midx_entry_find(&e, idx, &id, GIT_OID_SHA256_HEXSIZE));
+	cl_assert_equal_oid(&e.sha1, &id);
+
+	git_midx_free(idx);
+	git_buf_dispose(&dump);
+	git_midx_writer_free(w);
+	cl_fixture_cleanup("testrepo_256.git");
+}
+
 void test_pack_midx__odb_create(void)
 {
 	git_repository *repo;
