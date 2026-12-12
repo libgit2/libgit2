@@ -1,4 +1,5 @@
 #include "clar_libgit2.h"
+#include "clar_libgit2_alloc.h"
 
 #include <git2.h>
 #include <git2/sys/commit_graph.h>
@@ -127,6 +128,27 @@ void test_graph_commitgraph__writer(void)
 	git_str_dispose(&path);
 	git_commit_graph_writer_free(w);
 	git_repository_free(repo);
+}
+
+void test_graph_commitgraph__open_allocation_failure(void)
+{
+	const char *path = cl_fixture("testrepo.git/objects/info/commit-graph");
+	git_commit_graph_file *file = NULL;
+	int before, after, error;
+
+	/* Find the next available descriptor before failing the allocation. */
+	cl_assert((before = git_futils_open_ro(path)) >= 0);
+	cl_must_pass(p_close(before));
+
+	cl_alloc_limit(0);
+	error = git_commit_graph_file_open(&file, path, GIT_OID_SHA1);
+	cl_alloc_reset();
+
+	cl_git_fail(error);
+	cl_assert_equal_p(NULL, file);
+	cl_assert((after = git_futils_open_ro(path)) >= 0);
+	cl_must_pass(p_close(after));
+	cl_assert_equal_i(before, after);
 }
 
 void test_graph_commitgraph__validate(void)
