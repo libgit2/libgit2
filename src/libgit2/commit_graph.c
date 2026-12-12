@@ -470,7 +470,10 @@ int git_commit_graph_file_open(
 	cgraph_size = (size_t)st.st_size;
 
 	file = git__calloc(1, sizeof(git_commit_graph_file));
-	GIT_ERROR_CHECK_ALLOC(file);
+	if (!file) {
+		p_close(fd);
+		return -1;
+	}
 
 	file->oid_type = oid_type;
 
