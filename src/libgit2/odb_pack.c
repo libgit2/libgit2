@@ -655,9 +655,10 @@ static int pack_backend__exists_prefix(
 	struct pack_backend *pb = (struct pack_backend *)backend;
 	struct git_pack_entry e = {0};
 
-	error = pack_entry_find_prefix(&e, pb, short_id, len);
-	git_oid_cpy(out, &e.id);
-	return error;
+	if ((error = pack_entry_find_prefix(&e, pb, short_id, len)) < 0)
+		return error;
+
+	return git_oid_cpy(out, &e.id);
 }
 
 static int pack_backend__foreach(git_odb_backend *_backend, git_odb_foreach_cb cb, void *data)
