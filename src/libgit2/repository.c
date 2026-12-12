@@ -71,6 +71,7 @@ static int check_extensions(git_config *config, int version);
 static int load_global_config(git_config **config, bool use_env);
 static int load_objectformat(git_repository *repo, git_config *config);
 static int load_refstorage_format(git_repository *repo, git_config *config);
+static int read_repository_format(git_repository *repo);
 
 #define GIT_COMMONDIR_FILE "commondir"
 #define GIT_GITDIR_FILE "gitdir"
@@ -249,20 +250,26 @@ done:
 	return error;
 }
 
-GIT_INLINE(int) validate_repo_path(git_str *path)
+GIT_INLINE(int) validate_repo_path(git_str *path, size_t oid_hexsize)
 {
-	/*
-	 * The longest static path in a repository (or commondir) is the
-	 * packed refs file.  (Loose refs may be longer since they
-	 * include the reference name, but will be validated when the
-	 * path is constructed.)
-	 */
-	static size_t suffix_len =
-		CONST_STRLEN("objects/pack/pack-.pack.lock") +
-		GIT_OID_MAX_HEXSIZE;
+	/* A pack lock path includes the repository's full object ID. */
+	return git_fs_path_validate_str_length_with_suffix(path,
+		CONST_STRLEN("objects/pack/pack-.pack.lock") + oid_hexsize);
+}
 
-	return git_fs_path_validate_str_length_with_suffix(
-		path, suffix_len);
+static int validate_repo_paths(
+	git_str *repository_path,
+	git_str *common_path,
+	bool separate_commondir,
+	size_t oid_hexsize)
+{
+	int error;
+
+	if ((error = validate_repo_path(common_path, oid_hexsize)) < 0)
+		return error;
+
+	return separate_commondir ?
+		validate_repo_path(repository_path, oid_hexsize) : 0;
 }
 
 /*
@@ -295,11 +302,24 @@ static int is_valid_repository_path(
 	if (git_fs_path_contains_dir(common_path, GIT_REFS_DIR) == false)
 		return 0;
 
-	/* Ensure the repo (and commondir) are valid paths */
-	if ((error = validate_repo_path(common_path)) < 0 ||
-	    (separate_commondir &&
-	     (error = validate_repo_path(repository_path)) < 0))
-		return error;
+	/* Only read the object format early if the longest OID would not fit. */
+	if (validate_repo_paths(repository_path, common_path,
+			separate_commondir, GIT_OID_MAX_HEXSIZE) < 0) {
+		git_repository format = {0};
+
+		if ((error = validate_repo_paths(repository_path, common_path,
+				separate_commondir, GIT_OID_SHA1_HEXSIZE)) < 0)
+			return error;
+
+		git_error_clear();
+		format.gitdir = repository_path->ptr;
+		format.commondir = common_path->ptr;
+
+		if ((error = read_repository_format(&format)) < 0 ||
+		    (error = validate_repo_paths(repository_path, common_path,
+				separate_commondir, git_oid_hexsize(format.oid_type))) < 0)
+			return error;
+	}
 
 	*out = true;
 	return 0;
@@ -2954,6 +2974,10 @@ int git_repository_init_ext(
 			goto out;
 		}
 
+		if ((error = validate_repo_paths(&repo_path, &common_path, true,
+				git_oid_hexsize(oid_type))) < 0)
+			goto out;
+
 		opts->flags |= GIT_REPOSITORY_INIT__IS_REINIT;
 
 		if ((error = repo_init_config(repo_path.ptr, wd, opts->flags, opts->mode,
@@ -2975,7 +2999,8 @@ int git_repository_init_ext(
 						     strlen("ref: " GIT_INVALID_HEAD));
 		mode_t dmode = pick_dir_mode(opts);
 
-		if ((error = repo_init_structure(repo_path.ptr, wd, opts)) < 0 ||
+		if ((error = validate_repo_path(&repo_path, git_oid_hexsize(oid_type))) < 0 ||
+		    (error = repo_init_structure(repo_path.ptr, wd, opts)) < 0 ||
 		    (error = repo_init_config(repo_path.ptr, wd, opts->flags, opts->mode,
 					      oid_type, refdb_type)) < 0)
 			goto out;
