@@ -93,6 +93,12 @@ int git_odb__error_notfound(
 int git_odb__error_ambiguous(const char *message);
 
 /*
+ * Ensure that the given object id is of the expected type; returns
+ * GIT_EINVALID and sets an error message if it is not.
+ */
+int git_odb__check_oid_type(git_oid_t expected, const git_oid *id);
+
+/*
  * Attempt to read object header or just return whole object if it could
  * not be read.
  */

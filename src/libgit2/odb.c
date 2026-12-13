@@ -760,8 +760,13 @@ static int odb_freshen_1(
 
 int git_odb__freshen(git_odb *db, const git_oid *id)
 {
+	int error;
+
 	GIT_ASSERT_ARG(db);
 	GIT_ASSERT_ARG(id);
+
+	if ((error = git_odb__check_oid_type(db->options.oid_type, id)) < 0)
+		return error;
 
 	if (odb_freshen_1(db, id, false))
 		return 1;
@@ -785,7 +790,7 @@ int git_odb_exists_ext(git_odb *db, const git_oid *id, unsigned int flags)
 	GIT_ASSERT_ARG(db);
 	GIT_ASSERT_ARG(id);
 
-	if (git_oid_is_zero(id))
+	if (git_oid_is_zero(id) || git_oid_type(id) != db->options.oid_type)
 		return 0;
 
 	if ((object = git_cache_get_raw(odb_cache(db), id)) != NULL) {
@@ -864,6 +869,9 @@ int git_odb_exists_prefix(
 	GIT_ASSERT_ARG(db);
 	GIT_ASSERT_ARG(short_id);
 
+	if ((error = git_odb__check_oid_type(db->options.oid_type, short_id)) < 0)
+		return error;
+
 	if (len < GIT_OID_MINPREFIXLEN)
 		return git_odb__error_ambiguous("prefix length too short");
 
@@ -909,6 +917,11 @@ int git_odb_expand_ids(
 
 		if (!query->type)
 			query->type = GIT_OBJECT_ANY;
+
+		if (git_oid_type(&query->id) != db->options.oid_type) {
+			query->length = 0;
+			error = GIT_ENOTFOUND;
+		}
 
 		/* if we have a short OID, expand it first */
 		if (query->length >= GIT_OID_MINPREFIXLEN && query->length < hex_size) {
@@ -1040,6 +1053,9 @@ int git_odb__read_header_or_object(
 	if (git_oid_is_zero(id))
 		return error_null_oid(GIT_ENOTFOUND, "cannot read object");
 
+	if ((error = git_odb__check_oid_type(db->options.oid_type, id)) < 0)
+		return error;
+
 	if ((object = git_cache_get_raw(odb_cache(db), id)) != NULL) {
 		*len_p = object->cached.size;
 		*type_p = object->cached.type;
@@ -1162,6 +1178,9 @@ int git_odb_read(git_odb_object **out, git_odb *db, const git_oid *id)
 
 	if (git_oid_is_zero(id))
 		return error_null_oid(GIT_ENOTFOUND, "cannot read object");
+
+	if ((error = git_odb__check_oid_type(db->options.oid_type, id)) < 0)
+		return error;
 
 	*out = git_cache_get_raw(odb_cache(db), id);
 	if (*out != NULL)
@@ -1312,6 +1331,10 @@ int git_odb_read_prefix(
 
 	GIT_ASSERT_ARG(out);
 	GIT_ASSERT_ARG(db);
+	GIT_ASSERT_ARG(short_id);
+
+	if ((error = git_odb__check_oid_type(db->options.oid_type, short_id)) < 0)
+		return error;
 
 	hex_size = git_oid_hexsize(db->options.oid_type);
 
@@ -1572,6 +1595,10 @@ int git_odb_open_rstream(
 
 	GIT_ASSERT_ARG(stream);
 	GIT_ASSERT_ARG(db);
+	GIT_ASSERT_ARG(oid);
+
+	if ((error = git_odb__check_oid_type(db->options.oid_type, oid)) < 0)
+		return error;
 
 	if ((error = git_mutex_lock(&db->lock)) < 0) {
 		git_error_set(GIT_ERROR_ODB, "failed to acquire the odb lock");
@@ -1743,6 +1770,19 @@ static int error_null_oid(int error, const char *message)
 {
 	git_error_set(GIT_ERROR_ODB, "odb: %s: null OID cannot exist", message);
 	return error;
+}
+
+int git_odb__check_oid_type(git_oid_t expected, const git_oid *id)
+{
+	git_oid_t actual = git_oid_type(id);
+
+	if (actual == expected)
+		return 0;
+
+	git_error_set(GIT_ERROR_ODB,
+		"invalid object id type '%s' for an object database using '%s'",
+		git_oid_type_name(actual), git_oid_type_name(expected));
+	return GIT_EINVALID;
 }
 
 int git_odb__error_ambiguous(const char *message)
