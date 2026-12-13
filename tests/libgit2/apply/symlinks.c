@@ -76,6 +76,7 @@ void test_apply_symlinks__cleanup(void)
 	remove_link(REPO_PATH "/h");
 	remove_link(REPO_PATH "/h2");
 	remove_link(REPO_PATH "/c");
+	remove_link(REPO_PATH "/d");
 	remove_link(REPO_PATH "/ext");
 	remove_link(REPO_PATH "/link");
 
@@ -971,4 +972,338 @@ void test_apply_symlinks__workdir_reader_rejects_symlink_parent(void)
 
 	git_str_dispose(&buf);
 	git_reader_free(reader);
+}
+
+static void assert_symlink_copied(git_apply_location_t location)
+{
+	cl_must_pass(p_symlink(".git/hooks", REPO_PATH "/h"));
+	commit_symlink("h");
+
+	cl_git_pass(apply_buf(DIFF_COPY_LINK, location, 0));
+
+	assert_link(REPO_PATH "/h", ".git/hooks");
+	assert_index_mode("h", GIT_FILEMODE_LINK);
+
+	if (location == GIT_APPLY_LOCATION_INDEX) {
+		cl_assert(!path_lexists(REPO_PATH "/c"));
+		assert_index_mode("c", GIT_FILEMODE_LINK);
+	} else {
+		assert_link(REPO_PATH "/c", ".git/hooks");
+
+		if (location == GIT_APPLY_LOCATION_WORKDIR)
+			assert_index_mode("c", 0);
+		else
+			assert_index_mode("c", GIT_FILEMODE_LINK);
+	}
+}
+
+/* As in git, a copy leaves its source in place. */
+void test_apply_symlinks__copy_symlink_keeps_source(void)
+{
+	assert_symlink_copied(GIT_APPLY_LOCATION_WORKDIR);
+}
+
+void test_apply_symlinks__copy_symlink_keeps_source_index(void)
+{
+	assert_symlink_copied(GIT_APPLY_LOCATION_INDEX);
+}
+
+void test_apply_symlinks__copy_symlink_keeps_source_both(void)
+{
+	assert_symlink_copied(GIT_APPLY_LOCATION_BOTH);
+}
+
+/* A later deletion of the copy source still removes it. */
+void test_apply_symlinks__copy_symlink_then_delete_source(void)
+{
+	cl_must_pass(p_symlink(".git/hooks", REPO_PATH "/h"));
+	commit_symlink("h");
+
+	cl_git_pass(apply_buf(DIFF_COPY_LINK DIFF_DELETE_LINK,
+		GIT_APPLY_LOCATION_WORKDIR, 0));
+
+	cl_assert(!path_lexists(REPO_PATH "/h"));
+	assert_link(REPO_PATH "/c", ".git/hooks");
+}
+
+#define DIFF_RETARGET_H \
+	"diff --git a/h b/h\n" \
+	"index 6425c05..d09b807 120000\n" \
+	"--- a/h\n" \
+	"+++ b/h\n" \
+	"@@ -1 +1 @@\n" \
+	"-.git/hooks\n" \
+	"\\ No newline at end of file\n" \
+	"+../" OUTSIDE_PATH "\n" \
+	"\\ No newline at end of file\n"
+
+#define DIFF_REPLACE_LINK_WITH_FILE \
+	DIFF_DELETE_LINK \
+	"diff --git a/h b/h\n" \
+	"new file mode 100644\n" \
+	"index 0000000..a62f486\n" \
+	"--- /dev/null\n" \
+	"+++ b/h\n" \
+	"@@ -0,0 +1 @@\n" \
+	"+echo one\n"
+
+#define DIFF_COPY_FROM_HOOK \
+	"diff --git a/h/post-checkout b/leak\n" \
+	"similarity index 100%\n" \
+	"copy from h/post-checkout\n" \
+	"copy to leak\n"
+
+#define DIFF_ADD_DIR_LINK \
+	"diff --git a/d b/d\n" \
+	"new file mode 120000\n" \
+	"index 0000000..6425c05\n" \
+	"--- /dev/null\n" \
+	"+++ b/d\n" \
+	"@@ -0,0 +1 @@\n" \
+	"+.git/hooks\n" \
+	"\\ No newline at end of file\n"
+
+#define DIFF_COPY_SCRIPT_BEYOND_LINK \
+	"diff --git a/script b/d/post-checkout\n" \
+	"similarity index 100%\n" \
+	"copy from script\n" \
+	"copy to d/post-checkout\n"
+
+static void assert_index_target(const char *path, const char *expected)
+{
+	const git_index_entry *entry;
+	git_index *index;
+	git_blob *blob;
+
+	cl_git_pass(git_repository_index(&index, repo));
+	cl_git_pass(git_index_read(index, 1));
+
+	cl_assert((entry = git_index_get_bypath(index, path, 0)) != NULL);
+	cl_assert_equal_i(GIT_FILEMODE_LINK, entry->mode);
+	cl_git_pass(git_blob_lookup(&blob, repo, &entry->id));
+	cl_assert_equal_sz(strlen(expected), (size_t)git_blob_rawsize(blob));
+	cl_assert(!memcmp(expected, git_blob_rawcontent(blob),
+		strlen(expected)));
+
+	git_blob_free(blob);
+	git_index_free(index);
+}
+
+static void assert_copied_after_delete(git_apply_location_t location)
+{
+	cl_must_pass(p_symlink(".git/hooks", REPO_PATH "/h"));
+	commit_symlink("h");
+
+	cl_git_pass(apply_buf(DIFF_DELETE_LINK DIFF_COPY_LINK,
+		location, 0));
+
+	if (location == GIT_APPLY_LOCATION_INDEX) {
+		assert_link(REPO_PATH "/h", ".git/hooks");
+		cl_assert(!path_lexists(REPO_PATH "/c"));
+		assert_index_mode("h", 0);
+		assert_index_target("c", ".git/hooks");
+	} else {
+		cl_assert(!path_lexists(REPO_PATH "/h"));
+		assert_link(REPO_PATH "/c", ".git/hooks");
+
+		if (location == GIT_APPLY_LOCATION_WORKDIR) {
+			assert_index_mode("h", GIT_FILEMODE_LINK);
+			assert_index_mode("c", 0);
+		} else {
+			assert_index_mode("h", 0);
+			assert_index_target("c", ".git/hooks");
+		}
+	}
+}
+
+/* A copy of a symlink that the patch deletes reads the original. */
+void test_apply_symlinks__copy_symlink_after_delete_of_source(void)
+{
+	assert_copied_after_delete(GIT_APPLY_LOCATION_WORKDIR);
+}
+
+void test_apply_symlinks__copy_symlink_after_delete_of_source_index(void)
+{
+	assert_copied_after_delete(GIT_APPLY_LOCATION_INDEX);
+}
+
+void test_apply_symlinks__copy_symlink_after_delete_of_source_both(void)
+{
+	assert_copied_after_delete(GIT_APPLY_LOCATION_BOTH);
+}
+
+static void assert_symlink_copied_after_retarget(
+	git_apply_location_t location)
+{
+	cl_must_pass(p_symlink(".git/hooks", REPO_PATH "/h"));
+	commit_symlink("h");
+
+	cl_git_pass(apply_buf(DIFF_RETARGET_H DIFF_COPY_LINK, location, 0));
+
+	if (location == GIT_APPLY_LOCATION_INDEX) {
+		assert_link(REPO_PATH "/h", ".git/hooks");
+		cl_assert(!path_lexists(REPO_PATH "/c"));
+	} else {
+		assert_link(REPO_PATH "/h", "../" OUTSIDE_PATH);
+		assert_link(REPO_PATH "/c", ".git/hooks");
+	}
+
+	if (location == GIT_APPLY_LOCATION_WORKDIR) {
+		assert_index_target("h", ".git/hooks");
+		assert_index_mode("c", 0);
+	} else {
+		assert_index_target("h", "../" OUTSIDE_PATH);
+		assert_index_target("c", ".git/hooks");
+	}
+}
+
+/* A copy of a symlink that the patch retargets reads the original. */
+void test_apply_symlinks__copy_symlink_after_retarget_of_source(void)
+{
+	assert_symlink_copied_after_retarget(GIT_APPLY_LOCATION_WORKDIR);
+}
+
+void test_apply_symlinks__copy_symlink_after_retarget_of_source_index(void)
+{
+	assert_symlink_copied_after_retarget(GIT_APPLY_LOCATION_INDEX);
+}
+
+void test_apply_symlinks__copy_symlink_after_retarget_of_source_both(void)
+{
+	assert_symlink_copied_after_retarget(GIT_APPLY_LOCATION_BOTH);
+}
+
+static void assert_rejected_copy_beyond_link(
+	const char *patch,
+	git_apply_location_t location)
+{
+	cl_git_fail_with(GIT_EAPPLYFAIL, apply_buf(patch, location, 0));
+	cl_assert(strstr(git_error_last()->message,
+		"beyond a symbolic link") != NULL);
+
+	cl_assert(!path_lexists(REPO_PATH "/leak"));
+	assert_link(REPO_PATH "/h", ".git/hooks");
+	assert_index_mode("h", GIT_FILEMODE_LINK);
+	assert_index_mode("leak", 0);
+}
+
+static void assert_rejected_copy_from_beyond_link(const char *patch)
+{
+	cl_must_pass(p_symlink(".git/hooks", REPO_PATH "/h"));
+	commit_symlink("h");
+	cl_git_mkfile(REPO_PATH "/.git/hooks/post-checkout", "secret\n");
+
+	assert_rejected_copy_beyond_link(patch, GIT_APPLY_LOCATION_WORKDIR);
+	assert_rejected_copy_beyond_link(patch, GIT_APPLY_LOCATION_INDEX);
+	assert_rejected_copy_beyond_link(patch, GIT_APPLY_LOCATION_BOTH);
+}
+
+/* A copy does not read through a symlink in the path of its source. */
+void test_apply_symlinks__copy_source_beyond_symlink(void)
+{
+	assert_rejected_copy_from_beyond_link(DIFF_COPY_FROM_HOOK);
+}
+
+void test_apply_symlinks__copy_source_beyond_deleted_symlink(void)
+{
+	assert_rejected_copy_from_beyond_link(
+		DIFF_DELETE_LINK DIFF_COPY_FROM_HOOK);
+}
+
+/*
+ * The copy reads the file as it was before the patch, which is
+ * beyond the symlink, and not the file that the patch adds in place
+ * of the symlink.
+ */
+void test_apply_symlinks__copy_source_added_beyond_deleted_symlink(void)
+{
+	assert_rejected_copy_from_beyond_link(
+		DIFF_DELETE_LINK DIFF_ADD_HOOK DIFF_COPY_FROM_HOOK);
+}
+
+static void assert_rejected_copy_to_beyond_added_link(
+	const char *patch,
+	git_apply_location_t location)
+{
+	cl_git_fail_with(GIT_EAPPLYFAIL, apply_buf(patch, location, 0));
+	cl_assert(strstr(git_error_last()->message,
+		"beyond a symbolic link") != NULL);
+
+	cl_assert(!path_lexists(REPO_PATH "/d"));
+	cl_assert(!git_fs_path_exists(
+		REPO_PATH "/.git/hooks/post-checkout"));
+	assert_index_mode("d", 0);
+	assert_index_mode("d/post-checkout", 0);
+}
+
+static void assert_rejected_copy_to_beyond_added_links(const char *patch)
+{
+	cl_git_mkfile(REPO_PATH "/script", "echo one\n");
+	commit_symlink("script");
+
+	assert_rejected_copy_to_beyond_added_link(patch,
+		GIT_APPLY_LOCATION_WORKDIR);
+	assert_rejected_copy_to_beyond_added_link(patch,
+		GIT_APPLY_LOCATION_INDEX);
+	assert_rejected_copy_to_beyond_added_link(patch,
+		GIT_APPLY_LOCATION_BOTH);
+}
+
+/* A copy does not write through a symlink that the patch adds. */
+void test_apply_symlinks__copy_destination_beyond_added_symlink(void)
+{
+	assert_rejected_copy_to_beyond_added_links(
+		DIFF_ADD_DIR_LINK DIFF_COPY_SCRIPT_BEYOND_LINK);
+}
+
+void test_apply_symlinks__copy_destination_beyond_symlink_added_later(void)
+{
+	assert_rejected_copy_to_beyond_added_links(
+		DIFF_COPY_SCRIPT_BEYOND_LINK DIFF_ADD_DIR_LINK);
+}
+
+static void assert_rejected_add_beyond_copied_link(
+	const char *patch,
+	git_apply_location_t location)
+{
+	cl_git_fail_with(GIT_EAPPLYFAIL, apply_buf(patch, location, 0));
+	cl_assert(strstr(git_error_last()->message,
+		"beyond a symbolic link") != NULL);
+
+	cl_assert(!git_fs_path_exists(
+		REPO_PATH "/.git/hooks/post-checkout"));
+	cl_assert(!path_lexists(REPO_PATH "/c"));
+	assert_index_mode("c", 0);
+	assert_index_mode("c/post-checkout", 0);
+}
+
+static void assert_rejected_add_beyond_copied_links(const char *patch)
+{
+	cl_must_pass(p_symlink(".git/hooks", REPO_PATH "/h"));
+	commit_symlink("h");
+
+	assert_rejected_add_beyond_copied_link(patch,
+		GIT_APPLY_LOCATION_WORKDIR);
+	assert_rejected_add_beyond_copied_link(patch,
+		GIT_APPLY_LOCATION_INDEX);
+	assert_rejected_add_beyond_copied_link(patch,
+		GIT_APPLY_LOCATION_BOTH);
+}
+
+/* The copy of a retargeted symlink is the original symlink. */
+void test_apply_symlinks__copy_retargeted_symlink_is_symlink(void)
+{
+	assert_rejected_add_beyond_copied_links(
+		DIFF_RETARGET_H DIFF_COPY_LINK DIFF_ADD_COPIED_HOOK);
+}
+
+/*
+ * The copy of a symlink that the patch replaces with a file is the
+ * original symlink, as in git, and keeps its mode.
+ */
+void test_apply_symlinks__copy_replaced_symlink_is_symlink(void)
+{
+	assert_rejected_add_beyond_copied_links(
+		DIFF_REPLACE_LINK_WITH_FILE DIFF_COPY_LINK
+		DIFF_ADD_COPIED_HOOK);
 }
