@@ -197,9 +197,9 @@ static int commit_graph_parse_extra_edge_list(
 }
 
 int git_commit_graph_file_parse(
-		git_commit_graph_file *file,
-		const unsigned char *data,
-		size_t size)
+	git_commit_graph_file *file,
+	const unsigned char *data,
+	size_t size)
 {
 	struct git_commit_graph_header *hdr;
 	const unsigned char *chunk_hdr;
@@ -216,15 +216,18 @@ int git_commit_graph_file_parse(
 
 	checksum_size = git_oid_size(file->oid_type);
 
+	if (!checksum_size || checksum_size > sizeof(file->checksum))
+		return commit_graph_error("invalid object id type");
+
 	if (size < sizeof(struct git_commit_graph_header) + checksum_size)
 		return commit_graph_error("commit-graph is too short");
 
-	hdr = ((struct git_commit_graph_header *)data);
+	hdr = (struct git_commit_graph_header *)data;
 
-	if (hdr->signature != htonl(COMMIT_GRAPH_SIGNATURE) || hdr->version != COMMIT_GRAPH_VERSION
-	    || hdr->object_id_version != COMMIT_GRAPH_OBJECT_ID_VERSION) {
+	if (hdr->signature != htonl(COMMIT_GRAPH_SIGNATURE) || hdr->version != COMMIT_GRAPH_VERSION ||
+	    hdr->object_id_version != COMMIT_GRAPH_OBJECT_ID_VERSION)
 		return commit_graph_error("unsupported commit-graph version");
-	}
+
 	if (hdr->chunks == 0)
 		return commit_graph_error("no chunks in commit-graph");
 
@@ -283,6 +286,7 @@ int git_commit_graph_file_parse(
 			return commit_graph_error("unrecognized chunk ID");
 		}
 	}
+
 	last_chunk->length = (size_t)(trailer_offset - last_chunk_offset);
 
 	error = commit_graph_parse_oid_fanout(file, data, &chunk_oid_fanout);
@@ -341,17 +345,22 @@ error:
 	return error;
 }
 
-int git_commit_graph_validate(git_commit_graph *cgraph) {
+int git_commit_graph_validate(git_commit_graph *cgraph)
+{
 	unsigned char checksum[GIT_HASH_MAX_SIZE];
 	git_hash_algorithm_t checksum_type;
 	size_t checksum_size, trailer_offset;
 
 	checksum_type = git_oid_algorithm(cgraph->oid_type);
 	checksum_size = git_hash_size(checksum_type);
-	trailer_offset = cgraph->file->graph_map.len - checksum_size;
+
+	if (!checksum_size || checksum_size > sizeof(checksum))
+		return commit_graph_error("invalid object id type");
 
 	if (cgraph->file->graph_map.len < checksum_size)
 		return commit_graph_error("map length too small");
+
+	trailer_offset = cgraph->file->graph_map.len - checksum_size;
 
 	if (git_hash_buf(checksum, cgraph->file->graph_map.data, trailer_offset, checksum_type) < 0)
 		return commit_graph_error("could not calculate signature");
@@ -547,6 +556,9 @@ bool git_commit_graph_file_needs_refresh(const git_commit_graph_file *file, cons
 	ssize_t bytes_read;
 	unsigned char checksum[GIT_HASH_MAX_SIZE];
 	size_t checksum_size = git_oid_size(file->oid_type);
+
+	if (!checksum_size || checksum_size > sizeof(checksum))
+		return true;
 
 	/* TODO: properly open the file without access time using O_NOATIME */
 	fd = git_futils_open_ro(path);
