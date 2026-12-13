@@ -81,3 +81,41 @@ void test_object_lookupbypath__from_subdir_tree(void)
 	git_tree_free(tree);
 }
 
+void test_object_lookupbypath__entry_with_a_mode_that_is_not_its_type(void)
+{
+	git_repository *repo;
+	git_treebuilder *bld;
+	git_tree_entry *subdir;
+	git_object *obj = NULL;
+	git_tree *root, *bad;
+	git_oid bad_id;
+
+	repo = cl_git_sandbox_init("attr");
+
+	cl_git_pass(git_revparse_single((git_object **)&root, repo,
+		"HEAD^{tree}"));
+	cl_git_pass(git_tree_entry_bypath(&subdir, root, "subdir"));
+
+	/* a blob-mode entry that names a tree */
+	cl_git_pass(git_libgit2_opts(GIT_OPT_ENABLE_STRICT_OBJECT_CREATION, 0));
+	cl_git_pass(git_treebuilder_new(&bld, repo, NULL));
+	cl_git_pass(git_treebuilder_insert(NULL, bld, "file",
+		git_tree_entry_id(subdir), GIT_FILEMODE_BLOB));
+	cl_git_pass(git_treebuilder_write(&bad_id, bld));
+	cl_git_pass(git_libgit2_opts(GIT_OPT_ENABLE_STRICT_OBJECT_CREATION, 1));
+	cl_git_pass(git_tree_lookup(&bad, repo, &bad_id));
+
+	cl_assert_equal_i(GIT_ENOTFOUND, git_object_lookup_bypath(&obj,
+		(git_object *)bad, "file", GIT_OBJECT_BLOB));
+	cl_assert_equal_p(NULL, obj);
+
+	cl_assert_equal_i(GIT_ENOTFOUND, git_object_lookup_bypath(&obj,
+		(git_object *)bad, "file", GIT_OBJECT_ANY));
+	cl_assert_equal_p(NULL, obj);
+
+	git_tree_free(bad);
+	git_treebuilder_free(bld);
+	git_tree_entry_free(subdir);
+	git_tree_free(root);
+	cl_git_sandbox_cleanup();
+}
