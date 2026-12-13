@@ -14,6 +14,8 @@
 #include "oid.h"
 #include "oidarray.h"
 
+extern size_t git_indexer__max_object_size;
+
 /* Option to bypass checking existence of '.keep' files */
 bool git_disable_pack_keep_file_checks = false;
 
@@ -896,6 +898,11 @@ static int packfile_unpack_compressed(
 	size_t buffer_len, total = 0;
 	char *data = NULL;
 	int error;
+
+	if (size > git_indexer__max_object_size) {
+		git_error_set(GIT_ERROR_INVALID, "failed to inflate pack object: overly large object");
+		return -1;
+	}
 
 	GIT_ERROR_CHECK_ALLOC_ADD(&buffer_len, size, 1);
 	data = git__calloc(1, buffer_len);
