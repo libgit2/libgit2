@@ -1468,7 +1468,10 @@ static void checkout_mkdir_cache_clear(checkout_data *data)
 }
 
 static int mkpath2file(
-	checkout_data *data, const char *path, unsigned int mode)
+	checkout_data *data,
+	const char *path,
+	unsigned int mode,
+	bool create_new)
 {
 	struct stat st;
 	bool remove_existing = should_remove_existing(data);
@@ -1484,7 +1487,7 @@ static int mkpath2file(
 			data->opts.target_directory, mode, flags)) < 0)
 		return error;
 
-	if (remove_existing) {
+	if (remove_existing && !create_new) {
 		data->perfdata.stat_calls++;
 
 		if (p_lstat(path, &st) == 0) {
@@ -1565,7 +1568,8 @@ static int blob_content_to_file(
 
 	GIT_ASSERT(hint_path != NULL);
 
-	if ((error = mkpath2file(data, path, data->opts.dir_mode)) < 0)
+	if ((error = mkpath2file(data, path, data->opts.dir_mode,
+			create_new)) < 0)
 		return error;
 
 	if (flags <= 0)
@@ -1633,7 +1637,8 @@ static int blob_content_to_link(
 	git_str linktarget = GIT_STR_INIT;
 	int error;
 
-	if ((error = mkpath2file(data, path, data->opts.dir_mode)) < 0)
+	if ((error = mkpath2file(data, path, data->opts.dir_mode,
+			create_new)) < 0)
 		return error;
 
 	if ((error = git_blob__getbuf(&linktarget, blob)) < 0)
@@ -2443,7 +2448,8 @@ static int checkout_write_merge(
 		out_data.size = result.len;
 	}
 
-	if ((error = mkpath2file(data, path_workdir.ptr, data->opts.dir_mode)) < 0)
+	if ((error = mkpath2file(data, path_workdir.ptr, data->opts.dir_mode,
+			suffixed)) < 0)
 		goto done;
 
 	if (suffixed)
