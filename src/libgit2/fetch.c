@@ -179,6 +179,9 @@ int git_fetch_negotiate(git_remote *remote, const git_fetch_options *opts)
 		remote->nego.depth = opts->depth;
 	}
 
+	if ((error = git_remote__ensure_oid_type(remote)) < 0)
+		return error;
+
 	if (filter_wants(remote, opts) < 0)
 		return -1;
 
