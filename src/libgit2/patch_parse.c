@@ -999,7 +999,7 @@ static int check_prefix(
 
 done:
 	*out_len = (path - path_start);
-	*out = git__strndup(path_start, *out_len);
+	*out = git__substrdup(path_start, *out_len);
 
 	return (*out == NULL) ? -1 : 0;
 }
