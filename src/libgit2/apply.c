@@ -764,9 +764,12 @@ static int apply_one(
 
 	/*
 	 * Ensure that the file has not been deleted or renamed if we're
-	 * applying a modification delta.
+	 * applying a modification delta.  (A copy, like a rename, reads
+	 * its source as it was before the patch, so the source may
+	 * have been deleted or renamed by an earlier delta.)
 	 */
 	if (delta->status != GIT_DELTA_RENAMED &&
+	    delta->status != GIT_DELTA_COPIED &&
 	    delta->status != GIT_DELTA_ADDED) {
 		if (git_strmap_exists(removed_paths, delta->old_file.path)) {
 			error = apply_err("path '%s' has been renamed or deleted", delta->old_file.path);
@@ -779,9 +782,12 @@ static int apply_one(
 	 * use the already modified data in the postimage instead of the
 	 * content from the index or working directory.  (Don't do this in
 	 * the case of a rename, which must be specified before additional
-	 * deltas since we apply deltas to the target filename.)
+	 * deltas since we apply deltas to the target filename.  Nor in
+	 * the case of a copy, which, as in git, copies the source as it
+	 * was before the patch.)
 	 */
-	if (delta->status != GIT_DELTA_RENAMED) {
+	if (delta->status != GIT_DELTA_RENAMED &&
+	    delta->status != GIT_DELTA_COPIED) {
 		if ((error = git_reader_read(&pre_contents, &pre_id, &pre_filemode,
 		    postimage_reader, delta->old_file.path)) == 0) {
 			skip_preimage = true;
@@ -830,7 +836,12 @@ static int apply_one(
 		 * an exact rename situation) so trust the patch parsing to
 		 * validate and use the preimage data in that case.
 		 */
-		if (preimage) {
+		/*
+		 * A copy leaves its source in place.  Recording the source
+		 * in the preimage would make checkout treat it as removed,
+		 * because it is not written to the postimage.
+		 */
+		if (preimage && delta->status != GIT_DELTA_COPIED) {
 			memset(&pre_entry, 0, sizeof(git_index_entry));
 			pre_entry.path = delta->old_file.path;
 			pre_entry.mode = delta->old_file.mode ? delta->old_file.mode : pre_filemode;
@@ -871,6 +882,7 @@ static int apply_one(
 		error = git_strmap_set(removed_paths, delta->old_file.path, (char *) delta->old_file.path);
 
 	if (delta->status == GIT_DELTA_RENAMED ||
+	    delta->status == GIT_DELTA_COPIED ||
 	    delta->status == GIT_DELTA_ADDED)
 		git_strmap_delete(removed_paths, delta->new_file.path);
 
