@@ -538,6 +538,9 @@ static int handle_caret_curly_syntax(git_object **out, git_object *obj, const ch
 	if (*curly_braces_content == '/')
 		return handle_grep_syntax(out, git_object_owner(obj), git_object_id(obj), curly_braces_content + 1);
 
+	if (!strcmp(curly_braces_content, "object"))
+		return git_object_dup(out, obj);
+
 	expected_type = parse_obj_type(curly_braces_content);
 
 	if (expected_type == GIT_OBJECT_INVALID)
