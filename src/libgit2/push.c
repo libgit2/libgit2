@@ -530,7 +530,8 @@ int git_push_finish(git_push *push)
 		return -1;
 	}
 
-	if ((error = filter_refs(push->remote)) < 0 ||
+	if ((error = git_remote__ensure_oid_type(push->remote)) < 0 ||
+	    (error = filter_refs(push->remote)) < 0 ||
 	    (error = do_push(push)) < 0)
 		return error;
 

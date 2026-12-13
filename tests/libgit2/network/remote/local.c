@@ -496,6 +496,122 @@ void test_network_remote_local__sha256_oid_type(void)
 	cl_assert_equal_i(GIT_OID_SHA256, oid_type);
 }
 
+#define SHA1_MISMATCH_MESSAGE \
+	"the remote uses sha256 object ids, but the repository uses sha1"
+#define SHA256_MISMATCH_MESSAGE \
+	"the remote uses sha1 object ids, but the repository uses sha256"
+
+void test_network_remote_local__sha256_remote_can_be_listed(void)
+{
+	const git_remote_head **refs;
+	size_t refs_len;
+
+	connect_to_local_repository(cl_fixture("testrepo_256.git"));
+
+	cl_git_pass(git_remote_ls(&refs, &refs_len, remote));
+	cl_assert(refs_len > 0);
+	cl_assert_equal_i(GIT_OID_SHA256, git_oid_type(&refs[0]->oid));
+}
+
+void test_network_remote_local__sha256_remote_can_be_listed_detached(void)
+{
+	const git_remote_head **refs;
+	size_t refs_len;
+
+	git_str_sets(&file_path_buf,
+		cl_git_path_url(cl_fixture("testrepo_256.git")));
+
+	cl_git_pass(git_remote_create_detached(&remote,
+		git_str_cstr(&file_path_buf)));
+	cl_git_pass(git_remote_connect(remote, GIT_DIRECTION_FETCH,
+		NULL, NULL, NULL));
+
+	cl_git_pass(git_remote_ls(&refs, &refs_len, remote));
+	cl_assert(refs_len > 0);
+	cl_assert_equal_i(GIT_OID_SHA256, git_oid_type(&refs[0]->oid));
+}
+
+void test_network_remote_local__fetch_from_sha256_remote_fails(void)
+{
+	connect_to_local_repository(cl_fixture("testrepo_256.git"));
+
+	cl_git_fail(git_remote_fetch(remote, NULL, NULL, NULL));
+	cl_assert_equal_s(SHA1_MISMATCH_MESSAGE, git_error_last()->message);
+}
+
+void test_network_remote_local__push_to_sha256_remote_fails(void)
+{
+	char *refspec_strings[] = {
+		"master:master",
+	};
+	git_strarray array = {
+		refspec_strings,
+		1,
+	};
+	git_remote *localremote;
+	git_repository *remoterepo;
+	git_reference *ref;
+
+	connect_to_local_repository(cl_fixture("testrepo.git"));
+	cl_git_pass(git_remote_fetch(remote, &array, NULL, NULL));
+
+	cl_fixture_sandbox("testrepo_256.git");
+
+	cl_git_pass(git_remote_create_anonymous(&localremote, repo,
+		"./testrepo_256.git"));
+	cl_git_pass(git_remote_connect(localremote, GIT_DIRECTION_PUSH,
+		NULL, NULL, NULL));
+
+	cl_git_fail(git_remote_upload(localremote, &push_array, NULL));
+	cl_assert_equal_s(SHA1_MISMATCH_MESSAGE, git_error_last()->message);
+
+	git_remote_free(localremote);
+
+	cl_git_pass(git_repository_open(&remoterepo, "./testrepo_256.git"));
+	cl_git_pass(git_reference_lookup(&ref, remoterepo,
+		"refs/heads/master"));
+	cl_assert_equal_s(
+		"decaff3051968d1f3a2defd3d4a80ced03101555e1fd8913b3544026c0717d4f",
+		git_oid_tostr_s(git_reference_target(ref)));
+
+	git_reference_free(ref);
+	git_repository_free(remoterepo);
+	cl_fixture_cleanup("testrepo_256.git");
+}
+
+void test_network_remote_local__push_from_sha256_to_sha1_remote_fails(void)
+{
+	git_repository *repo256, *remoterepo;
+	git_remote *localremote;
+	git_reference *ref;
+
+	cl_fixture_sandbox("testrepo_256.git");
+	cl_fixture_sandbox("testrepo.git");
+
+	cl_git_pass(git_repository_open(&repo256, "./testrepo_256.git"));
+	cl_git_pass(git_remote_create_anonymous(&localremote, repo256,
+		"./testrepo.git"));
+	cl_git_pass(git_remote_connect(localremote, GIT_DIRECTION_PUSH,
+		NULL, NULL, NULL));
+
+	cl_git_fail(git_remote_upload(localremote, &push_array, NULL));
+	cl_assert_equal_s(SHA256_MISMATCH_MESSAGE, git_error_last()->message);
+
+	git_remote_free(localremote);
+	git_repository_free(repo256);
+
+	cl_git_pass(git_repository_open(&remoterepo, "./testrepo.git"));
+	cl_git_pass(git_reference_lookup(&ref, remoterepo,
+		"refs/heads/master"));
+	cl_assert_equal_s("a65fedf39aefe402d3bb6e24df4d4f5fe4547750",
+		git_oid_tostr_s(git_reference_target(ref)));
+
+	git_reference_free(ref);
+	git_repository_free(remoterepo);
+	cl_fixture_cleanup("testrepo_256.git");
+	cl_fixture_cleanup("testrepo.git");
+}
+
 void test_network_remote_local__anonymous_remote_inmemory_repo(void)
 {
 	git_repository *inmemory;
