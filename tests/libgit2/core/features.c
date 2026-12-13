@@ -100,7 +100,9 @@ void test_core_features__backends(void)
 	/* HTTP has no backend selection */
 	cl_assert(http == NULL);
 
-#if defined(GIT_HTTPS_OPENSSL)
+#if defined(GIT_HTTPS_APPLE_SECTRUST)
+	cl_assert_equal_s("openssl-sectrust", https);
+#elif defined(GIT_HTTPS_OPENSSL)
 	cl_assert_equal_s("openssl", https);
 #elif defined(GIT_HTTPS_OPENSSL_DYNAMIC)
 	cl_assert_equal_s("openssl-dynamic", https);

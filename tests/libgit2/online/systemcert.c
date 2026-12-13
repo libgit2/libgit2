@@ -77,7 +77,9 @@ void test_online_systemcert__custom_location(void)
 
 void test_online_systemcert__default(void)
 {
-#ifdef GIT_HTTPS_OPENSSL
+#if defined(GIT_HTTPS_APPLE_SECTRUST)
+	cl_git_pass(git_clone(&g_repo, SYSTEM_CERT_URL, "./cloned", NULL));
+#elif defined(GIT_HTTPS_OPENSSL)
 	cl_git_fail_with(GIT_ECERTIFICATE,
 		git_clone(&g_repo, SYSTEM_CERT_URL, "./cloned", NULL));
 #endif

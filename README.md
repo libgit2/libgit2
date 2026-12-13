@@ -265,7 +265,9 @@ Dependency options:
   OpenSSH command). `ON` implies `libssh2`; defaults to `OFF`.
 * `USE_HTTPS=type`: enables HTTPS support and optionally selects the
   provider; `type` can be set to `OpenSSL`, `OpenSSL-Dynamic` (to not
-  link against OpenSSL, but load it dynamically), `SecureTransport`,
+  link against OpenSSL, but load it dynamically), `OpenSSL-SecTrust`
+  (on Apple platforms, to also verify certificates with the system
+  trust store), `SecureTransport`,
   `Schannel` or `WinHTTP`; the default is `SecureTransport` on macOS,
   `WinHTTP` on Windows, and whichever of `OpenSSL` or `mbedTLS` is
   detected on other platforms. Defaults to `ON`.

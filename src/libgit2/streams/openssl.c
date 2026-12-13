@@ -36,6 +36,11 @@
 # include <openssl/bio.h>
 #endif
 
+#ifdef GIT_HTTPS_APPLE_SECTRUST
+# include <CoreFoundation/CoreFoundation.h>
+# include <Security/Security.h>
+#endif
+
 extern char *git__ssl_ciphers;
 
 SSL_CTX *git__ssl_ctx;
@@ -45,6 +50,11 @@ SSL_CTX *git__ssl_ctx;
 
 static BIO_METHOD *git_stream_bio_method;
 static int init_bio_method(void);
+
+#ifdef GIT_HTTPS_APPLE_SECTRUST
+/* Whether the application chose where to find certificates */
+static bool custom_cert_locations;
+#endif
 
 /**
  * This function aims to clean-up the SSL context which
@@ -136,6 +146,10 @@ static int openssl_init(void)
 #endif
 
 	OPENSSL_init_ssl(0, NULL);
+
+#ifdef GIT_HTTPS_APPLE_SECTRUST
+	custom_cert_locations = false;
+#endif
 
 	/*
 	 * Despite the name SSLv23_method, this is actually a version-
@@ -368,6 +382,111 @@ static bool check_host_name(const char *host, const char *name)
 	       git_net_hostname_matches_cert(host, name);
 }
 
+#ifdef GIT_HTTPS_APPLE_SECTRUST
+
+/*
+ * `SecTrustEvaluateWithError` replaced `SecTrustEvaluate`
+ * in macOS 10.14 and iOS 12.
+ */
+#if (defined(__MAC_OS_X_VERSION_MIN_REQUIRED) && \
+     __MAC_OS_X_VERSION_MIN_REQUIRED >= 101400) || \
+    (defined(__IPHONE_OS_VERSION_MIN_REQUIRED) && \
+     __IPHONE_OS_VERSION_MIN_REQUIRED >= 120000)
+# define GIT_SECTRUST_EVALUATE_WITH_ERROR 1
+#endif
+
+static bool sectrust_evaluate(SecTrustRef trust)
+{
+#ifdef GIT_SECTRUST_EVALUATE_WITH_ERROR
+	return SecTrustEvaluateWithError(trust, NULL);
+#else
+	SecTrustResultType result;
+
+	return SecTrustEvaluate(trust, &result) == noErr &&
+	       (result == kSecTrustResultProceed ||
+	        result == kSecTrustResultUnspecified);
+#endif
+}
+
+/* Ask the system whether it trusts the certificates that the server sent */
+static bool sectrust_trusts(SSL *ssl, const char *host)
+{
+	STACK_OF(X509) *chain = SSL_get_peer_cert_chain(ssl);
+	CFMutableArrayRef certs = NULL;
+	CFStringRef hostname = NULL;
+	SecPolicyRef policy = NULL;
+	SecTrustRef trust = NULL;
+	bool trusted = false;
+	int i;
+
+	if (sk_X509_num(chain) <= 0)
+		return false;
+
+	certs = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+	hostname = CFStringCreateWithCString(NULL, host, kCFStringEncodingUTF8);
+
+	if (!certs || !hostname)
+		goto done;
+
+	for (i = 0; i < sk_X509_num(chain); i++) {
+		unsigned char *der = NULL;
+		int len = i2d_X509(sk_X509_value(chain, i), &der);
+		CFDataRef data;
+		SecCertificateRef cert;
+
+		if (len < 0)
+			goto done;
+
+		data = CFDataCreate(NULL, der, len);
+		OPENSSL_free(der);
+
+		cert = data ? SecCertificateCreateWithData(NULL, data) : NULL;
+
+		if (data)
+			CFRelease(data);
+
+		if (!cert)
+			goto done;
+
+		CFArrayAppendValue(certs, cert);
+		CFRelease(cert);
+	}
+
+	if ((policy = SecPolicyCreateSSL(true, hostname)) != NULL &&
+	    SecTrustCreateWithCertificates(certs, policy, &trust) == noErr)
+		trusted = sectrust_evaluate(trust);
+
+done:
+	if (trust)
+		CFRelease(trust);
+	if (policy)
+		CFRelease(policy);
+	if (hostname)
+		CFRelease(hostname);
+	if (certs)
+		CFRelease(certs);
+
+	return trusted;
+}
+
+#endif
+
+static bool chain_trusted(SSL *ssl, const char *host)
+{
+	if (SSL_get_verify_result(ssl) == X509_V_OK)
+		return true;
+
+#ifdef GIT_HTTPS_APPLE_SECTRUST
+	/* The application's certificate locations replace the system's */
+	if (!custom_cert_locations)
+		return sectrust_trusts(ssl, host);
+#else
+	GIT_UNUSED(host);
+#endif
+
+	return false;
+}
+
 static int verify_server_cert(SSL *ssl, const char *host)
 {
 	X509 *cert = NULL;
@@ -382,7 +501,7 @@ static int verify_server_cert(SSL *ssl, const char *host)
 	size_t addrlen = 0;
 	int i = -1, j, error = 0;
 
-	if (SSL_get_verify_result(ssl) != X509_V_OK) {
+	if (!chain_trusted(ssl, host)) {
 		git_error_set(GIT_ERROR_SSL, "the SSL certificate is invalid");
 		return GIT_ECERTIFICATE;
 	}
@@ -725,6 +844,11 @@ int git_openssl__set_cert_location(const char *file, const char *path)
 
 		return -1;
 	}
+
+#ifdef GIT_HTTPS_APPLE_SECTRUST
+	custom_cert_locations = true;
+#endif
+
 	return 0;
 }
 
