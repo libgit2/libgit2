@@ -490,35 +490,36 @@ int git_object_dup(git_object **dest, git_object *source)
 }
 
 int git_object_lookup_bypath(
-		git_object **out,
-		const git_object *treeish,
-		const char *path,
-		git_object_t type)
+	git_object **out,
+	const git_object *treeish,
+	const char *path,
+	git_object_t type)
 {
 	int error = -1;
 	git_tree *tree = NULL;
 	git_tree_entry *entry = NULL;
+	git_object_t entry_type;
 
 	GIT_ASSERT_ARG(out);
 	GIT_ASSERT_ARG(treeish);
 	GIT_ASSERT_ARG(path);
 
 	if ((error = git_object_peel((git_object**)&tree, treeish, GIT_OBJECT_TREE)) < 0 ||
-		 (error = git_tree_entry_bypath(&entry, tree, path)) < 0)
-	{
+	    (error = git_tree_entry_bypath(&entry, tree, path)) < 0)
 		goto cleanup;
-	}
 
-	if (type != GIT_OBJECT_ANY && git_tree_entry_type(entry) != type)
-	{
+	entry_type = git_tree_entry_type(entry);
+
+	if (type != GIT_OBJECT_ANY && entry_type != type) {
 		git_error_set(GIT_ERROR_OBJECT,
-				"object at path '%s' is not of the asked-for type %d",
-				path, type);
+			"object at path '%s' is not of the asked-for type %d",
+			path, type);
 		error = GIT_EINVALIDSPEC;
 		goto cleanup;
 	}
 
-	error = git_tree_entry_to_object(out, git_object_owner(treeish), entry);
+	error = git_object_lookup(out, git_object_owner(treeish),
+		git_tree_entry_id(entry), entry_type);
 
 cleanup:
 	git_tree_entry_free(entry);
