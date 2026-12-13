@@ -810,6 +810,12 @@ static int read_stream_object(git_indexer *idx, git_indexer_progress *stats)
 			return error;
 
 		git_mwindow_close(&w);
+
+		if (entry_size > git_indexer__max_object_size) {
+			git_error_set(GIT_ERROR_INDEXER, "object too large");
+			return -1;
+		}
+
 		idx->entry_start = entry_start;
 		git_hash_init(&idx->hash_ctx);
 		git_str_clear(&idx->entry_data);
