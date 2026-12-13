@@ -59,6 +59,7 @@ int git_remote_connect_options_normalize(
 
 int git_remote_capabilities(unsigned int *out, git_remote *remote);
 int git_remote_oid_type(git_oid_t *out, git_remote *remote);
+int git_remote__ensure_oid_type(git_remote *remote);
 
 
 #define git_remote_connect_options__copy_opts(out, in) \
