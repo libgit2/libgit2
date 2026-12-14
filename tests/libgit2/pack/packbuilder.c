@@ -7,6 +7,10 @@
 #include "posix.h"
 #include "hash.h"
 
+#ifndef GIT_WIN32
+# include <sys/resource.h>
+#endif
+
 static git_repository *_repo;
 static git_revwalk *_revwalker;
 static git_packbuilder *_packbuilder;
@@ -157,6 +161,46 @@ void test_pack_packbuilder__write_default_path(void)
 
 	git_str_dispose(&idx);
 	git_str_dispose(&pack);
+}
+
+#if defined(GIT_THREADS) && defined(RLIMIT_NPROC)
+static void *noop_thread(void *arg)
+{
+	return arg;
+}
+#endif
+
+void test_pack_packbuilder__write_when_threads_cannot_be_created(void)
+{
+#if defined(GIT_THREADS) && defined(RLIMIT_NPROC)
+	struct rlimit old_limit, limit;
+	git_thread thread;
+	int error;
+
+	seed_packbuilder();
+	git_packbuilder_set_threads(_packbuilder, 4);
+
+	/* Stop this process from creating any new thread. */
+	cl_must_pass(getrlimit(RLIMIT_NPROC, &old_limit));
+	limit = old_limit;
+	limit.rlim_cur = 0;
+	cl_must_pass(setrlimit(RLIMIT_NPROC, &limit));
+
+	/* The limit does not apply to root, for example. */
+	if (git_thread_create(&thread, noop_thread, NULL) == 0) {
+		cl_must_pass(setrlimit(RLIMIT_NPROC, &old_limit));
+		git_thread_join(&thread, NULL);
+		cl_skip();
+	}
+
+	error = git_packbuilder_write(_packbuilder, ".", 0, NULL, NULL);
+	cl_must_pass(setrlimit(RLIMIT_NPROC, &old_limit));
+
+	cl_git_pass(error);
+	cl_assert(git_packbuilder_name(_packbuilder) != NULL);
+#else
+	cl_skip();
+#endif
 }
 
 static void test_write_pack_permission(mode_t given, mode_t expected)
