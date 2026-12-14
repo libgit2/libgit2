@@ -1,3 +1,147 @@
+v1.9.8
+------
+
+This is a security release with several changes.
+
+* Fix bug where checkout could write outside the working directory
+  through a tracked symlink
+
+  A crafted tree with a symlink and a directory of the same name could
+  cause checkout to write or remove files through the symlink. libgit2
+  now rejects duplicate tree entry names and doesn't follow symlinks
+  in the leading path of files it writes or removes.
+
+  - GHSA-9346-3g96-rxw8 (reported by @HughLewis20)
+  - GHSA-7jgv-6j49-7xhr (reported by @euriconicacio)
+  
+* Fix bug where `git_apply` could write through symlinks outside the
+  working directory
+
+  Applying a crafted patch to the working directory could follow a
+  symlink in the leading path and write outside the working directory.
+  libgit2 now refuses to apply patches through symlinks.
+
+  - GHSA-mg45-xxh9-48x3 - reported by @CuB3y0nd
+  - GHSA-v33w-7x44-624p - reported by Michael Kim (@seslo82)
+  - GHSA-9v9r-jc77-4qjm - reported by @Sissy0022 and @jalal-82
+
+* Fix bug where conflict labels could escape the working directory
+
+  During merge operations, if the conflict filename suffix included
+  path separators, files could be written outside the working
+  directory. Labels are now flattened similarly to git.
+
+  - GHSA-7pgc-27cg-m868 - reported by @izzysec
+
+* Fix bug where conflict entry paths were not validating during
+  checkout
+
+  The paths of conflict entries were written without the usual path
+  checks, so a crafted tree could write into .git or outside the
+  working directory.
+
+  - GHSA-45q8-xj86-49x5 - reported by @alepacheco
+  - GHSA-3cr3-9gx4-948m - reported by @4n86rakam1
+
+* Fix for stale directory cache on case-insensitive checkouts
+
+  On case-insensitive filesystems, checkout's directory cache was not
+  invalidated when a directory was replaced by a symlink. A crafted
+  repository could then write through the symlink, for example over
+  .git/config.
+
+  - GHSA-cfj8-gwwr-ghw4 - @kitknox
+  - GHSA-fhx3-hc36-hr6m - Zachariah Mithani (AploSec)
+
+* Fix bug where malformed tree entries could escape checkout
+  through symlinked parents
+
+  A tree entry name containing a path separator could cause checkout
+  to write through a symlinked parent directory. Checkout no longer
+  follows symlinks in the leading path.
+
+  - GHSA-vvqg-227f-7j3w - reported by @thomas-chauchefoin-tob
+
+* Fix bug where merge conflict files could be written through a symlink
+
+  Merge directory/file conflict detection only compared adjacent
+  entries, so a conflict file could be written through a symlink that
+  was kept.
+
+  - GHSA-983m-x2hp-5mfj - reported by Zachariah Mithani (AploSec)
+
+* Fix bug where forced checkout could remove files outside the
+  working directory
+
+  Recursive directory removal during a forced checkout could descend
+  through an intermediate symlink and remove files outside the working
+  directory.
+
+  - GHSA-j8hq-x7pm-v8fm - reported by @booxter
+  - GHSA-2g7x-qmw2-g6cg - reported by @IanHollow
+
+* Fix bug allowing CR/LF injection into HTTP proxy requests
+
+  Percent-encoded control characters in a URL's host or userinfo were
+  decoded and written into HTTP proxy CONNECT requests. URLs with
+  control characters are now rejected.
+
+  - GHSA-crh9-r6x9-3h4c - reported by zx (Jace) (@manus-use)
+
+* Fix heap over-read in the patch parser
+
+  A patch whose hunk lines contain NUL bytes could make the parser
+  read past the end of a heap allocation, and leak heap memory into
+  the rendered diff.
+
+  - GHSA-7h23-68g7-c2v6 - reported by Calif.io, in collaboration with
+  Anthropic.
+
+* Fix bug where `git_object_lookup_bypath` could return an object of
+  the wrong type
+
+  The function didn't enforce the requested object type, so callers
+  could treat (for example) a blob as a tree.
+
+  - GHSA-6vm9-x3m6-rcc4 - reported by @msuozzo
+
+* Fix bug where non-delta pack objects bypassed the maximum object size
+
+  The maximum object size added for CVE-2026-53585 was only enforced
+  for delta objects. A malicious remote could send a small pack
+  declaring a huge base object and exhaust memory.
+
+  - GHSA-gm46-mpxf-7mwp - reported by @g4lb
+  - GHSA-w8x5-64wh-978m - reported by @zachmga
+  - GHSA-wx5v-vg48-m2x3 - reported by @Hebing123
+
+* Fix heap overread when applying a parsed patch twice
+
+  Applying a parsed diff changes it, so a second apply read one byte
+  before a heap buffer.
+
+  - GHSA-5qqv-mgjh-3qc7 - reported by @alepacheco
+
+* Fix for out-of-bound write in commit-graph checksum parsing
+
+  The commit-graph checksum field was sized for SHA-1, so loading a
+  commit-graph in a SHA-256 repository overflowed a heap buffer.
+
+  - GHSA-938v-4265-7754 - reported by @smaeljaish771.
+  - GHSA-cf8m-p6xf-7c8v - reported by @btarr-vc
+
+* Fix for object ID type confusion in the object database
+
+  A SHA-1 object ID could reach the SHA-256 loose object backend (and
+  vice versa) when a remote advertises a different object format. The
+  ODB now rejects object IDs of the wrong type, and push checks the
+  remote's object format.
+
+  - GHSA-cwpg-43gc-2778 - reported by @smaeljaish771.
+
+In addition, changes have been ported from the main branch to update
+CI builds.
+
 v1.9.7
 ------
 
