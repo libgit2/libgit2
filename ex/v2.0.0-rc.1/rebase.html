@@ -1,0 +1,761 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta http-equiv="content-type" content="text/html;charset=utf-8">
+  <title>rebase.c</title>
+  <link rel="stylesheet" href="../css.css">
+  <style type="text/css">
+    a.fnlink {text-decoration: none}
+    a.fnlink:hover {text-decoration: underline}
+  </style>
+</head>
+<body>
+<div id='container'>
+  <div id="background"></div>
+  <div id="jump_to">
+    Jump To &hellip;
+    <div id="jump_wrapper">
+      <div id="jump_page">
+        <a class="source" href="../../#v2.0.0-rc.1">API Docs</a>
+          <a class="source" href="add.html">add.c</a>
+          <a class="source" href="args.html">args.c</a>
+          <a class="source" href="blame.html">blame.c</a>
+          <a class="source" href="cat-file.html">cat-file.c</a>
+          <a class="source" href="checkout.html">checkout.c</a>
+          <a class="source" href="clone.html">clone.c</a>
+          <a class="source" href="commit.html">commit.c</a>
+          <a class="source" href="common.html">common.c</a>
+          <a class="source" href="config.html">config.c</a>
+          <a class="source" href="describe.html">describe.c</a>
+          <a class="source" href="diff.html">diff.c</a>
+          <a class="source" href="fetch.html">fetch.c</a>
+          <a class="source" href="for-each-ref.html">for-each-ref.c</a>
+          <a class="source" href="general.html">general.c</a>
+          <a class="source" href="index-pack.html">index-pack.c</a>
+          <a class="source" href="init.html">init.c</a>
+          <a class="source" href="lg2.html">lg2.c</a>
+          <a class="source" href="log.html">log.c</a>
+          <a class="source" href="ls-files.html">ls-files.c</a>
+          <a class="source" href="ls-remote.html">ls-remote.c</a>
+          <a class="source" href="merge.html">merge.c</a>
+          <a class="source" href="push.html">push.c</a>
+          <a class="source" href="rebase.html">rebase.c</a>
+          <a class="source" href="remote.html">remote.c</a>
+          <a class="source" href="rev-list.html">rev-list.c</a>
+          <a class="source" href="rev-parse.html">rev-parse.c</a>
+          <a class="source" href="show-index.html">show-index.c</a>
+          <a class="source" href="stash.html">stash.c</a>
+          <a class="source" href="status.html">status.c</a>
+          <a class="source" href="tag.html">tag.c</a>
+      </div>
+    </div>
+  </div>
+  <table cellspacing=0 cellpadding=0>
+  <thead>
+    <tr>
+      <th class=docs><h1>rebase.c</h1></th>
+      <th class=code></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr id='section-1'>
+      <td class=docs>
+        <div class="pilwrap">
+          <a class="pilcrow" href="#section-1">&#182;</a>
+        </div>
+        
+      </td>
+      <td class=code>
+        <div class='highlight'><pre><span></span><span class="cm">/*</span>
+<span class="cm"> * libgit2 &quot;rebase&quot; example - shows how to use the rebase API</span>
+<span class="cm"> *</span>
+<span class="cm"> * Written by the libgit2 contributors</span>
+<span class="cm"> *</span>
+<span class="cm"> * To the extent possible under law, the author(s) have dedicated all copyright</span>
+<span class="cm"> * and related and neighboring rights to this software to the public domain</span>
+<span class="cm"> * worldwide. This software is distributed without any warranty.</span>
+<span class="cm"> *</span>
+<span class="cm"> * You should have received a copy of the CC0 Public Domain Dedication along</span>
+<span class="cm"> * with this software. If not, see</span>
+<span class="cm"> * &lt;http://creativecommons.org/publicdomain/zero/1.0/&gt;.</span>
+<span class="cm"> */</span>
+
+<span class="cp">#include</span> <span class="cpf">&quot;common.h&quot;</span><span class="cp"></span>
+<span class="cp">#include</span> <span class="cpf">&lt;sys/stat.h&gt;</span><span class="cp"></span>
+
+<span class="cp">#define REPO_PATH &quot;test-repo&quot;</span>
+<span class="cp">#define CLONE_PATH &quot;test-repo-clone&quot;</span>
+
+<span class="k">static</span> <span class="kt">void</span> <span class="nf">check_error</span><span class="p">(</span><span class="kt">int</span> <span class="n">error_code</span><span class="p">,</span> <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">action</span><span class="p">)</span>
+<span class="p">{</span>
+  <span class="k">if</span> <span class="p">(</span><span class="n">error_code</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">const</span> <span class="n">git_error</span> <span class="o">*</span><span class="n">e</span> <span class="o">=</span> <span class="n"><a name="git_error_last-16" class="fnlink" href="../../#v2.0.0-rc.1/group/error/git_error_last">git_error_last</a></span><span class="p">();</span>
+    <span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span> <span class="s">&quot;Error %d/%d: %s (%s)</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="n">error_code</span><span class="p">,</span> <span class="n">e</span><span class="o">-&gt;</span><span class="n">klass</span><span class="p">,</span> <span class="n">action</span><span class="p">,</span> <span class="n">e</span><span class="o">-&gt;</span><span class="n">message</span><span class="p">);</span>
+    <span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">);</span>
+  <span class="p">}</span>
+<span class="p">}</span>
+
+<span class="k">static</span> <span class="kt">void</span> <span class="nf">create_file</span><span class="p">(</span><span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">repo_path</span><span class="p">,</span> <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">filename</span><span class="p">,</span> <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">content</span><span class="p">)</span>
+<span class="p">{</span>
+  <span class="kt">char</span> <span class="n">filepath</span><span class="p">[</span><span class="mi">1024</span><span class="p">];</span>
+  <span class="kt">FILE</span> <span class="o">*</span><span class="n">file</span><span class="p">;</span>
+
+  <span class="n">snprintf</span><span class="p">(</span><span class="n">filepath</span><span class="p">,</span> <span class="k">sizeof</span><span class="p">(</span><span class="n">filepath</span><span class="p">),</span> <span class="s">&quot;%s/%s&quot;</span><span class="p">,</span> <span class="n">repo_path</span><span class="p">,</span> <span class="n">filename</span><span class="p">);</span>
+  <span class="n">file</span> <span class="o">=</span> <span class="n">fopen</span><span class="p">(</span><span class="n">filepath</span><span class="p">,</span> <span class="s">&quot;w&quot;</span><span class="p">);</span>
+  <span class="k">if</span> <span class="p">(</span><span class="o">!</span><span class="n">file</span><span class="p">)</span> <span class="p">{</span>
+    <span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span> <span class="s">&quot;Failed to create file: %s</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="n">filepath</span><span class="p">);</span>
+    <span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">);</span>
+  <span class="p">}</span>
+  <span class="n">fprintf</span><span class="p">(</span><span class="n">file</span><span class="p">,</span> <span class="s">&quot;%s&quot;</span><span class="p">,</span> <span class="n">content</span><span class="p">);</span>
+  <span class="n">fclose</span><span class="p">(</span><span class="n">file</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="cm">/* Global counter for timestamps to ensure consistent ordering */</span>
+<span class="k">static</span> <span class="kt">int</span> <span class="n">commit_timestamp</span> <span class="o">=</span> <span class="mi">1700000000</span><span class="p">;</span>  <span class="cm">/* Base timestamp: Nov 14, 2023 */</span>
+
+<span class="k">static</span> <span class="n">git_oid</span> <span class="nf">commit_file</span><span class="p">(</span><span class="n">git_repository</span> <span class="o">*</span><span class="n">repo</span><span class="p">,</span> <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">filename</span><span class="p">,</span> <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">content</span><span class="p">,</span> <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">message</span><span class="p">)</span>
+<span class="p">{</span>
+  <span class="n">git_oid</span> <span class="n">tree_id</span><span class="p">,</span> <span class="n">commit_id</span><span class="p">;</span>
+  <span class="n">git_tree</span> <span class="o">*</span><span class="n">tree</span><span class="p">;</span>
+  <span class="n">git_index</span> <span class="o">*</span><span class="n">index</span><span class="p">;</span>
+  <span class="n">git_signature</span> <span class="o">*</span><span class="n">sig</span><span class="p">;</span>
+  <span class="n">git_reference</span> <span class="o">*</span><span class="n">head_ref</span><span class="p">;</span>
+  <span class="n">git_commit</span> <span class="o">*</span><span class="n">parent</span> <span class="o">=</span> <span class="nb">NULL</span><span class="p">;</span>
+
+  <span class="cm">/* Create or update the file */</span>
+  <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">workdir</span> <span class="o">=</span> <span class="n"><a name="git_repository_workdir-70" class="fnlink" href="../../#v2.0.0-rc.1/group/repository/git_repository_workdir">git_repository_workdir</a></span><span class="p">(</span><span class="n">repo</span><span class="p">);</span>
+  <span class="n">create_file</span><span class="p">(</span><span class="n">workdir</span><span class="p">,</span> <span class="n">filename</span><span class="p">,</span> <span class="n">content</span><span class="p">);</span>
+
+  <span class="cm">/* Add file to index */</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_repository_index-72" class="fnlink" href="../../#v2.0.0-rc.1/group/repository/git_repository_index">git_repository_index</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">index</span><span class="p">,</span> <span class="n">repo</span><span class="p">),</span> <span class="s">&quot;Failed to get index&quot;</span><span class="p">);</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_index_add_bypath-23" class="fnlink" href="../../#v2.0.0-rc.1/group/index/git_index_add_bypath">git_index_add_bypath</a></span><span class="p">(</span><span class="n">index</span><span class="p">,</span> <span class="n">filename</span><span class="p">),</span> <span class="s">&quot;Failed to add file to index&quot;</span><span class="p">);</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_index_write-20" class="fnlink" href="../../#v2.0.0-rc.1/group/index/git_index_write">git_index_write</a></span><span class="p">(</span><span class="n">index</span><span class="p">),</span> <span class="s">&quot;Failed to write index&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Write the index as a tree */</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_index_write_tree-22" class="fnlink" href="../../#v2.0.0-rc.1/group/index/git_index_write_tree">git_index_write_tree</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">tree_id</span><span class="p">,</span> <span class="n">index</span><span class="p">),</span> <span class="s">&quot;Failed to write tree&quot;</span><span class="p">);</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_tree_lookup-88" class="fnlink" href="../../#v2.0.0-rc.1/group/tree/git_tree_lookup">git_tree_lookup</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">tree</span><span class="p">,</span> <span class="n">repo</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">tree_id</span><span class="p">),</span> <span class="s">&quot;Failed to lookup tree&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Create signature with hardcoded timestamp */</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_signature_new-80" class="fnlink" href="../../#v2.0.0-rc.1/group/signature/git_signature_new">git_signature_new</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">sig</span><span class="p">,</span> <span class="s">&quot;Test User&quot;</span><span class="p">,</span> <span class="s">&quot;test@example.com&quot;</span><span class="p">,</span>
+    <span class="n">commit_timestamp</span><span class="o">++</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="s">&quot;Failed to create signature&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Get parent commit if exists */</span>
+  <span class="k">if</span> <span class="p">(</span><span class="n"><a name="git_repository_head-69" class="fnlink" href="../../#v2.0.0-rc.1/group/repository/git_repository_head">git_repository_head</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">head_ref</span><span class="p">,</span> <span class="n">repo</span><span class="p">)</span> <span class="o">==</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+    <span class="n">git_object</span> <span class="o">*</span><span class="n">head_obj</span><span class="p">;</span>
+    <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_reference_peel-53" class="fnlink" href="../../#v2.0.0-rc.1/group/reference/git_reference_peel">git_reference_peel</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">head_obj</span><span class="p">,</span> <span class="n">head_ref</span><span class="p">,</span> <span class="n">GIT_OBJECT_COMMIT</span><span class="p">),</span> <span class="s">&quot;Failed to peel HEAD&quot;</span><span class="p">);</span>
+    <span class="n">parent</span> <span class="o">=</span> <span class="p">(</span><span class="n">git_commit</span> <span class="o">*</span><span class="p">)</span><span class="n">head_obj</span><span class="p">;</span>
+    <span class="n"><a name="git_reference_free-50" class="fnlink" href="../../#v2.0.0-rc.1/group/reference/git_reference_free">git_reference_free</a></span><span class="p">(</span><span class="n">head_ref</span><span class="p">);</span>
+  <span class="p">}</span>
+
+  <span class="cm">/* Create commit */</span>
+  <span class="k">if</span> <span class="p">(</span><span class="n">parent</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">const</span> <span class="n">git_commit</span> <span class="o">*</span><span class="n">parents</span><span class="p">[]</span> <span class="o">=</span> <span class="p">{</span> <span class="n">parent</span> <span class="p">};</span>
+    <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_commit_create-14" class="fnlink" href="../../#v2.0.0-rc.1/group/commit/git_commit_create">git_commit_create</a></span><span class="p">(</span>
+      <span class="o">&amp;</span><span class="n">commit_id</span><span class="p">,</span> <span class="n">repo</span><span class="p">,</span> <span class="s">&quot;HEAD&quot;</span><span class="p">,</span> <span class="n">sig</span><span class="p">,</span> <span class="n">sig</span><span class="p">,</span> <span class="nb">NULL</span><span class="p">,</span> <span class="n">message</span><span class="p">,</span> <span class="n">tree</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="n">parents</span><span class="p">),</span>
+      <span class="s">&quot;Failed to create commit&quot;</span><span class="p">);</span>
+    <span class="n"><a name="git_commit_free-11" class="fnlink" href="../../#v2.0.0-rc.1/group/commit/git_commit_free">git_commit_free</a></span><span class="p">(</span><span class="n">parent</span><span class="p">);</span>
+  <span class="p">}</span> <span class="k">else</span> <span class="p">{</span>
+    <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_commit_create-15" class="fnlink" href="../../#v2.0.0-rc.1/group/commit/git_commit_create">git_commit_create</a></span><span class="p">(</span>
+      <span class="o">&amp;</span><span class="n">commit_id</span><span class="p">,</span> <span class="n">repo</span><span class="p">,</span> <span class="s">&quot;HEAD&quot;</span><span class="p">,</span> <span class="n">sig</span><span class="p">,</span> <span class="n">sig</span><span class="p">,</span> <span class="nb">NULL</span><span class="p">,</span> <span class="n">message</span><span class="p">,</span> <span class="n">tree</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="nb">NULL</span><span class="p">),</span>
+      <span class="s">&quot;Failed to create initial commit&quot;</span><span class="p">);</span>
+  <span class="p">}</span>
+
+  <span class="n"><a name="git_tree_free-89" class="fnlink" href="../../#v2.0.0-rc.1/group/tree/git_tree_free">git_tree_free</a></span><span class="p">(</span><span class="n">tree</span><span class="p">);</span>
+  <span class="n"><a name="git_signature_free-84" class="fnlink" href="../../#v2.0.0-rc.1/group/signature/git_signature_free">git_signature_free</a></span><span class="p">(</span><span class="n">sig</span><span class="p">);</span>
+  <span class="n"><a name="git_index_free-17" class="fnlink" href="../../#v2.0.0-rc.1/group/index/git_index_free">git_index_free</a></span><span class="p">(</span><span class="n">index</span><span class="p">);</span>
+
+  <span class="k">return</span> <span class="n">commit_id</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">static</span> <span class="kt">void</span> <span class="nf">display_history</span><span class="p">(</span><span class="n">git_repository</span> <span class="o">*</span><span class="n">repo</span><span class="p">,</span> <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">title</span><span class="p">,</span> <span class="kt">int</span> <span class="n">max_commits</span><span class="p">)</span>
+<span class="p">{</span>
+  <span class="n">git_revwalk</span> <span class="o">*</span><span class="n">walker</span><span class="p">;</span>
+  <span class="n">git_oid</span> <span class="n">oid</span><span class="p">;</span>
+  <span class="kt">int</span> <span class="n">count</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;</span><span class="se">\n</span><span class="s">%s:</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="n">title</span><span class="p">);</span>
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;----------------------------------------</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Create revision walker */</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_revwalk_new-75" class="fnlink" href="../../#v2.0.0-rc.1/group/revwalk/git_revwalk_new">git_revwalk_new</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">walker</span><span class="p">,</span> <span class="n">repo</span><span class="p">),</span> <span class="s">&quot;Failed to create revwalk&quot;</span><span class="p">);</span>
+  <span class="n"><a name="git_revwalk_push_head-76" class="fnlink" href="../../#v2.0.0-rc.1/group/revwalk/git_revwalk_push_head">git_revwalk_push_head</a></span><span class="p">(</span><span class="n">walker</span><span class="p">);</span>
+  <span class="n"><a name="git_revwalk_sorting-78" class="fnlink" href="../../#v2.0.0-rc.1/group/revwalk/git_revwalk_sorting">git_revwalk_sorting</a></span><span class="p">(</span><span class="n">walker</span><span class="p">,</span> <span class="n">GIT_SORT_TOPOLOGICAL</span> <span class="o">|</span> <span class="n">GIT_SORT_TIME</span><span class="p">);</span>
+
+  <span class="cm">/* Walk through commits */</span>
+  <span class="k">while</span> <span class="p">(</span><span class="n"><a name="git_revwalk_next-77" class="fnlink" href="../../#v2.0.0-rc.1/group/revwalk/git_revwalk_next">git_revwalk_next</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">oid</span><span class="p">,</span> <span class="n">walker</span><span class="p">)</span> <span class="o">==</span> <span class="mi">0</span> <span class="o">&amp;&amp;</span> <span class="n">count</span> <span class="o">&lt;</span> <span class="n">max_commits</span><span class="p">)</span> <span class="p">{</span>
+    <span class="n">git_commit</span> <span class="o">*</span><span class="n">commit</span><span class="p">;</span>
+    <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">message</span><span class="p">;</span>
+    <span class="kt">char</span> <span class="n">oid_str</span><span class="p">[</span><span class="n">GIT_OID_MAX_HEXSIZE</span> <span class="o">+</span> <span class="mi">1</span><span class="p">];</span>
+    <span class="kt">char</span> <span class="n">msg_first_line</span><span class="p">[</span><span class="mi">256</span><span class="p">];</span>
+    <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">newline</span><span class="p">;</span>
+    <span class="kt">size_t</span> <span class="n">len</span><span class="p">;</span>
+
+    <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_commit_lookup-10" class="fnlink" href="../../#v2.0.0-rc.1/group/commit/git_commit_lookup">git_commit_lookup</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">commit</span><span class="p">,</span> <span class="n">repo</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">oid</span><span class="p">),</span> <span class="s">&quot;Failed to lookup commit&quot;</span><span class="p">);</span>
+    <span class="n">message</span> <span class="o">=</span> <span class="n"><a name="git_commit_message-13" class="fnlink" href="../../#v2.0.0-rc.1/group/commit/git_commit_message">git_commit_message</a></span><span class="p">(</span><span class="n">commit</span><span class="p">);</span>
+
+    <span class="cm">/* Format OID as string */</span>
+    <span class="n"><a name="git_oid_tostr-34" class="fnlink" href="../../#v2.0.0-rc.1/group/oid/git_oid_tostr">git_oid_tostr</a></span><span class="p">(</span><span class="n">oid_str</span><span class="p">,</span> <span class="k">sizeof</span><span class="p">(</span><span class="n">oid_str</span><span class="p">),</span> <span class="o">&amp;</span><span class="n">oid</span><span class="p">);</span>
+
+    <span class="cm">/* Print commit info - truncate message at newline */</span>
+    <span class="n">newline</span> <span class="o">=</span> <span class="n">strchr</span><span class="p">(</span><span class="n">message</span><span class="p">,</span> <span class="sc">&#39;\n&#39;</span><span class="p">);</span>
+    <span class="k">if</span> <span class="p">(</span><span class="n">newline</span><span class="p">)</span> <span class="p">{</span>
+      <span class="n">len</span> <span class="o">=</span> <span class="n">newline</span> <span class="o">-</span> <span class="n">message</span><span class="p">;</span>
+      <span class="k">if</span> <span class="p">(</span><span class="n">len</span> <span class="o">&gt;</span> <span class="mi">255</span><span class="p">)</span> <span class="n">len</span> <span class="o">=</span> <span class="mi">255</span><span class="p">;</span>
+      <span class="n">strncpy</span><span class="p">(</span><span class="n">msg_first_line</span><span class="p">,</span> <span class="n">message</span><span class="p">,</span> <span class="n">len</span><span class="p">);</span>
+      <span class="n">msg_first_line</span><span class="p">[</span><span class="n">len</span><span class="p">]</span> <span class="o">=</span> <span class="sc">&#39;\0&#39;</span><span class="p">;</span>
+    <span class="p">}</span> <span class="k">else</span> <span class="p">{</span>
+      <span class="n">strncpy</span><span class="p">(</span><span class="n">msg_first_line</span><span class="p">,</span> <span class="n">message</span><span class="p">,</span> <span class="mi">255</span><span class="p">);</span>
+      <span class="n">msg_first_line</span><span class="p">[</span><span class="mi">255</span><span class="p">]</span> <span class="o">=</span> <span class="sc">&#39;\0&#39;</span><span class="p">;</span>
+    <span class="p">}</span>
+
+    <span class="n">printf</span><span class="p">(</span><span class="s">&quot;  %.7s  %s</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="n">oid_str</span><span class="p">,</span> <span class="n">msg_first_line</span><span class="p">);</span>
+
+    <span class="n"><a name="git_commit_free-12" class="fnlink" href="../../#v2.0.0-rc.1/group/commit/git_commit_free">git_commit_free</a></span><span class="p">(</span><span class="n">commit</span><span class="p">);</span>
+    <span class="n">count</span><span class="o">++</span><span class="p">;</span>
+  <span class="p">}</span>
+
+  <span class="n"><a name="git_revwalk_free-79" class="fnlink" href="../../#v2.0.0-rc.1/group/revwalk/git_revwalk_free">git_revwalk_free</a></span><span class="p">(</span><span class="n">walker</span><span class="p">);</span>
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;----------------------------------------</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="k">static</span> <span class="kt">void</span> <span class="nf">create_initial_repository</span><span class="p">(</span><span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">path</span><span class="p">)</span>
+<span class="p">{</span>
+  <span class="n">git_repository</span> <span class="o">*</span><span class="n">repo</span> <span class="o">=</span> <span class="nb">NULL</span><span class="p">;</span>
+
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;Creating repository at %s...</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="n">path</span><span class="p">);</span>
+
+  <span class="cm">/* Initialize repository */</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_repository_init-68" class="fnlink" href="../../#v2.0.0-rc.1/group/repository/git_repository_init">git_repository_init</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">repo</span><span class="p">,</span> <span class="n">path</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="s">&quot;Failed to initialize repository&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Create initial commits */</span>
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;Creating initial commits...</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+  <span class="n">commit_file</span><span class="p">(</span><span class="n">repo</span><span class="p">,</span> <span class="s">&quot;README.md&quot;</span><span class="p">,</span> <span class="s">&quot;# Test Repository</span><span class="se">\n\n</span><span class="s">This is a test repository for demonstrating rebasing.</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="s">&quot;Initial commit&quot;</span><span class="p">);</span>
+  <span class="n">commit_file</span><span class="p">(</span><span class="n">repo</span><span class="p">,</span> <span class="s">&quot;file1.txt&quot;</span><span class="p">,</span> <span class="s">&quot;Content of file 1</span><span class="se">\n</span><span class="s">Line 2</span><span class="se">\n</span><span class="s">Line 3</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="s">&quot;Add file1.txt&quot;</span><span class="p">);</span>
+  <span class="n">commit_file</span><span class="p">(</span><span class="n">repo</span><span class="p">,</span> <span class="s">&quot;file2.txt&quot;</span><span class="p">,</span> <span class="s">&quot;Content of file 2</span><span class="se">\n</span><span class="s">Original content</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="s">&quot;Add file2.txt&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Display initial history */</span>
+  <span class="n">display_history</span><span class="p">(</span><span class="n">repo</span><span class="p">,</span> <span class="s">&quot;Initial repository history&quot;</span><span class="p">,</span> <span class="mi">10</span><span class="p">);</span>
+
+  <span class="n"><a name="git_repository_free-62" class="fnlink" href="../../#v2.0.0-rc.1/group/repository/git_repository_free">git_repository_free</a></span><span class="p">(</span><span class="n">repo</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="k">static</span> <span class="kt">void</span> <span class="nf">clone_repository</span><span class="p">(</span><span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">source_path</span><span class="p">,</span> <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">dest_path</span><span class="p">)</span>
+<span class="p">{</span>
+  <span class="n">git_clone_options</span> <span class="n">clone_opts</span> <span class="o">=</span> <span class="n">GIT_CLONE_OPTIONS_INIT</span><span class="p">;</span>
+  <span class="n">git_repository</span> <span class="o">*</span><span class="n">cloned_repo</span> <span class="o">=</span> <span class="nb">NULL</span><span class="p">;</span>
+
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;Cloning repository from %s to %s...</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="n">source_path</span><span class="p">,</span> <span class="n">dest_path</span><span class="p">);</span>
+
+  <span class="cm">/* Clone the repository */</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_clone-9" class="fnlink" href="../../#v2.0.0-rc.1/group/clone/git_clone">git_clone</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">cloned_repo</span><span class="p">,</span> <span class="n">source_path</span><span class="p">,</span> <span class="n">dest_path</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">clone_opts</span><span class="p">),</span> <span class="s">&quot;Failed to clone repository&quot;</span><span class="p">);</span>
+
+  <span class="n"><a name="git_repository_free-63" class="fnlink" href="../../#v2.0.0-rc.1/group/repository/git_repository_free">git_repository_free</a></span><span class="p">(</span><span class="n">cloned_repo</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="k">static</span> <span class="kt">void</span> <span class="nf">create_divergent_commits</span><span class="p">(</span><span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">repo1_path</span><span class="p">,</span> <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">repo2_path</span><span class="p">)</span>
+<span class="p">{</span>
+  <span class="n">git_repository</span> <span class="o">*</span><span class="n">repo1</span><span class="p">,</span> <span class="o">*</span><span class="n">repo2</span><span class="p">;</span>
+
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;</span><span class="se">\n</span><span class="s">=== Creating Divergent Commits ===</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Open repositories */</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_repository_open-58" class="fnlink" href="../../#v2.0.0-rc.1/group/repository/git_repository_open">git_repository_open</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">repo1</span><span class="p">,</span> <span class="n">repo1_path</span><span class="p">),</span> <span class="s">&quot;Failed to open repository 1&quot;</span><span class="p">);</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_repository_open-59" class="fnlink" href="../../#v2.0.0-rc.1/group/repository/git_repository_open">git_repository_open</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">repo2</span><span class="p">,</span> <span class="n">repo2_path</span><span class="p">),</span> <span class="s">&quot;Failed to open repository 2&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Create commits in repo1 */</span>
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;</span><span class="se">\n</span><span class="s">Creating commits in original repository (%s)...</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="n">repo1_path</span><span class="p">);</span>
+  <span class="cm">/* This will conflict on line 2 only */</span>
+  <span class="n">commit_file</span><span class="p">(</span><span class="n">repo1</span><span class="p">,</span> <span class="s">&quot;file1.txt&quot;</span><span class="p">,</span> <span class="s">&quot;Content of file 1</span><span class="se">\n</span><span class="s">Line 2 changed in repo1</span><span class="se">\n</span><span class="s">Line 3</span><span class="se">\n</span><span class="s">New line 4 added in repo1</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span>
+    <span class="s">&quot;Modify file1.txt in repo1&quot;</span><span class="p">);</span>
+  <span class="n">commit_file</span><span class="p">(</span><span class="n">repo1</span><span class="p">,</span> <span class="s">&quot;file3.txt&quot;</span><span class="p">,</span> <span class="s">&quot;New file 3 from repo1</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="s">&quot;Add file3.txt in repo1&quot;</span><span class="p">);</span>
+  <span class="cm">/* This will conflict on the second line */</span>
+  <span class="n">commit_file</span><span class="p">(</span><span class="n">repo1</span><span class="p">,</span> <span class="s">&quot;file2.txt&quot;</span><span class="p">,</span> <span class="s">&quot;Content of file 2</span><span class="se">\n</span><span class="s">Modified by repo1</span><span class="se">\n</span><span class="s">Extra content from repo1</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span>
+    <span class="s">&quot;Update file2.txt in repo1&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Display repo1 history */</span>
+  <span class="n">display_history</span><span class="p">(</span><span class="n">repo1</span><span class="p">,</span> <span class="s">&quot;Original repository history after divergent commits&quot;</span><span class="p">,</span> <span class="mi">10</span><span class="p">);</span>
+
+  <span class="cm">/* Create commits in repo2 (clone) */</span>
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;</span><span class="se">\n</span><span class="s">Creating commits in cloned repository (%s)...</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="n">repo2_path</span><span class="p">);</span>
+  <span class="cm">/* This will conflict on line 2 only */</span>
+  <span class="n">commit_file</span><span class="p">(</span><span class="n">repo2</span><span class="p">,</span> <span class="s">&quot;file1.txt&quot;</span><span class="p">,</span> <span class="s">&quot;Content of file 1</span><span class="se">\n</span><span class="s">Line 2 modified in repo2</span><span class="se">\n</span><span class="s">Line 3</span><span class="se">\n</span><span class="s">Line 4 from repo2</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span>
+    <span class="s">&quot;Change file1.txt in repo2&quot;</span><span class="p">);</span>
+  <span class="n">commit_file</span><span class="p">(</span><span class="n">repo2</span><span class="p">,</span> <span class="s">&quot;file4.txt&quot;</span><span class="p">,</span> <span class="s">&quot;New file 4 from repo2</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="s">&quot;Add file4.txt in repo2&quot;</span><span class="p">);</span>
+  <span class="cm">/* This will conflict on the second line */</span>
+  <span class="n">commit_file</span><span class="p">(</span><span class="n">repo2</span><span class="p">,</span> <span class="s">&quot;file2.txt&quot;</span><span class="p">,</span> <span class="s">&quot;Content of file 2</span><span class="se">\n</span><span class="s">Changed by repo2</span><span class="se">\n</span><span class="s">Different ending</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span>
+    <span class="s">&quot;Modify file2.txt differently in repo2&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Display repo2 history */</span>
+  <span class="n">display_history</span><span class="p">(</span><span class="n">repo2</span><span class="p">,</span> <span class="s">&quot;Cloned repository history after divergent commits&quot;</span><span class="p">,</span> <span class="mi">10</span><span class="p">);</span>
+
+  <span class="n"><a name="git_repository_free-64" class="fnlink" href="../../#v2.0.0-rc.1/group/repository/git_repository_free">git_repository_free</a></span><span class="p">(</span><span class="n">repo1</span><span class="p">);</span>
+  <span class="n"><a name="git_repository_free-65" class="fnlink" href="../../#v2.0.0-rc.1/group/repository/git_repository_free">git_repository_free</a></span><span class="p">(</span><span class="n">repo2</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="k">static</span> <span class="kt">void</span> <span class="nf">fetch_from_upstream</span><span class="p">(</span><span class="n">git_repository</span> <span class="o">*</span><span class="n">repo</span><span class="p">,</span> <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">upstream_path</span><span class="p">)</span>
+<span class="p">{</span>
+  <span class="n">git_remote</span> <span class="o">*</span><span class="n">remote</span><span class="p">;</span>
+  <span class="n">git_fetch_options</span> <span class="n">fetch_opts</span> <span class="o">=</span> <span class="n">GIT_FETCH_OPTIONS_INIT</span><span class="p">;</span>
+
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;Fetching from upstream...</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Create a remote pointing to the upstream */</span>
+  <span class="k">if</span> <span class="p">(</span><span class="n"><a name="git_remote_lookup-55" class="fnlink" href="../../#v2.0.0-rc.1/group/remote/git_remote_lookup">git_remote_lookup</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">remote</span><span class="p">,</span> <span class="n">repo</span><span class="p">,</span> <span class="s">&quot;upstream&quot;</span><span class="p">)</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+    <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_remote_create-54" class="fnlink" href="../../#v2.0.0-rc.1/group/remote/git_remote_create">git_remote_create</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">remote</span><span class="p">,</span> <span class="n">repo</span><span class="p">,</span> <span class="s">&quot;upstream&quot;</span><span class="p">,</span> <span class="n">upstream_path</span><span class="p">),</span>
+      <span class="s">&quot;Failed to create upstream remote&quot;</span><span class="p">);</span>
+  <span class="p">}</span>
+
+  <span class="cm">/* Fetch from upstream */</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_remote_fetch-57" class="fnlink" href="../../#v2.0.0-rc.1/group/remote/git_remote_fetch">git_remote_fetch</a></span><span class="p">(</span><span class="n">remote</span><span class="p">,</span> <span class="nb">NULL</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">fetch_opts</span><span class="p">,</span> <span class="nb">NULL</span><span class="p">),</span> <span class="s">&quot;Failed to fetch from upstream&quot;</span><span class="p">);</span>
+
+  <span class="n"><a name="git_remote_free-56" class="fnlink" href="../../#v2.0.0-rc.1/group/remote/git_remote_free">git_remote_free</a></span><span class="p">(</span><span class="n">remote</span><span class="p">);</span>
+<span class="p">}</span>
+
+
+<span class="k">static</span> <span class="kt">char</span><span class="o">*</span> <span class="nf">read_blob_content</span><span class="p">(</span><span class="n">git_repository</span> <span class="o">*</span><span class="n">repo</span><span class="p">,</span> <span class="k">const</span> <span class="n">git_oid</span> <span class="o">*</span><span class="n">oid</span><span class="p">)</span>
+<span class="p">{</span>
+  <span class="n">git_blob</span> <span class="o">*</span><span class="n">blob</span><span class="p">;</span>
+  <span class="kt">char</span> <span class="o">*</span><span class="n">content</span><span class="p">;</span>
+  <span class="kt">size_t</span> <span class="n">size</span><span class="p">;</span>
+
+  <span class="k">if</span> <span class="p">(</span><span class="n"><a name="git_blob_lookup-5" class="fnlink" href="../../#v2.0.0-rc.1/group/blob/git_blob_lookup">git_blob_lookup</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">blob</span><span class="p">,</span> <span class="n">repo</span><span class="p">,</span> <span class="n">oid</span><span class="p">)</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="n">strdup</span><span class="p">(</span><span class="s">&quot;(unable to read content)&quot;</span><span class="p">);</span>
+  <span class="p">}</span>
+
+  <span class="n">size</span> <span class="o">=</span> <span class="p">(</span><span class="kt">size_t</span><span class="p">)</span><span class="n"><a name="git_blob_rawsize-8" class="fnlink" href="../../#v2.0.0-rc.1/group/blob/git_blob_rawsize">git_blob_rawsize</a></span><span class="p">(</span><span class="n">blob</span><span class="p">);</span>
+  <span class="n">content</span> <span class="o">=</span> <span class="n">malloc</span><span class="p">(</span><span class="n">size</span> <span class="o">+</span> <span class="mi">1</span><span class="p">);</span>
+  <span class="k">if</span> <span class="p">(</span><span class="n">content</span><span class="p">)</span> <span class="p">{</span>
+    <span class="n">memcpy</span><span class="p">(</span><span class="n">content</span><span class="p">,</span> <span class="n"><a name="git_blob_rawcontent-7" class="fnlink" href="../../#v2.0.0-rc.1/group/blob/git_blob_rawcontent">git_blob_rawcontent</a></span><span class="p">(</span><span class="n">blob</span><span class="p">),</span> <span class="n">size</span><span class="p">);</span>
+    <span class="n">content</span><span class="p">[</span><span class="n">size</span><span class="p">]</span> <span class="o">=</span> <span class="sc">&#39;\0&#39;</span><span class="p">;</span>
+  <span class="p">}</span>
+
+  <span class="n"><a name="git_blob_free-6" class="fnlink" href="../../#v2.0.0-rc.1/group/blob/git_blob_free">git_blob_free</a></span><span class="p">(</span><span class="n">blob</span><span class="p">);</span>
+  <span class="k">return</span> <span class="n">content</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="cm">/* Split content into lines for comparison */</span>
+<span class="k">static</span> <span class="kt">char</span><span class="o">**</span> <span class="nf">split_lines</span><span class="p">(</span><span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">content</span><span class="p">,</span> <span class="kt">int</span> <span class="o">*</span><span class="n">line_count</span><span class="p">)</span>
+<span class="p">{</span>
+  <span class="kt">int</span> <span class="n">capacity</span> <span class="o">=</span> <span class="mi">16</span><span class="p">;</span>
+  <span class="kt">int</span> <span class="n">count</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+  <span class="kt">char</span> <span class="o">**</span><span class="n">lines</span> <span class="o">=</span> <span class="n">malloc</span><span class="p">(</span><span class="n">capacity</span> <span class="o">*</span> <span class="k">sizeof</span><span class="p">(</span><span class="kt">char</span><span class="o">*</span><span class="p">));</span>
+  <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">start</span> <span class="o">=</span> <span class="n">content</span><span class="p">;</span>
+  <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">end</span><span class="p">;</span>
+  <span class="kt">size_t</span> <span class="n">len</span><span class="p">;</span>
+
+  <span class="k">while</span> <span class="p">(</span><span class="o">*</span><span class="n">start</span><span class="p">)</span> <span class="p">{</span>
+    <span class="n">end</span> <span class="o">=</span> <span class="n">strchr</span><span class="p">(</span><span class="n">start</span><span class="p">,</span> <span class="sc">&#39;\n&#39;</span><span class="p">);</span>
+    <span class="k">if</span> <span class="p">(</span><span class="o">!</span><span class="n">end</span><span class="p">)</span> <span class="p">{</span>
+      <span class="n">end</span> <span class="o">=</span> <span class="n">start</span> <span class="o">+</span> <span class="n">strlen</span><span class="p">(</span><span class="n">start</span><span class="p">);</span>
+    <span class="p">}</span>
+
+    <span class="n">len</span> <span class="o">=</span> <span class="n">end</span> <span class="o">-</span> <span class="n">start</span><span class="p">;</span>
+    <span class="k">if</span> <span class="p">(</span><span class="n">count</span> <span class="o">&gt;=</span> <span class="n">capacity</span><span class="p">)</span> <span class="p">{</span>
+      <span class="n">capacity</span> <span class="o">*=</span> <span class="mi">2</span><span class="p">;</span>
+      <span class="n">lines</span> <span class="o">=</span> <span class="n">realloc</span><span class="p">(</span><span class="n">lines</span><span class="p">,</span> <span class="n">capacity</span> <span class="o">*</span> <span class="k">sizeof</span><span class="p">(</span><span class="kt">char</span><span class="o">*</span><span class="p">));</span>
+    <span class="p">}</span>
+
+    <span class="n">lines</span><span class="p">[</span><span class="n">count</span><span class="p">]</span> <span class="o">=</span> <span class="n">malloc</span><span class="p">(</span><span class="n">len</span> <span class="o">+</span> <span class="mi">2</span><span class="p">);</span>
+    <span class="n">memcpy</span><span class="p">(</span><span class="n">lines</span><span class="p">[</span><span class="n">count</span><span class="p">],</span> <span class="n">start</span><span class="p">,</span> <span class="n">len</span><span class="p">);</span>
+    <span class="k">if</span> <span class="p">(</span><span class="o">*</span><span class="n">end</span> <span class="o">==</span> <span class="sc">&#39;\n&#39;</span><span class="p">)</span> <span class="p">{</span>
+      <span class="n">lines</span><span class="p">[</span><span class="n">count</span><span class="p">][</span><span class="n">len</span><span class="p">]</span> <span class="o">=</span> <span class="sc">&#39;\n&#39;</span><span class="p">;</span>
+      <span class="n">lines</span><span class="p">[</span><span class="n">count</span><span class="p">][</span><span class="n">len</span> <span class="o">+</span> <span class="mi">1</span><span class="p">]</span> <span class="o">=</span> <span class="sc">&#39;\0&#39;</span><span class="p">;</span>
+    <span class="p">}</span> <span class="k">else</span> <span class="p">{</span>
+      <span class="n">lines</span><span class="p">[</span><span class="n">count</span><span class="p">][</span><span class="n">len</span><span class="p">]</span> <span class="o">=</span> <span class="sc">&#39;\0&#39;</span><span class="p">;</span>
+    <span class="p">}</span>
+    <span class="n">count</span><span class="o">++</span><span class="p">;</span>
+
+    <span class="k">if</span> <span class="p">(</span><span class="o">*</span><span class="n">end</span> <span class="o">==</span> <span class="sc">&#39;\n&#39;</span><span class="p">)</span> <span class="p">{</span>
+      <span class="n">start</span> <span class="o">=</span> <span class="n">end</span> <span class="o">+</span> <span class="mi">1</span><span class="p">;</span>
+    <span class="p">}</span> <span class="k">else</span> <span class="p">{</span>
+      <span class="k">break</span><span class="p">;</span>
+    <span class="p">}</span>
+  <span class="p">}</span>
+
+  <span class="o">*</span><span class="n">line_count</span> <span class="o">=</span> <span class="n">count</span><span class="p">;</span>
+  <span class="k">return</span> <span class="n">lines</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">static</span> <span class="kt">void</span> <span class="nf">free_lines</span><span class="p">(</span><span class="kt">char</span> <span class="o">**</span><span class="n">lines</span><span class="p">,</span> <span class="kt">int</span> <span class="n">count</span><span class="p">)</span>
+<span class="p">{</span>
+  <span class="kt">int</span> <span class="n">i</span><span class="p">;</span>
+  <span class="k">for</span> <span class="p">(</span><span class="n">i</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span> <span class="n">i</span> <span class="o">&lt;</span> <span class="n">count</span><span class="p">;</span> <span class="n">i</span><span class="o">++</span><span class="p">)</span> <span class="p">{</span>
+    <span class="n">free</span><span class="p">(</span><span class="n">lines</span><span class="p">[</span><span class="n">i</span><span class="p">]);</span>
+  <span class="p">}</span>
+  <span class="n">free</span><span class="p">(</span><span class="n">lines</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="k">static</span> <span class="kt">void</span> <span class="nf">write_line_by_line_merge</span><span class="p">(</span><span class="kt">FILE</span> <span class="o">*</span><span class="n">file</span><span class="p">,</span> <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">ours_content</span><span class="p">,</span> <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">theirs_content</span><span class="p">)</span>
+<span class="p">{</span>
+  <span class="kt">int</span> <span class="n">ours_count</span><span class="p">,</span> <span class="n">theirs_count</span><span class="p">;</span>
+  <span class="kt">char</span> <span class="o">**</span><span class="n">ours_lines</span> <span class="o">=</span> <span class="n">split_lines</span><span class="p">(</span><span class="n">ours_content</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">ours_count</span><span class="p">);</span>
+  <span class="kt">char</span> <span class="o">**</span><span class="n">theirs_lines</span> <span class="o">=</span> <span class="n">split_lines</span><span class="p">(</span><span class="n">theirs_content</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">theirs_count</span><span class="p">);</span>
+  <span class="kt">int</span> <span class="n">max_lines</span> <span class="o">=</span> <span class="n">ours_count</span> <span class="o">&gt;</span> <span class="n">theirs_count</span> <span class="o">?</span> <span class="nl">ours_count</span> <span class="p">:</span> <span class="n">theirs_count</span><span class="p">;</span>
+  <span class="kt">int</span> <span class="n">in_conflict</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+  <span class="kt">int</span> <span class="n">conflict_start</span> <span class="o">=</span> <span class="o">-</span><span class="mi">1</span><span class="p">;</span>
+  <span class="kt">int</span> <span class="n">i</span><span class="p">,</span> <span class="n">j</span><span class="p">;</span>
+  <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">ours_line</span><span class="p">;</span>
+  <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">theirs_line</span><span class="p">;</span>
+  <span class="kt">int</span> <span class="n">same</span><span class="p">;</span>
+
+  <span class="k">for</span> <span class="p">(</span><span class="n">i</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span> <span class="n">i</span> <span class="o">&lt;</span> <span class="n">max_lines</span><span class="p">;</span> <span class="n">i</span><span class="o">++</span><span class="p">)</span> <span class="p">{</span>
+    <span class="n">ours_line</span> <span class="o">=</span> <span class="n">i</span> <span class="o">&lt;</span> <span class="n">ours_count</span> <span class="o">?</span> <span class="n">ours_lines</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">:</span> <span class="nb">NULL</span><span class="p">;</span>
+    <span class="n">theirs_line</span> <span class="o">=</span> <span class="n">i</span> <span class="o">&lt;</span> <span class="n">theirs_count</span> <span class="o">?</span> <span class="n">theirs_lines</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">:</span> <span class="nb">NULL</span><span class="p">;</span>
+
+    <span class="cm">/* Check if lines are the same */</span>
+    <span class="n">same</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+    <span class="k">if</span> <span class="p">(</span><span class="n">ours_line</span> <span class="o">&amp;&amp;</span> <span class="n">theirs_line</span><span class="p">)</span> <span class="p">{</span>
+      <span class="n">same</span> <span class="o">=</span> <span class="p">(</span><span class="n">strcmp</span><span class="p">(</span><span class="n">ours_line</span><span class="p">,</span> <span class="n">theirs_line</span><span class="p">)</span> <span class="o">==</span> <span class="mi">0</span><span class="p">);</span>
+    <span class="p">}</span> <span class="k">else</span> <span class="p">{</span>
+      <span class="n">same</span> <span class="o">=</span> <span class="p">(</span><span class="n">ours_line</span> <span class="o">==</span> <span class="nb">NULL</span> <span class="o">&amp;&amp;</span> <span class="n">theirs_line</span> <span class="o">==</span> <span class="nb">NULL</span><span class="p">);</span>
+    <span class="p">}</span>
+
+    <span class="k">if</span> <span class="p">(</span><span class="n">same</span><span class="p">)</span> <span class="p">{</span>
+      <span class="cm">/* Lines match - close any open conflict and write the line */</span>
+      <span class="k">if</span> <span class="p">(</span><span class="n">in_conflict</span><span class="p">)</span> <span class="p">{</span>
+        <span class="cm">/* Write all accumulated conflict lines */</span>
+        <span class="n">fprintf</span><span class="p">(</span><span class="n">file</span><span class="p">,</span> <span class="s">&quot;&lt;&lt;&lt;&lt;&lt;&lt;&lt; HEAD (ours - current rebase state)</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+        <span class="k">for</span> <span class="p">(</span><span class="n">j</span> <span class="o">=</span> <span class="n">conflict_start</span><span class="p">;</span> <span class="n">j</span> <span class="o">&lt;</span> <span class="n">i</span><span class="p">;</span> <span class="n">j</span><span class="o">++</span><span class="p">)</span> <span class="p">{</span>
+          <span class="k">if</span> <span class="p">(</span><span class="n">j</span> <span class="o">&lt;</span> <span class="n">ours_count</span> <span class="o">&amp;&amp;</span> <span class="n">ours_lines</span><span class="p">[</span><span class="n">j</span><span class="p">])</span> <span class="p">{</span>
+            <span class="n">fprintf</span><span class="p">(</span><span class="n">file</span><span class="p">,</span> <span class="s">&quot;%s&quot;</span><span class="p">,</span> <span class="n">ours_lines</span><span class="p">[</span><span class="n">j</span><span class="p">]);</span>
+          <span class="p">}</span>
+        <span class="p">}</span>
+        <span class="n">fprintf</span><span class="p">(</span><span class="n">file</span><span class="p">,</span> <span class="s">&quot;=======</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+        <span class="k">for</span> <span class="p">(</span><span class="n">j</span> <span class="o">=</span> <span class="n">conflict_start</span><span class="p">;</span> <span class="n">j</span> <span class="o">&lt;</span> <span class="n">i</span><span class="p">;</span> <span class="n">j</span><span class="o">++</span><span class="p">)</span> <span class="p">{</span>
+          <span class="k">if</span> <span class="p">(</span><span class="n">j</span> <span class="o">&lt;</span> <span class="n">theirs_count</span> <span class="o">&amp;&amp;</span> <span class="n">theirs_lines</span><span class="p">[</span><span class="n">j</span><span class="p">])</span> <span class="p">{</span>
+            <span class="n">fprintf</span><span class="p">(</span><span class="n">file</span><span class="p">,</span> <span class="s">&quot;%s&quot;</span><span class="p">,</span> <span class="n">theirs_lines</span><span class="p">[</span><span class="n">j</span><span class="p">]);</span>
+          <span class="p">}</span>
+        <span class="p">}</span>
+        <span class="n">fprintf</span><span class="p">(</span><span class="n">file</span><span class="p">,</span> <span class="s">&quot;&gt;&gt;&gt;&gt;&gt;&gt;&gt; upstream (incoming change)</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+        <span class="n">in_conflict</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+        <span class="n">conflict_start</span> <span class="o">=</span> <span class="o">-</span><span class="mi">1</span><span class="p">;</span>
+      <span class="p">}</span>
+      <span class="k">if</span> <span class="p">(</span><span class="n">ours_line</span><span class="p">)</span> <span class="p">{</span>
+        <span class="n">fprintf</span><span class="p">(</span><span class="n">file</span><span class="p">,</span> <span class="s">&quot;%s&quot;</span><span class="p">,</span> <span class="n">ours_line</span><span class="p">);</span>
+      <span class="p">}</span>
+    <span class="p">}</span> <span class="k">else</span> <span class="p">{</span>
+      <span class="cm">/* Lines differ - mark start of conflict if not already in one */</span>
+      <span class="k">if</span> <span class="p">(</span><span class="o">!</span><span class="n">in_conflict</span><span class="p">)</span> <span class="p">{</span>
+        <span class="n">in_conflict</span> <span class="o">=</span> <span class="mi">1</span><span class="p">;</span>
+        <span class="n">conflict_start</span> <span class="o">=</span> <span class="n">i</span><span class="p">;</span>
+      <span class="p">}</span>
+      <span class="cm">/* Don&#39;t write anything yet - accumulate the conflict */</span>
+    <span class="p">}</span>
+  <span class="p">}</span>
+
+  <span class="cm">/* Close any remaining conflict */</span>
+  <span class="k">if</span> <span class="p">(</span><span class="n">in_conflict</span><span class="p">)</span> <span class="p">{</span>
+    <span class="n">fprintf</span><span class="p">(</span><span class="n">file</span><span class="p">,</span> <span class="s">&quot;&lt;&lt;&lt;&lt;&lt;&lt;&lt; HEAD (ours - current rebase state)</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+    <span class="k">for</span> <span class="p">(</span><span class="n">j</span> <span class="o">=</span> <span class="n">conflict_start</span><span class="p">;</span> <span class="n">j</span> <span class="o">&lt;</span> <span class="n">max_lines</span><span class="p">;</span> <span class="n">j</span><span class="o">++</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">if</span> <span class="p">(</span><span class="n">j</span> <span class="o">&lt;</span> <span class="n">ours_count</span> <span class="o">&amp;&amp;</span> <span class="n">ours_lines</span><span class="p">[</span><span class="n">j</span><span class="p">])</span> <span class="p">{</span>
+        <span class="n">fprintf</span><span class="p">(</span><span class="n">file</span><span class="p">,</span> <span class="s">&quot;%s&quot;</span><span class="p">,</span> <span class="n">ours_lines</span><span class="p">[</span><span class="n">j</span><span class="p">]);</span>
+      <span class="p">}</span>
+    <span class="p">}</span>
+    <span class="n">fprintf</span><span class="p">(</span><span class="n">file</span><span class="p">,</span> <span class="s">&quot;=======</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+    <span class="k">for</span> <span class="p">(</span><span class="n">j</span> <span class="o">=</span> <span class="n">conflict_start</span><span class="p">;</span> <span class="n">j</span> <span class="o">&lt;</span> <span class="n">max_lines</span><span class="p">;</span> <span class="n">j</span><span class="o">++</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">if</span> <span class="p">(</span><span class="n">j</span> <span class="o">&lt;</span> <span class="n">theirs_count</span> <span class="o">&amp;&amp;</span> <span class="n">theirs_lines</span><span class="p">[</span><span class="n">j</span><span class="p">])</span> <span class="p">{</span>
+        <span class="n">fprintf</span><span class="p">(</span><span class="n">file</span><span class="p">,</span> <span class="s">&quot;%s&quot;</span><span class="p">,</span> <span class="n">theirs_lines</span><span class="p">[</span><span class="n">j</span><span class="p">]);</span>
+      <span class="p">}</span>
+    <span class="p">}</span>
+    <span class="n">fprintf</span><span class="p">(</span><span class="n">file</span><span class="p">,</span> <span class="s">&quot;&gt;&gt;&gt;&gt;&gt;&gt;&gt; upstream (incoming change)</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+  <span class="p">}</span>
+
+  <span class="n">free_lines</span><span class="p">(</span><span class="n">ours_lines</span><span class="p">,</span> <span class="n">ours_count</span><span class="p">);</span>
+  <span class="n">free_lines</span><span class="p">(</span><span class="n">theirs_lines</span><span class="p">,</span> <span class="n">theirs_count</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="k">static</span> <span class="kt">void</span> <span class="nf">handle_rebase_conflict</span><span class="p">(</span><span class="n">git_repository</span> <span class="o">*</span><span class="n">repo</span><span class="p">,</span> <span class="n">git_rebase</span> <span class="o">*</span><span class="n">rebase</span><span class="p">)</span>
+<span class="p">{</span>
+  <span class="n">git_index</span> <span class="o">*</span><span class="n">index</span><span class="p">;</span>
+  <span class="n">git_index_conflict_iterator</span> <span class="o">*</span><span class="n">conflicts</span><span class="p">;</span>
+  <span class="k">const</span> <span class="n">git_index_entry</span> <span class="o">*</span><span class="n">ancestor</span><span class="p">,</span> <span class="o">*</span><span class="n">ours</span><span class="p">,</span> <span class="o">*</span><span class="n">theirs</span><span class="p">;</span>
+  <span class="kt">int</span> <span class="n">has_conflicts</span> <span class="o">=</span> <span class="mi">0</span><span class="p">;</span>
+
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;  Handling conflicts...</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Get the index */</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_repository_index-73" class="fnlink" href="../../#v2.0.0-rc.1/group/repository/git_repository_index">git_repository_index</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">index</span><span class="p">,</span> <span class="n">repo</span><span class="p">),</span> <span class="s">&quot;Failed to get index&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Check for conflicts */</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_index_conflict_iterator_new-26" class="fnlink" href="../../#v2.0.0-rc.1/group/index/git_index_conflict_iterator_new">git_index_conflict_iterator_new</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">conflicts</span><span class="p">,</span> <span class="n">index</span><span class="p">),</span> <span class="s">&quot;Failed to create conflict iterator&quot;</span><span class="p">);</span>
+
+  <span class="k">while</span> <span class="p">(</span><span class="n"><a name="git_index_conflict_next-27" class="fnlink" href="../../#v2.0.0-rc.1/group/index/git_index_conflict_next">git_index_conflict_next</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">ancestor</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">ours</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">theirs</span><span class="p">,</span> <span class="n">conflicts</span><span class="p">)</span> <span class="o">==</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+    <span class="n">has_conflicts</span> <span class="o">=</span> <span class="mi">1</span><span class="p">;</span>
+    <span class="n">printf</span><span class="p">(</span><span class="s">&quot;    Conflict in file: %s</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="n">ours</span> <span class="o">?</span> <span class="n">ours</span><span class="o">-&gt;</span><span class="nl">path</span> <span class="p">:</span> <span class="p">(</span><span class="n">theirs</span> <span class="o">?</span> <span class="n">theirs</span><span class="o">-&gt;</span><span class="nl">path</span> <span class="p">:</span> <span class="s">&quot;unknown&quot;</span><span class="p">));</span>
+
+    <span class="cm">/* Create a file with actual conflict markers from the real content */</span>
+    <span class="k">if</span> <span class="p">(</span><span class="n">ours</span> <span class="o">&amp;&amp;</span> <span class="n">theirs</span><span class="p">)</span> <span class="p">{</span>
+      <span class="kt">char</span> <span class="n">filepath</span><span class="p">[</span><span class="mi">1024</span><span class="p">];</span>
+      <span class="kt">FILE</span> <span class="o">*</span><span class="n">file</span><span class="p">;</span>
+      <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">workdir</span> <span class="o">=</span> <span class="n"><a name="git_repository_workdir-71" class="fnlink" href="../../#v2.0.0-rc.1/group/repository/git_repository_workdir">git_repository_workdir</a></span><span class="p">(</span><span class="n">repo</span><span class="p">);</span>
+      <span class="kt">char</span> <span class="o">*</span><span class="n">ours_content</span> <span class="o">=</span> <span class="nb">NULL</span><span class="p">;</span>
+      <span class="kt">char</span> <span class="o">*</span><span class="n">theirs_content</span> <span class="o">=</span> <span class="nb">NULL</span><span class="p">;</span>
+      <span class="kt">char</span> <span class="o">*</span><span class="n">ancestor_content</span> <span class="o">=</span> <span class="nb">NULL</span><span class="p">;</span>
+
+      <span class="cm">/* Read the actual blob contents */</span>
+      <span class="n">ours_content</span> <span class="o">=</span> <span class="n">read_blob_content</span><span class="p">(</span><span class="n">repo</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">ours</span><span class="o">-&gt;</span><span class="n">id</span><span class="p">);</span>
+      <span class="n">theirs_content</span> <span class="o">=</span> <span class="n">read_blob_content</span><span class="p">(</span><span class="n">repo</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">theirs</span><span class="o">-&gt;</span><span class="n">id</span><span class="p">);</span>
+      <span class="k">if</span> <span class="p">(</span><span class="n">ancestor</span><span class="p">)</span> <span class="p">{</span>
+        <span class="n">ancestor_content</span> <span class="o">=</span> <span class="n">read_blob_content</span><span class="p">(</span><span class="n">repo</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">ancestor</span><span class="o">-&gt;</span><span class="n">id</span><span class="p">);</span>
+      <span class="p">}</span>
+
+      <span class="n">snprintf</span><span class="p">(</span><span class="n">filepath</span><span class="p">,</span> <span class="k">sizeof</span><span class="p">(</span><span class="n">filepath</span><span class="p">),</span> <span class="s">&quot;%s/%s&quot;</span><span class="p">,</span> <span class="n">workdir</span><span class="p">,</span> <span class="n">ours</span><span class="o">-&gt;</span><span class="n">path</span><span class="p">);</span>
+      <span class="n">file</span> <span class="o">=</span> <span class="n">fopen</span><span class="p">(</span><span class="n">filepath</span><span class="p">,</span> <span class="s">&quot;w&quot;</span><span class="p">);</span>
+      <span class="k">if</span> <span class="p">(</span><span class="n">file</span><span class="p">)</span> <span class="p">{</span>
+        <span class="cm">/* Create line-by-line merge with partial conflict markers */</span>
+        <span class="n">write_line_by_line_merge</span><span class="p">(</span><span class="n">file</span><span class="p">,</span> <span class="n">ours_content</span><span class="p">,</span> <span class="n">theirs_content</span><span class="p">);</span>
+        <span class="n">fclose</span><span class="p">(</span><span class="n">file</span><span class="p">);</span>
+
+        <span class="n">printf</span><span class="p">(</span><span class="s">&quot;      Created partial conflict markers (only conflicting lines)</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+
+        <span class="cm">/* Mark as resolved by adding to index */</span>
+        <span class="n"><a name="git_index_add_bypath-24" class="fnlink" href="../../#v2.0.0-rc.1/group/index/git_index_add_bypath">git_index_add_bypath</a></span><span class="p">(</span><span class="n">index</span><span class="p">,</span> <span class="n">ours</span><span class="o">-&gt;</span><span class="n">path</span><span class="p">);</span>
+      <span class="p">}</span>
+
+      <span class="n">free</span><span class="p">(</span><span class="n">ours_content</span><span class="p">);</span>
+      <span class="n">free</span><span class="p">(</span><span class="n">theirs_content</span><span class="p">);</span>
+      <span class="n">free</span><span class="p">(</span><span class="n">ancestor_content</span><span class="p">);</span>
+    <span class="p">}</span>
+  <span class="p">}</span>
+
+  <span class="n"><a name="git_index_conflict_iterator_free-28" class="fnlink" href="../../#v2.0.0-rc.1/group/index/git_index_conflict_iterator_free">git_index_conflict_iterator_free</a></span><span class="p">(</span><span class="n">conflicts</span><span class="p">);</span>
+
+  <span class="k">if</span> <span class="p">(</span><span class="n">has_conflicts</span><span class="p">)</span> <span class="p">{</span>
+    <span class="n">git_signature</span> <span class="o">*</span><span class="n">sig</span><span class="p">;</span>
+    <span class="n">git_oid</span> <span class="n">commit_id</span><span class="p">;</span>
+
+    <span class="cm">/* Write the index */</span>
+    <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_index_write-21" class="fnlink" href="../../#v2.0.0-rc.1/group/index/git_index_write">git_index_write</a></span><span class="p">(</span><span class="n">index</span><span class="p">),</span> <span class="s">&quot;Failed to write index&quot;</span><span class="p">);</span>
+
+    <span class="cm">/* Continue rebase with resolved conflicts */</span>
+    <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_signature_new-81" class="fnlink" href="../../#v2.0.0-rc.1/group/signature/git_signature_new">git_signature_new</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">sig</span><span class="p">,</span> <span class="s">&quot;Test User&quot;</span><span class="p">,</span> <span class="s">&quot;test@example.com&quot;</span><span class="p">,</span>
+      <span class="n">commit_timestamp</span><span class="o">++</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="s">&quot;Failed to create signature&quot;</span><span class="p">);</span>
+    <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_rebase_commit-41" class="fnlink" href="../../#v2.0.0-rc.1/group/rebase/git_rebase_commit">git_rebase_commit</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">commit_id</span><span class="p">,</span> <span class="n">rebase</span><span class="p">,</span> <span class="nb">NULL</span><span class="p">,</span> <span class="n">sig</span><span class="p">,</span> <span class="nb">NULL</span><span class="p">,</span> <span class="nb">NULL</span><span class="p">),</span> <span class="s">&quot;Failed to commit during rebase&quot;</span><span class="p">);</span>
+    <span class="n"><a name="git_signature_free-85" class="fnlink" href="../../#v2.0.0-rc.1/group/signature/git_signature_free">git_signature_free</a></span><span class="p">(</span><span class="n">sig</span><span class="p">);</span>
+  <span class="p">}</span>
+
+  <span class="n"><a name="git_index_free-18" class="fnlink" href="../../#v2.0.0-rc.1/group/index/git_index_free">git_index_free</a></span><span class="p">(</span><span class="n">index</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="k">static</span> <span class="kt">void</span> <span class="nf">demonstrate_rebase_abort</span><span class="p">(</span><span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">repo_path</span><span class="p">,</span> <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">upstream_path</span><span class="p">)</span>
+<span class="p">{</span>
+  <span class="n">git_repository</span> <span class="o">*</span><span class="n">repo</span><span class="p">;</span>
+  <span class="n">git_rebase</span> <span class="o">*</span><span class="n">rebase</span><span class="p">;</span>
+  <span class="n">git_reference</span> <span class="o">*</span><span class="n">upstream_ref</span><span class="p">;</span>
+  <span class="n">git_annotated_commit</span> <span class="o">*</span><span class="n">upstream_commit</span><span class="p">;</span>
+  <span class="n">git_rebase_options</span> <span class="n">rebase_opts</span> <span class="o">=</span> <span class="n">GIT_REBASE_OPTIONS_INIT</span><span class="p">;</span>
+  <span class="n">git_signature</span> <span class="o">*</span><span class="n">sig</span><span class="p">;</span>
+
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;</span><span class="se">\n</span><span class="s">=== Demonstrating Rebase Abort ===</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Open repository */</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_repository_open-60" class="fnlink" href="../../#v2.0.0-rc.1/group/repository/git_repository_open">git_repository_open</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">repo</span><span class="p">,</span> <span class="n">repo_path</span><span class="p">),</span> <span class="s">&quot;Failed to open repository&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Show history before rebase */</span>
+  <span class="n">display_history</span><span class="p">(</span><span class="n">repo</span><span class="p">,</span> <span class="s">&quot;Clone repository history before rebase&quot;</span><span class="p">,</span> <span class="mi">10</span><span class="p">);</span>
+
+  <span class="cm">/* Fetch from upstream */</span>
+  <span class="n">fetch_from_upstream</span><span class="p">(</span><span class="n">repo</span><span class="p">,</span> <span class="n">upstream_path</span><span class="p">);</span>
+
+  <span class="cm">/* Get upstream branch reference */</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_reference_lookup-48" class="fnlink" href="../../#v2.0.0-rc.1/group/reference/git_reference_lookup">git_reference_lookup</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">upstream_ref</span><span class="p">,</span> <span class="n">repo</span><span class="p">,</span> <span class="s">&quot;refs/remotes/upstream/master&quot;</span><span class="p">),</span>
+    <span class="s">&quot;Failed to lookup upstream/master&quot;</span><span class="p">);</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_annotated_commit_from_ref-1" class="fnlink" href="../../#v2.0.0-rc.1/group/annotated/git_annotated_commit_from_ref">git_annotated_commit_from_ref</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">upstream_commit</span><span class="p">,</span> <span class="n">repo</span><span class="p">,</span> <span class="n">upstream_ref</span><span class="p">),</span>
+    <span class="s">&quot;Failed to get annotated commit&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Create signature with hardcoded timestamp */</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_signature_new-82" class="fnlink" href="../../#v2.0.0-rc.1/group/signature/git_signature_new">git_signature_new</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">sig</span><span class="p">,</span> <span class="s">&quot;Test User&quot;</span><span class="p">,</span> <span class="s">&quot;test@example.com&quot;</span><span class="p">,</span>
+    <span class="n">commit_timestamp</span><span class="o">++</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="s">&quot;Failed to create signature&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Initialize rebase */</span>
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;</span><span class="se">\n</span><span class="s">Initiating rebase onto upstream/master...</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_rebase_init-35" class="fnlink" href="../../#v2.0.0-rc.1/group/rebase/git_rebase_init">git_rebase_init</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">rebase</span><span class="p">,</span> <span class="n">repo</span><span class="p">,</span> <span class="nb">NULL</span><span class="p">,</span> <span class="n">upstream_commit</span><span class="p">,</span> <span class="nb">NULL</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">rebase_opts</span><span class="p">),</span>
+    <span class="s">&quot;Failed to initialize rebase&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Process first commit */</span>
+  <span class="p">{</span>
+    <span class="n">git_rebase_operation</span> <span class="o">*</span><span class="n">operation</span><span class="p">;</span>
+    <span class="kt">int</span> <span class="n">error</span><span class="p">;</span>
+    <span class="n">git_oid</span> <span class="n">commit_id</span><span class="p">;</span>
+
+    <span class="n">error</span> <span class="o">=</span> <span class="n"><a name="git_rebase_next-38" class="fnlink" href="../../#v2.0.0-rc.1/group/rebase/git_rebase_next">git_rebase_next</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">operation</span><span class="p">,</span> <span class="n">rebase</span><span class="p">);</span>
+    <span class="k">if</span> <span class="p">(</span><span class="n">error</span> <span class="o">==</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+      <span class="n">printf</span><span class="p">(</span><span class="s">&quot;Processing first rebase operation...</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+      <span class="n">printf</span><span class="p">(</span><span class="s">&quot;  Commit being rebased: %s</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="n"><a name="git_oid_tostr_s-29" class="fnlink" href="../../#v2.0.0-rc.1/group/oid/git_oid_tostr_s">git_oid_tostr_s</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">operation</span><span class="o">-&gt;</span><span class="n">id</span><span class="p">));</span>
+
+      <span class="cm">/* Actually commit the first operation */</span>
+      <span class="n">error</span> <span class="o">=</span> <span class="n"><a name="git_rebase_commit-42" class="fnlink" href="../../#v2.0.0-rc.1/group/rebase/git_rebase_commit">git_rebase_commit</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">commit_id</span><span class="p">,</span> <span class="n">rebase</span><span class="p">,</span> <span class="nb">NULL</span><span class="p">,</span> <span class="n">sig</span><span class="p">,</span> <span class="nb">NULL</span><span class="p">,</span> <span class="nb">NULL</span><span class="p">);</span>
+      <span class="k">if</span> <span class="p">(</span><span class="n">error</span> <span class="o">==</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+        <span class="n">printf</span><span class="p">(</span><span class="s">&quot;  First commit successfully rebased as: %s</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="n"><a name="git_oid_tostr_s-30" class="fnlink" href="../../#v2.0.0-rc.1/group/oid/git_oid_tostr_s">git_oid_tostr_s</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">commit_id</span><span class="p">));</span>
+      <span class="p">}</span>
+
+      <span class="cm">/* Try to process second commit */</span>
+      <span class="n">error</span> <span class="o">=</span> <span class="n"><a name="git_rebase_next-39" class="fnlink" href="../../#v2.0.0-rc.1/group/rebase/git_rebase_next">git_rebase_next</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">operation</span><span class="p">,</span> <span class="n">rebase</span><span class="p">);</span>
+      <span class="k">if</span> <span class="p">(</span><span class="n">error</span> <span class="o">==</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+        <span class="n">printf</span><span class="p">(</span><span class="s">&quot;</span><span class="se">\n</span><span class="s">Processing second rebase operation...</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+        <span class="n">printf</span><span class="p">(</span><span class="s">&quot;  Commit being rebased: %s</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="n"><a name="git_oid_tostr_s-31" class="fnlink" href="../../#v2.0.0-rc.1/group/oid/git_oid_tostr_s">git_oid_tostr_s</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">operation</span><span class="o">-&gt;</span><span class="n">id</span><span class="p">));</span>
+        <span class="n">printf</span><span class="p">(</span><span class="s">&quot;  (This operation will be aborted)</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+      <span class="p">}</span>
+    <span class="p">}</span>
+  <span class="p">}</span>
+
+  <span class="cm">/* Show in-progress rebase state */</span>
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;</span><span class="se">\n</span><span class="s">Rebase is in progress. Current HEAD is detached.</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Abort the rebase */</span>
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;</span><span class="se">\n</span><span class="s">Aborting rebase mid-operation...</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_rebase_abort-44" class="fnlink" href="../../#v2.0.0-rc.1/group/rebase/git_rebase_abort">git_rebase_abort</a></span><span class="p">(</span><span class="n">rebase</span><span class="p">),</span> <span class="s">&quot;Failed to abort rebase&quot;</span><span class="p">);</span>
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;Rebase aborted successfully.</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Show history after abort - should be back to original */</span>
+  <span class="n">display_history</span><span class="p">(</span><span class="n">repo</span><span class="p">,</span> <span class="s">&quot;Clone repository history after abort (restored to original)&quot;</span><span class="p">,</span> <span class="mi">10</span><span class="p">);</span>
+
+  <span class="cm">/* Cleanup */</span>
+  <span class="n"><a name="git_signature_free-86" class="fnlink" href="../../#v2.0.0-rc.1/group/signature/git_signature_free">git_signature_free</a></span><span class="p">(</span><span class="n">sig</span><span class="p">);</span>
+  <span class="n"><a name="git_rebase_free-46" class="fnlink" href="../../#v2.0.0-rc.1/group/rebase/git_rebase_free">git_rebase_free</a></span><span class="p">(</span><span class="n">rebase</span><span class="p">);</span>
+  <span class="n"><a name="git_annotated_commit_free-3" class="fnlink" href="../../#v2.0.0-rc.1/group/annotated/git_annotated_commit_free">git_annotated_commit_free</a></span><span class="p">(</span><span class="n">upstream_commit</span><span class="p">);</span>
+  <span class="n"><a name="git_reference_free-51" class="fnlink" href="../../#v2.0.0-rc.1/group/reference/git_reference_free">git_reference_free</a></span><span class="p">(</span><span class="n">upstream_ref</span><span class="p">);</span>
+  <span class="n"><a name="git_repository_free-66" class="fnlink" href="../../#v2.0.0-rc.1/group/repository/git_repository_free">git_repository_free</a></span><span class="p">(</span><span class="n">repo</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="k">static</span> <span class="kt">void</span> <span class="nf">demonstrate_successful_rebase</span><span class="p">(</span><span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">repo_path</span><span class="p">,</span> <span class="k">const</span> <span class="kt">char</span> <span class="o">*</span><span class="n">upstream_path</span><span class="p">)</span>
+<span class="p">{</span>
+  <span class="n">git_repository</span> <span class="o">*</span><span class="n">repo</span><span class="p">;</span>
+  <span class="n">git_rebase</span> <span class="o">*</span><span class="n">rebase</span><span class="p">;</span>
+  <span class="n">git_reference</span> <span class="o">*</span><span class="n">upstream_ref</span><span class="p">;</span>
+  <span class="n">git_annotated_commit</span> <span class="o">*</span><span class="n">upstream_commit</span><span class="p">;</span>
+  <span class="n">git_rebase_options</span> <span class="n">rebase_opts</span> <span class="o">=</span> <span class="n">GIT_REBASE_OPTIONS_INIT</span><span class="p">;</span>
+  <span class="n">git_rebase_operation</span> <span class="o">*</span><span class="n">operation</span><span class="p">;</span>
+  <span class="n">git_signature</span> <span class="o">*</span><span class="n">sig</span><span class="p">;</span>
+  <span class="kt">int</span> <span class="n">error</span><span class="p">;</span>
+
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;</span><span class="se">\n</span><span class="s">=== Demonstrating Successful Rebase with Conflict Resolution ===</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Open repository */</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_repository_open-61" class="fnlink" href="../../#v2.0.0-rc.1/group/repository/git_repository_open">git_repository_open</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">repo</span><span class="p">,</span> <span class="n">repo_path</span><span class="p">),</span> <span class="s">&quot;Failed to open repository&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Show history before rebase */</span>
+  <span class="n">display_history</span><span class="p">(</span><span class="n">repo</span><span class="p">,</span> <span class="s">&quot;Clone repository history before successful rebase&quot;</span><span class="p">,</span> <span class="mi">10</span><span class="p">);</span>
+
+  <span class="cm">/* Create signature with hardcoded timestamp */</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_signature_new-83" class="fnlink" href="../../#v2.0.0-rc.1/group/signature/git_signature_new">git_signature_new</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">sig</span><span class="p">,</span> <span class="s">&quot;Test User&quot;</span><span class="p">,</span> <span class="s">&quot;test@example.com&quot;</span><span class="p">,</span>
+    <span class="n">commit_timestamp</span><span class="o">++</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="s">&quot;Failed to create signature&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Fetch from upstream */</span>
+  <span class="n">fetch_from_upstream</span><span class="p">(</span><span class="n">repo</span><span class="p">,</span> <span class="n">upstream_path</span><span class="p">);</span>
+
+  <span class="cm">/* Get upstream branch reference */</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_reference_lookup-49" class="fnlink" href="../../#v2.0.0-rc.1/group/reference/git_reference_lookup">git_reference_lookup</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">upstream_ref</span><span class="p">,</span> <span class="n">repo</span><span class="p">,</span> <span class="s">&quot;refs/remotes/upstream/master&quot;</span><span class="p">),</span>
+    <span class="s">&quot;Failed to lookup upstream/master&quot;</span><span class="p">);</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_annotated_commit_from_ref-2" class="fnlink" href="../../#v2.0.0-rc.1/group/annotated/git_annotated_commit_from_ref">git_annotated_commit_from_ref</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">upstream_commit</span><span class="p">,</span> <span class="n">repo</span><span class="p">,</span> <span class="n">upstream_ref</span><span class="p">),</span>
+    <span class="s">&quot;Failed to get annotated commit&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Initialize rebase */</span>
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;Initiating rebase onto upstream/master...</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+  <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_rebase_init-36" class="fnlink" href="../../#v2.0.0-rc.1/group/rebase/git_rebase_init">git_rebase_init</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">rebase</span><span class="p">,</span> <span class="n">repo</span><span class="p">,</span> <span class="nb">NULL</span><span class="p">,</span> <span class="n">upstream_commit</span><span class="p">,</span> <span class="nb">NULL</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">rebase_opts</span><span class="p">),</span>
+    <span class="s">&quot;Failed to initialize rebase&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Process each rebase operation */</span>
+  <span class="k">while</span> <span class="p">((</span><span class="n">error</span> <span class="o">=</span> <span class="n"><a name="git_rebase_next-40" class="fnlink" href="../../#v2.0.0-rc.1/group/rebase/git_rebase_next">git_rebase_next</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">operation</span><span class="p">,</span> <span class="n">rebase</span><span class="p">))</span> <span class="o">==</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+    <span class="n">git_oid</span> <span class="n">commit_id</span><span class="p">;</span>
+    <span class="n">git_index</span> <span class="o">*</span><span class="n">index</span><span class="p">;</span>
+
+    <span class="n">printf</span><span class="p">(</span><span class="s">&quot;Processing rebase operation %zu...</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="n"><a name="git_rebase_operation_current-37" class="fnlink" href="../../#v2.0.0-rc.1/group/rebase/git_rebase_operation_current">git_rebase_operation_current</a></span><span class="p">(</span><span class="n">rebase</span><span class="p">));</span>
+    <span class="n">printf</span><span class="p">(</span><span class="s">&quot;  Commit: %s</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="n"><a name="git_oid_tostr_s-32" class="fnlink" href="../../#v2.0.0-rc.1/group/oid/git_oid_tostr_s">git_oid_tostr_s</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">operation</span><span class="o">-&gt;</span><span class="n">id</span><span class="p">));</span>
+
+    <span class="cm">/* Check for conflicts */</span>
+    <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_repository_index-74" class="fnlink" href="../../#v2.0.0-rc.1/group/repository/git_repository_index">git_repository_index</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">index</span><span class="p">,</span> <span class="n">repo</span><span class="p">),</span> <span class="s">&quot;Failed to get index&quot;</span><span class="p">);</span>
+
+    <span class="k">if</span> <span class="p">(</span><span class="n"><a name="git_index_has_conflicts-25" class="fnlink" href="../../#v2.0.0-rc.1/group/index/git_index_has_conflicts">git_index_has_conflicts</a></span><span class="p">(</span><span class="n">index</span><span class="p">))</span> <span class="p">{</span>
+      <span class="n">printf</span><span class="p">(</span><span class="s">&quot;  Conflicts detected!</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+      <span class="n">handle_rebase_conflict</span><span class="p">(</span><span class="n">repo</span><span class="p">,</span> <span class="n">rebase</span><span class="p">);</span>
+    <span class="p">}</span> <span class="k">else</span> <span class="p">{</span>
+      <span class="cm">/* No conflicts, proceed with commit */</span>
+      <span class="n">error</span> <span class="o">=</span> <span class="n"><a name="git_rebase_commit-43" class="fnlink" href="../../#v2.0.0-rc.1/group/rebase/git_rebase_commit">git_rebase_commit</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">commit_id</span><span class="p">,</span> <span class="n">rebase</span><span class="p">,</span> <span class="nb">NULL</span><span class="p">,</span> <span class="n">sig</span><span class="p">,</span> <span class="nb">NULL</span><span class="p">,</span> <span class="nb">NULL</span><span class="p">);</span>
+      <span class="k">if</span> <span class="p">(</span><span class="n">error</span> <span class="o">&lt;</span> <span class="mi">0</span> <span class="o">&amp;&amp;</span> <span class="n">error</span> <span class="o">!=</span> <span class="n">GIT_EUNMERGED</span><span class="p">)</span> <span class="p">{</span>
+        <span class="n">check_error</span><span class="p">(</span><span class="n">error</span><span class="p">,</span> <span class="s">&quot;Failed to commit during rebase&quot;</span><span class="p">);</span>
+      <span class="p">}</span> <span class="k">else</span> <span class="k">if</span> <span class="p">(</span><span class="n">error</span> <span class="o">==</span> <span class="n">GIT_EUNMERGED</span><span class="p">)</span> <span class="p">{</span>
+        <span class="n">printf</span><span class="p">(</span><span class="s">&quot;  Unmerged changes detected, handling...</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+        <span class="n">handle_rebase_conflict</span><span class="p">(</span><span class="n">repo</span><span class="p">,</span> <span class="n">rebase</span><span class="p">);</span>
+      <span class="p">}</span> <span class="k">else</span> <span class="p">{</span>
+        <span class="n">printf</span><span class="p">(</span><span class="s">&quot;  Successfully rebased commit: %s</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="n"><a name="git_oid_tostr_s-33" class="fnlink" href="../../#v2.0.0-rc.1/group/oid/git_oid_tostr_s">git_oid_tostr_s</a></span><span class="p">(</span><span class="o">&amp;</span><span class="n">commit_id</span><span class="p">));</span>
+      <span class="p">}</span>
+    <span class="p">}</span>
+
+    <span class="n"><a name="git_index_free-19" class="fnlink" href="../../#v2.0.0-rc.1/group/index/git_index_free">git_index_free</a></span><span class="p">(</span><span class="n">index</span><span class="p">);</span>
+  <span class="p">}</span>
+
+  <span class="k">if</span> <span class="p">(</span><span class="n">error</span> <span class="o">==</span> <span class="n">GIT_ITEROVER</span><span class="p">)</span> <span class="p">{</span>
+    <span class="cm">/* Finish the rebase */</span>
+    <span class="n">printf</span><span class="p">(</span><span class="s">&quot;</span><span class="se">\n</span><span class="s">Finishing rebase...</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+    <span class="n">check_error</span><span class="p">(</span><span class="n"><a name="git_rebase_finish-45" class="fnlink" href="../../#v2.0.0-rc.1/group/rebase/git_rebase_finish">git_rebase_finish</a></span><span class="p">(</span><span class="n">rebase</span><span class="p">,</span> <span class="n">sig</span><span class="p">),</span> <span class="s">&quot;Failed to finish rebase&quot;</span><span class="p">);</span>
+    <span class="n">printf</span><span class="p">(</span><span class="s">&quot;Rebase completed successfully!</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+
+    <span class="cm">/* Display final history after successful rebase */</span>
+    <span class="n">display_history</span><span class="p">(</span><span class="n">repo</span><span class="p">,</span> <span class="s">&quot;Clone repository history after successful rebase&quot;</span><span class="p">,</span> <span class="mi">10</span><span class="p">);</span>
+  <span class="p">}</span> <span class="k">else</span> <span class="p">{</span>
+    <span class="n">check_error</span><span class="p">(</span><span class="n">error</span><span class="p">,</span> <span class="s">&quot;Error during rebase&quot;</span><span class="p">);</span>
+  <span class="p">}</span>
+
+  <span class="cm">/* Cleanup */</span>
+  <span class="n"><a name="git_signature_free-87" class="fnlink" href="../../#v2.0.0-rc.1/group/signature/git_signature_free">git_signature_free</a></span><span class="p">(</span><span class="n">sig</span><span class="p">);</span>
+  <span class="n"><a name="git_rebase_free-47" class="fnlink" href="../../#v2.0.0-rc.1/group/rebase/git_rebase_free">git_rebase_free</a></span><span class="p">(</span><span class="n">rebase</span><span class="p">);</span>
+  <span class="n"><a name="git_annotated_commit_free-4" class="fnlink" href="../../#v2.0.0-rc.1/group/annotated/git_annotated_commit_free">git_annotated_commit_free</a></span><span class="p">(</span><span class="n">upstream_commit</span><span class="p">);</span>
+  <span class="n"><a name="git_reference_free-52" class="fnlink" href="../../#v2.0.0-rc.1/group/reference/git_reference_free">git_reference_free</a></span><span class="p">(</span><span class="n">upstream_ref</span><span class="p">);</span>
+  <span class="n"><a name="git_repository_free-67" class="fnlink" href="../../#v2.0.0-rc.1/group/repository/git_repository_free">git_repository_free</a></span><span class="p">(</span><span class="n">repo</span><span class="p">);</span>
+<span class="p">}</span></pre></div>
+      </td>
+    </tr>
+    <tr id='section-2'>
+      <td class=docs>
+        <div class="pilwrap">
+          <a class="pilcrow" href="#section-2">&#182;</a>
+        </div>
+        <p>This example demonstrates the libgit2 rebase APIs when faced with
+a conflict.  It also shows how to handle aborting a rebase operation.</p>
+
+<p>This does not have:</p>
+
+<ul>
+<li>Robust error handling</li>
+<li>Interactive rebase options (pick, reword, squash, fixup)</li>
+<li>Complex conflict resolution strategies</li>
+</ul>
+
+      </td>
+      <td class=code>
+        <div class='highlight'><pre><span class="kt">int</span> <span class="nf">lg2_rebase</span><span class="p">(</span><span class="n">git_repository</span> <span class="o">*</span><span class="n">repo</span><span class="p">,</span> <span class="kt">int</span> <span class="n">argc</span><span class="p">,</span> <span class="kt">char</span> <span class="o">**</span><span class="n">argv</span><span class="p">)</span>
+<span class="p">{</span>
+  <span class="n">UNUSED</span><span class="p">(</span><span class="n">repo</span><span class="p">);</span>
+  <span class="n">UNUSED</span><span class="p">(</span><span class="n">argc</span><span class="p">);</span>
+  <span class="n">UNUSED</span><span class="p">(</span><span class="n">argv</span><span class="p">);</span>
+
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;=== libgit2 Rebase API Demonstration ===</span><span class="se">\n\n</span><span class="s">&quot;</span><span class="p">);</span>
+
+  <span class="cm">/* Step 1: Create initial repository with commits */</span>
+  <span class="n">create_initial_repository</span><span class="p">(</span><span class="n">REPO_PATH</span><span class="p">);</span>
+
+  <span class="cm">/* Step 2: Clone the repository */</span>
+  <span class="n">clone_repository</span><span class="p">(</span><span class="n">REPO_PATH</span><span class="p">,</span> <span class="n">CLONE_PATH</span><span class="p">);</span>
+
+  <span class="cm">/* Step 3: Create divergent commits in both repositories */</span>
+  <span class="n">create_divergent_commits</span><span class="p">(</span><span class="n">REPO_PATH</span><span class="p">,</span> <span class="n">CLONE_PATH</span><span class="p">);</span>
+
+  <span class="cm">/* Step 4a: Demonstrate aborting a rebase */</span>
+  <span class="n">demonstrate_rebase_abort</span><span class="p">(</span><span class="n">CLONE_PATH</span><span class="p">,</span> <span class="n">REPO_PATH</span><span class="p">);</span>
+
+  <span class="cm">/* Step 4b: Demonstrate successful rebase with conflict resolution */</span>
+  <span class="n">demonstrate_successful_rebase</span><span class="p">(</span><span class="n">CLONE_PATH</span><span class="p">,</span> <span class="n">REPO_PATH</span><span class="p">);</span>
+
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;</span><span class="se">\n</span><span class="s">=== Demonstration Complete ===</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;Repositories created at:</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;  Original: %s</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="n">REPO_PATH</span><span class="p">);</span>
+  <span class="n">printf</span><span class="p">(</span><span class="s">&quot;  Clone: %s</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span> <span class="n">CLONE_PATH</span><span class="p">);</span>
+
+  <span class="k">return</span> <span class="mi">0</span><span class="p">;</span>
+<span class="p">}</span></pre></div>
+      </td>
+    </tr>
+  </table>
+</div>
+</body>
