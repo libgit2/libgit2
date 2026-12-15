@@ -998,7 +998,7 @@ void test_status_renames__legacy_options_default_to_none(void)
 
 	stage_rename();
 
-	cl_git_pass(git_status_list_new(&statuslist, g_repo, &opts));
+	cl_git_pass(git_status__list_new(&statuslist, g_repo, &opts));
 	check_status(statuslist, expected, ARRAY_SIZE(expected));
 	git_status_free(statuslist);
 }
@@ -1017,7 +1017,7 @@ void test_status_renames__legacy_options_head2index(void)
 	cl_repo_set_bool(g_repo, "status.renames", false);
 
 	opts.flags = GIT_STATUS_RENAMES_HEAD_TO_INDEX;
-	cl_git_pass(git_status_list_new(&statuslist, g_repo, &opts));
+	cl_git_pass(git_status__list_new(&statuslist, g_repo, &opts));
 	check_status(statuslist, expected, ARRAY_SIZE(expected));
 	git_status_free(statuslist);
 }
@@ -1303,7 +1303,7 @@ void test_status_renames__legacy_foreach_reports_rename_source(void)
 
 	opts.flags = GIT_STATUS_RENAMES_HEAD_TO_INDEX;
 
-	cl_git_pass(git_status_foreach_ext(g_repo, &opts, collect_foreach, &data));
+	cl_git_pass(git_status__foreach_ext(g_repo, &opts, collect_foreach, &data));
 
 	cl_assert_equal_sz(1, data.count);
 	assert_foreach_entry(&data, 0, "ikeepsix.txt", GIT_STATUS_INDEX_RENAMED);
@@ -1319,7 +1319,7 @@ void test_status_renames__legacy_foreach_reports_workdir_rename_source(void)
 	opts.flags = GIT_STATUS_INCLUDE_UNTRACKED |
 	             GIT_STATUS_RENAMES_INDEX_TO_WORKDIR;
 
-	cl_git_pass(git_status_foreach_ext(g_repo, &opts, collect_foreach, &data));
+	cl_git_pass(git_status__foreach_ext(g_repo, &opts, collect_foreach, &data));
 
 	cl_assert_equal_sz(1, data.count);
 	assert_foreach_entry(&data, 0, "ikeepsix.txt", GIT_STATUS_WORKDIR_RENAMED);
@@ -1345,7 +1345,7 @@ void test_status_renames__foreach_paths_differ_for_renames(void)
 	assert_foreach_entry(&data, 0, "newname.txt", GIT_STATUS_INDEX_RENAMED);
 
 	/* ... and, for backward compatibility, by its source path */
-	cl_git_pass(git_status_foreach_ext(g_repo, &legacy_opts,
+	cl_git_pass(git_status__foreach_ext(g_repo, &legacy_opts,
 		collect_foreach, &legacy_data));
 	cl_assert_equal_sz(1, legacy_data.count);
 	assert_foreach_entry(&legacy_data, 0, "ikeepsix.txt", GIT_STATUS_INDEX_RENAMED);
@@ -1369,12 +1369,12 @@ void test_status_renames__legacy_options_renames_field(void)
 	cl_repo_set_bool(g_repo, "status.renames", false);
 
 	opts.renames = GIT_STATUS_RENAMES_HEAD_TO_INDEX;
-	cl_git_pass(git_status_list_new(&statuslist, g_repo, &opts));
+	cl_git_pass(git_status__list_new(&statuslist, g_repo, &opts));
 	check_status(statuslist, renamed, ARRAY_SIZE(renamed));
 	git_status_free(statuslist);
 
 	opts.renames = GIT_STATUS_RENAMES_NONE;
-	cl_git_pass(git_status_list_new(&statuslist, g_repo, &opts));
+	cl_git_pass(git_status__list_new(&statuslist, g_repo, &opts));
 	check_status(statuslist, not_renamed, ARRAY_SIZE(not_renamed));
 	git_status_free(statuslist);
 }
@@ -1386,11 +1386,11 @@ void test_status_renames__legacy_options_renames_field_and_flags_fails(void)
 
 	opts.flags = GIT_STATUS_RENAMES_HEAD_TO_INDEX;
 	opts.renames = GIT_STATUS_RENAMES_HEAD_TO_INDEX;
-	cl_git_fail(git_status_list_new(&statuslist, g_repo, &opts));
+	cl_git_fail(git_status__list_new(&statuslist, g_repo, &opts));
 
 	opts.flags = GIT_STATUS_RENAMES_INDEX_TO_WORKDIR;
 	opts.renames = GIT_STATUS_RENAMES_NONE;
-	cl_git_fail(git_status_list_new(&statuslist, g_repo, &opts));
+	cl_git_fail(git_status__list_new(&statuslist, g_repo, &opts));
 }
 
 void test_status_renames__legacy_options_find_copies(void)
@@ -1403,14 +1403,14 @@ void test_status_renames__legacy_options_find_copies(void)
 
 	opts.flags = GIT_STATUS_RENAMES_HEAD_TO_INDEX;
 
-	cl_git_pass(git_status_list_new(&statuslist, g_repo, &opts));
+	cl_git_pass(git_status_workdir(&statuslist, g_repo, &opts));
 	cl_assert((entry = git_status_byindex(statuslist, 0)) != NULL);
 	cl_assert_equal_i(GIT_STATUS_INDEX_NEW, entry->status);
 	git_status_free(statuslist);
 
 	opts.flags |= GIT_STATUS_FIND_COPIES;
 
-	cl_git_pass(git_status_list_new(&statuslist, g_repo, &opts));
+	cl_git_pass(git_status_workdir(&statuslist, g_repo, &opts));
 	cl_assert_equal_sz(2, git_status_entrycount(statuslist));
 	cl_assert((entry = git_status_byindex(statuslist, 0)) != NULL);
 	cl_assert_equal_i(GIT_STATUS_INDEX_COPIED, entry->status);
@@ -1422,7 +1422,7 @@ void test_status_renames__legacy_options_find_copies(void)
 	opts.flags = GIT_STATUS_FIND_COPIES;
 	opts.renames = GIT_STATUS_RENAMES_HEAD_TO_INDEX;
 
-	cl_git_pass(git_status_list_new(&statuslist, g_repo, &opts));
+	cl_git_pass(git_status_workdir(&statuslist, g_repo, &opts));
 	cl_assert((entry = git_status_byindex(statuslist, 0)) != NULL);
 	cl_assert_equal_i(GIT_STATUS_INDEX_COPIED, entry->status);
 	git_status_free(statuslist);

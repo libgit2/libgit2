@@ -94,7 +94,12 @@ void test_ignore_status__1(void)
 
 void test_ignore_status__empty_repo_with_gitignore_rewrite(void)
 {
+	git_status_options status_opts = GIT_STATUS_OPTIONS_INIT;
 	status_entry_single st;
+
+	status_opts.flags |= GIT_STATUS_INCLUDE_IGNORED |
+	                     GIT_STATUS_INCLUDE_UNTRACKED |
+	                     GIT_STATUS_RECURSE_UNTRACKED_DIRS;
 
 	g_repo = cl_git_sandbox_init("empty_standard_repo");
 
@@ -102,7 +107,7 @@ void test_ignore_status__empty_repo_with_gitignore_rewrite(void)
 		"empty_standard_repo/look-ma.txt", "I'm going to be ignored!");
 
 	memset(&st, 0, sizeof(st));
-	cl_git_pass(git_status_foreach(g_repo, cb_status__single, &st));
+	cl_git_pass(git_status_workdir_foreach(g_repo, NULL, cb_status__single, &st));
 	cl_assert(st.count == 1);
 	cl_assert(st.status == GIT_STATUS_WORKDIR_NEW);
 
@@ -114,7 +119,7 @@ void test_ignore_status__empty_repo_with_gitignore_rewrite(void)
 	cl_git_rewritefile("empty_standard_repo/.gitignore", "*.nomatch\n");
 
 	memset(&st, 0, sizeof(st));
-	cl_git_pass(git_status_foreach(g_repo, cb_status__single, &st));
+	cl_git_pass(git_status_workdir_foreach(g_repo, &status_opts, cb_status__single, &st));
 	cl_assert(st.count == 2);
 	cl_assert(st.status == GIT_STATUS_WORKDIR_NEW);
 
@@ -126,7 +131,7 @@ void test_ignore_status__empty_repo_with_gitignore_rewrite(void)
 	cl_git_rewritefile("empty_standard_repo/.gitignore", "*.txt\n");
 
 	memset(&st, 0, sizeof(st));
-	cl_git_pass(git_status_foreach(g_repo, cb_status__single, &st));
+	cl_git_pass(git_status_workdir_foreach(g_repo, &status_opts, cb_status__single, &st));
 	cl_assert(st.count == 2);
 	cl_assert(st.status == GIT_STATUS_IGNORED);
 
@@ -178,7 +183,12 @@ void test_ignore_status__ignore_pattern_ignorecase(void)
 
 void test_ignore_status__subdirectories(void)
 {
+	git_status_options status_opts = GIT_STATUS_OPTIONS_INIT;
 	status_entry_single st;
+
+	status_opts.flags |= GIT_STATUS_INCLUDE_IGNORED |
+	                     GIT_STATUS_INCLUDE_UNTRACKED |
+	                     GIT_STATUS_RECURSE_UNTRACKED_DIRS;
 
 	g_repo = cl_git_sandbox_init("empty_standard_repo");
 
@@ -188,7 +198,7 @@ void test_ignore_status__subdirectories(void)
 	cl_git_rewritefile("empty_standard_repo/.gitignore", "ignore_me\n");
 
 	memset(&st, 0, sizeof(st));
-	cl_git_pass(git_status_foreach(g_repo, cb_status__single, &st));
+	cl_git_pass(git_status_workdir_foreach(g_repo, &status_opts, cb_status__single, &st));
 	cl_assert_equal_i(2, st.count);
 	cl_assert(st.status == GIT_STATUS_IGNORED);
 
@@ -215,7 +225,7 @@ void test_ignore_status__subdirectories(void)
 		"empty_standard_repo/test/ignore_me/file2", "Me, too!");
 
 	memset(&st, 0, sizeof(st));
-	cl_git_pass(git_status_foreach(g_repo, cb_status__single, &st));
+	cl_git_pass(git_status_workdir_foreach(g_repo, &status_opts, cb_status__single, &st));
 	cl_assert_equal_i(3, st.count);
 
 	cl_git_pass(git_status_file(&st.status, g_repo, "test/ignore_me/file"));
@@ -632,7 +642,7 @@ void test_ignore_status__filenames_with_special_prefixes_do_not_interfere_with_s
 		cl_git_mkfile(git_str_cstr(&file), "Please don't ignore me!");
 
 		memset(&st, 0, sizeof(st));
-		cl_git_pass(git_status_foreach(repo, cb_status__single, &st));
+		cl_git_pass(git_status_workdir_foreach(repo, NULL, cb_status__single, &st));
 		cl_assert(st.count == 1);
 		cl_assert(st.status == GIT_STATUS_WORKDIR_NEW);
 

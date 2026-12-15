@@ -506,6 +506,88 @@ GIT_EXTERN(int) git_diff_format_email_options_init(
         GIT_STATUS_OPT_INCLUDE_UNTRACKED | \
         GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS)
 
+/**
+ * Gather file statuses and run a callback for each one.
+ *
+ * This function is deprecated, but there is no plan to remove this
+ * function at this time.
+ *
+ * @deprecated Use git_status_workdir_foreach
+ * @see git_status_workdir_foreach
+ */
+GIT_EXTERN(int) git_status_foreach(
+	git_repository *repo,
+	git_status_cb callback,
+	void *payload);
+
+/**
+ * Gather file statuses and run a callback for each one.
+ *
+ * This function is deprecated, but there is no plan to remove this
+ * function at this time.
+ *
+ * @deprecated Use git_status_workdir_foreach
+ * @see git_status_workdir_foreach
+ */
+GIT_EXTERN(int) git_status_foreach_ext(
+	git_repository *repo,
+	const git_status_options *opts,
+	git_status_cb callback,
+	void *payload);
+
+typedef struct git_status git_status_list;
+
+/**
+ * Gather file status information and populate the `git_status_list`.
+ *
+ * This function is deprecated, but there is no plan to remove this
+ * function at this time.
+ *
+ * @deprecated Use git_status_workdir
+ * @see git_status_workdir
+ */
+GIT_EXTERN(int) git_status_list_new(
+	git_status_list **out,
+	git_repository *repo,
+	const git_status_options *opts);
+
+/**
+ * Gets the count of status entries in this list.
+ *
+ * This function is deprecated, but there is no plan to remove this
+ * function at this time.
+ *
+ * @deprecated Use git_status_entrycount
+ * @see git_status_entrycount
+ */
+GIT_EXTERN(size_t) git_status_list_entrycount(
+	git_status_list *statuslist);
+
+/**
+ * Get a pointer to one of the entries in the status list.
+ *
+ * This function is deprecated, but there is no plan to remove this
+ * function at this time.
+ *
+ * @deprecated Use git_status_byindex
+ * @see git_status_byindex
+ */
+GIT_EXTERN(const git_status_entry *) git_status_list_byindex(
+	git_status_list *statuslist,
+	size_t idx);
+
+/**
+ * Free an existing status list
+ *
+ * This function is deprecated, but there is no plan to remove this
+ * function at this time.
+ *
+ * @deprecated Use git_status_free
+ * @see git_status_free
+ */
+GIT_EXTERN(void) git_status_list_free(
+	git_status_list *statuslist);
+
 /**@}*/
 
 /** @name Deprecated Error Functions and Constants

@@ -34,6 +34,11 @@ void test_status_submodules__api(void)
 void test_status_submodules__0(void)
 {
 	int counts = 0;
+	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
+
+	opts.flags |= GIT_STATUS_INCLUDE_IGNORED |
+	              GIT_STATUS_INCLUDE_UNTRACKED |
+	              GIT_STATUS_RECURSE_UNTRACKED_DIRS;
 
 	g_repo = setup_fixture_submodules();
 
@@ -41,9 +46,7 @@ void test_status_submodules__0(void)
 	cl_assert(git_fs_path_isdir("submodules/testrepo/.git"));
 	cl_assert(git_fs_path_isfile("submodules/.gitmodules"));
 
-	cl_git_pass(
-		git_status_foreach(g_repo, cb_status__count, &counts)
-	);
+	cl_git_pass(git_status_workdir_foreach(g_repo, &opts, cb_status__count, &counts));
 
 	cl_assert_equal_i(6, counts);
 }
@@ -87,6 +90,11 @@ static int cb_status__match(const char *p, unsigned int s, void *payload)
 void test_status_submodules__1(void)
 {
 	status_entry_counts counts;
+	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
+
+	opts.flags |= GIT_STATUS_INCLUDE_IGNORED |
+	              GIT_STATUS_INCLUDE_UNTRACKED |
+	              GIT_STATUS_RECURSE_UNTRACKED_DIRS;
 
 	g_repo = setup_fixture_submodules();
 
@@ -96,7 +104,7 @@ void test_status_submodules__1(void)
 
 	status_counts_init(counts, expected_files, expected_status);
 
-	cl_git_pass( git_status_foreach(g_repo, cb_status__match, &counts) );
+	cl_git_pass(git_status_workdir_foreach(g_repo, &opts, cb_status__match, &counts));
 
 	cl_assert_equal_i(6, counts.entry_count);
 }
