@@ -2467,6 +2467,9 @@ static void submodule_get_wd_status(
 	if (ign == GIT_SUBMODULE_IGNORE_NONE)
 		opt.flags |= GIT_DIFF_INCLUDE_UNTRACKED;
 
+	/* querying submodule status should not write the submodule's index */
+	opt.update_index = GIT_INDEX_UPDATE_NONE;
+
 	(void)git_repository_index__weakptr(&index, sm_repo);
 
 	/* if we don't have an unborn head, check diff with index */

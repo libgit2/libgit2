@@ -64,7 +64,7 @@ static void print_help(void)
 	cli_opt_help_fprint(stdout, opts);
 }
 
-static int check_empty_commit(git_status_list *status)
+static int check_empty_commit(git_status *status)
 {
 	const git_status_entry *entry;
 	size_t entries, i;
@@ -72,7 +72,7 @@ static int check_empty_commit(git_status_list *status)
 	if (amend || allow_empty)
 		return 0;
 
-	entries = git_status_list_entrycount(status);
+	entries = git_status_entrycount(status);
 
 	for (i = 0; i < entries; i++) {
 		entry = git_status_byindex(status, i);
@@ -141,7 +141,7 @@ done:
 
 static int prepare_changes(
 	git_str *message,
-	git_status_list *status)
+	git_status *status)
 {
 	const git_status_entry *entry;
 	const git_diff_delta *delta;
@@ -150,7 +150,7 @@ static int prepare_changes(
 	     untracked_header = false;
 	size_t entries, i;
 
-	entries = git_status_list_entrycount(status);
+	entries = git_status_entrycount(status);
 
 	for (i = 0; i < entries; i++) {
 		entry = git_status_byindex(status, i);
@@ -259,7 +259,7 @@ static int prepare_changes(
 static int prepare_initial_message(
 	git_str *message,
 	git_repository *repo,
-	git_status_list *status)
+	git_status *status)
 {
 	git_reference *head_ref = NULL;
 	const char *branch_name = NULL;
@@ -382,7 +382,7 @@ done:
 static int read_commit_message(
 	git_buf *out,
 	git_repository *repo,
-	git_status_list *status)
+	git_status *status)
 {
 	git_process *process = NULL;
 	git_process_result result = GIT_PROCESS_RESULT_INIT;
@@ -533,12 +533,12 @@ done:
 
 int cmd_commit(int argc, char **argv)
 {
-	cli_repository_open_options open_opts = { argv + 1, argc - 1};
+	cli_repository_open_options open_opts = { argv + 1, argc - 1 };
 	git_status_options status_opts = GIT_STATUS_OPTIONS_INIT;
 	git_commit_create_options commit_opts = GIT_COMMIT_CREATE_OPTIONS_INIT;
 	git_repository *repo = NULL;
 	git_index *index = NULL;
-	git_status_list *status = NULL;
+	git_status *status = NULL;
 	git_tree *tree = NULL;
 	git_oid commit_id, tree_id;
 	git_buf read_message = GIT_BUF_INIT;
@@ -548,9 +548,6 @@ int cmd_commit(int argc, char **argv)
 
 	if (cli_opt_parse(&invalid_opt, opts, argv + 1, argc - 1, CLI_OPT_PARSE_GNU))
 		return cli_opt_usage_error(COMMAND_NAME, opts, &invalid_opt);
-
-	status_opts.flags |= GIT_STATUS_OPT_RENAMES_HEAD_TO_INDEX;
-	status_opts.flags |= GIT_STATUS_OPT_INCLUDE_UNTRACKED;
 
 	/* We check for empty commits; don't duplicate the check. */
 	commit_opts.allow_empty_commit = true;
@@ -573,7 +570,7 @@ int cmd_commit(int argc, char **argv)
 	if (sign)
 		commit_opts.sign = sign_commit;
 
-	if (git_status_list_new(&status, repo, &status_opts) < 0) {
+	if (git_status_workdir(&status, repo, &status_opts) < 0) {
 		ret = cli_error_git();
 		goto done;
 	}
@@ -614,7 +611,7 @@ int cmd_commit(int argc, char **argv)
 
 done:
 	git_buf_dispose(&read_message);
-	git_status_list_free(status);
+	git_status_free(status);
 	git_index_free(index);
 	git_repository_free(repo);
 	return ret;

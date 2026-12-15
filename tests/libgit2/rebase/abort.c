@@ -24,7 +24,8 @@ static void ensure_aborted(
 	git_annotated_commit *onto)
 {
 	git_reference *head_ref, *branch_ref = NULL;
-	git_status_list *statuslist;
+	git_status *statuslist;
+	git_status_options status_opts = GIT_STATUS_OPTIONS_INIT;
 	git_reflog *reflog;
 	const git_reflog_entry *reflog_entry;
 
@@ -41,9 +42,10 @@ static void ensure_aborted(
 		cl_assert_equal_oid(git_annotated_commit_id(branch), git_reference_target(branch_ref));
 	}
 
-	git_status_list_new(&statuslist, repo, NULL);
-	cl_assert_equal_i(0, git_status_list_entrycount(statuslist));
-	git_status_list_free(statuslist);
+	status_opts.flags = GIT_STATUS_INCLUDE_IGNORED | GIT_STATUS_RECURSE_UNTRACKED_DIRS;
+	git_status_workdir(&statuslist, repo, &status_opts);
+	cl_assert_equal_i(0, git_status_entrycount(statuslist));
+	git_status_free(statuslist);
 
 	/* Make sure the reflogs are updated appropriately */
 	cl_git_pass(git_reflog_read(&reflog, repo, "HEAD"));
@@ -152,7 +154,7 @@ void test_rebase_abort__merge_by_revspec(void)
 
 	cl_git_pass(git_annotated_commit_from_revspec(&branch_head, repo, "b146bd7"));
 	cl_git_pass(git_annotated_commit_from_revspec(&onto_head, repo, "efad0b1"));
-	
+
 	cl_git_pass(git_rebase_init(&rebase, repo, branch_head, NULL, onto_head, NULL));
 	cl_assert_equal_i(GIT_REPOSITORY_STATE_REBASE_MERGE, git_repository_state(repo));
 

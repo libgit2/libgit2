@@ -340,6 +340,19 @@ GIT_EXTERN(int) git_config_find_programdata(git_buf *out);
 /**@{*/
 
 /**
+ * When diff finds a file in the working directory with stat
+ * information different from the index, but the OID ends up being the
+ * same, write the correct stat information into the index.
+ *
+ * This is equivalent to setting the `update_index` member of
+ * `git_diff_options` to `GIT_INDEX_UPDATE_REQUIRED`; it is an error
+ * to set both this flag and `update_index`.
+ *
+ * @deprecated Use the `update_index` member of `git_diff_options`
+ */
+#define GIT_DIFF_UPDATE_INDEX (1u << 15)
+
+/**
  * Formatting options for diff e-mail generation
  */
 typedef enum {
@@ -428,6 +441,70 @@ GIT_EXTERN(int) git_diff_commit_as_email(
 GIT_EXTERN(int) git_diff_format_email_options_init(
 	git_diff_format_email_options *opts,
 	unsigned int version);
+
+/**@}*/
+
+/** @name Deprecated Status Functions and Constants
+ *
+ * These functions and enumeration values are retained for backward
+ * compatibility.  The newer versions of these functions and values
+ * should be preferred in all new code.
+ *
+ * There is no plan to remove these backward compatibility values at
+ * this time.
+ */
+/**@{*/
+
+/** Status flags for a single file. */
+
+#define GIT_STATUS_WT_NEW GIT_STATUS_WORKDIR_NEW
+#define GIT_STATUS_WT_MODIFIED GIT_STATUS_WORKDIR_MODIFIED
+#define GIT_STATUS_WT_DELETED GIT_STATUS_WORKDIR_DELETED
+#define GIT_STATUS_WT_TYPECHANGE GIT_STATUS_WORKDIR_TYPECHANGE
+#define GIT_STATUS_WT_RENAMED GIT_STATUS_WORKDIR_RENAMED
+#define GIT_STATUS_WT_UNREADABLE GIT_STATUS_WORKDIR_UNREADABLE
+#define GIT_STATUS_WT_COPIED GIT_STATUS_WORKDIR_COPIED
+
+/**
+ * Flags to control the results of status.
+ */
+#define GIT_STATUS_OPT_INCLUDE_UNTRACKED \
+        GIT_STATUS_INCLUDE_UNTRACKED
+#define GIT_STATUS_OPT_INCLUDE_IGNORED \
+        GIT_STATUS_INCLUDE_IGNORED
+#define GIT_STATUS_OPT_INCLUDE_UNMODIFIED \
+        GIT_STATUS_INCLUDE_UNMODIFIED
+#define GIT_STATUS_OPT_EXCLUDE_SUBMODULES \
+        GIT_STATUS_EXCLUDE_SUBMODULES
+#define GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS \
+        GIT_STATUS_RECURSE_UNTRACKED_DIRS
+#define GIT_STATUS_OPT_DISABLE_PATHSPEC_MATCH \
+        GIT_STATUS_DISABLE_PATHSPEC_MATCH
+#define GIT_STATUS_OPT_RECURSE_IGNORED_DIRS \
+        GIT_STATUS_RECURSE_IGNORED_DIRS
+#define GIT_STATUS_OPT_RENAMES_HEAD_TO_INDEX \
+        GIT_STATUS_RENAMES_HEAD_TO_INDEX
+#define GIT_STATUS_OPT_RENAMES_INDEX_TO_WORKDIR \
+        GIT_STATUS_RENAMES_INDEX_TO_WORKDIR
+#define GIT_STATUS_OPT_SORT_CASE_SENSITIVELY \
+        GIT_STATUS_SORT_CASE_SENSITIVELY
+#define GIT_STATUS_OPT_SORT_CASE_INSENSITIVELY \
+        GIT_STATUS_SORT_CASE_INSENSITIVELY
+#define GIT_STATUS_OPT_RENAMES_FROM_REWRITES \
+        GIT_STATUS_RENAMES_FROM_REWRITES
+#define GIT_STATUS_OPT_NO_REFRESH \
+        GIT_STATUS_NO_REFRESH
+#define GIT_STATUS_OPT_UPDATE_INDEX (1u << 14)
+#define GIT_STATUS_OPT_INCLUDE_UNREADABLE \
+        GIT_STATUS_INCLUDE_UNREADABLE
+#define GIT_STATUS_OPT_INCLUDE_UNREADABLE_AS_UNTRACKED \
+        GIT_STATUS_INCLUDE_UNREADABLE_AS_UNTRACKED
+
+/** Default `git_status_opt_t` values */
+#define GIT_STATUS_OPT_DEFAULTS \
+       (GIT_STATUS_OPT_INCLUDE_IGNORED | \
+        GIT_STATUS_OPT_INCLUDE_UNTRACKED | \
+        GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS)
 
 /**@}*/
 

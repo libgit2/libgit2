@@ -67,22 +67,22 @@ int cb_status__print(
 		istatus = 'T'; icount++;
 	}
 
-	if (status_flags & GIT_STATUS_WT_NEW) {
+	if (status_flags & GIT_STATUS_WORKDIR_NEW) {
 		wstatus = 'A'; wcount++;
 	}
-	if (status_flags & GIT_STATUS_WT_MODIFIED) {
+	if (status_flags & GIT_STATUS_WORKDIR_MODIFIED) {
 		wstatus = 'M'; wcount++;
 	}
-	if (status_flags & GIT_STATUS_WT_DELETED) {
+	if (status_flags & GIT_STATUS_WORKDIR_DELETED) {
 		wstatus = 'D'; wcount++;
 	}
-	if (status_flags & GIT_STATUS_WT_TYPECHANGE) {
+	if (status_flags & GIT_STATUS_WORKDIR_TYPECHANGE) {
 		wstatus = 'T'; wcount++;
 	}
 	if (status_flags & GIT_STATUS_IGNORED) {
 		wstatus = 'I'; wcount++;
 	}
-	if (status_flags & GIT_STATUS_WT_UNREADABLE) {
+	if (status_flags & GIT_STATUS_WORKDIR_UNREADABLE) {
 		wstatus = 'X'; wcount++;
 	}
 
