@@ -113,3 +113,157 @@ void test_network_remote_push__create_notification(void)
 	cl_git_pass(git_reference_lookup(&ref, _repo, "refs/heads/empty-tree"));
 	git_reference_free(ref);
 }
+
+struct push_counts {
+	size_t negotiated;
+	size_t reported;
+	size_t rejected;
+};
+
+static int count_negotiation_cb(const git_push_update **updates, size_t len, void *payload)
+{
+	struct push_counts *counts = payload;
+	size_t i;
+
+	/* refs/heads/master is up to date in these tests */
+	for (i = 0; i < len; i++)
+		cl_assert(strcmp(updates[i]->dst_refname, "refs/heads/master") != 0);
+
+	counts->negotiated += len;
+	return 0;
+}
+
+static int count_update_reference_cb(const char *refname, const char *status, void *payload)
+{
+	struct push_counts *counts = payload;
+
+	GIT_UNUSED(refname);
+
+	counts->reported++;
+	if (status)
+		counts->rejected++;
+
+	return 0;
+}
+
+/*
+ * Give the local repository a master branch that is the same as the
+ * remote's, and lock master in the remote so that pushing an update
+ * to it fails.
+ */
+static void setup_up_to_date_master(git_oid *master_id)
+{
+	git_reference *ref;
+
+	cl_git_pass(git_remote_fetch(_remote, NULL, NULL, NULL));
+	cl_git_pass(git_reference_name_to_id(master_id, _repo, "refs/heads/master"));
+	cl_git_pass(git_reference_create(&ref, _dummy, "refs/heads/master", master_id, false, NULL));
+	git_reference_free(ref);
+
+	cl_git_mkfile("testrepo.git/refs/heads/master.lock", "");
+}
+
+static void push_up_to_date_master(const char *refspec)
+{
+	git_push_options opts = GIT_PUSH_OPTIONS_INIT;
+	struct push_counts counts = {0};
+	git_oid master_id, tracking_id;
+	const git_strarray refspecs = { (char **)&refspec, 1 };
+
+	setup_up_to_date_master(&master_id);
+	cl_git_pass(git_reference_remove(_dummy, "refs/remotes/origin/master"));
+
+	opts.callbacks.push_negotiation = count_negotiation_cb;
+	opts.callbacks.push_update_reference = count_update_reference_cb;
+	opts.callbacks.payload = &counts;
+	cl_git_pass(git_remote_push(_remote, &refspecs, &opts));
+
+	cl_assert_equal_i(0, counts.negotiated);
+	cl_assert_equal_i(1, counts.reported);
+	cl_assert_equal_i(0, counts.rejected);
+
+	/* The remote-tracking ref is updated as for a successful push */
+	cl_git_pass(git_reference_name_to_id(&tracking_id, _dummy, "refs/remotes/origin/master"));
+	cl_assert_equal_oid(&master_id, &tracking_id);
+}
+
+void test_network_remote_push__up_to_date_ref_is_not_sent(void)
+{
+	push_up_to_date_master("refs/heads/master");
+}
+
+void test_network_remote_push__forced_up_to_date_ref_is_not_sent(void)
+{
+	push_up_to_date_master("+refs/heads/master");
+}
+
+void test_network_remote_push__only_refs_that_are_not_up_to_date_are_sent(void)
+{
+	git_push_options opts = GIT_PUSH_OPTIONS_INIT;
+	struct push_counts counts = {0};
+	git_oid master_id, copy_id;
+	char *refspec_strings[] = {
+		"refs/heads/master",
+		"refs/heads/master:refs/heads/master-copy",
+	};
+	const git_strarray refspecs = { refspec_strings, 2 };
+
+	setup_up_to_date_master(&master_id);
+
+	opts.callbacks.push_negotiation = count_negotiation_cb;
+	opts.callbacks.push_update_reference = count_update_reference_cb;
+	opts.callbacks.payload = &counts;
+	cl_git_pass(git_remote_push(_remote, &refspecs, &opts));
+
+	cl_assert_equal_i(1, counts.negotiated);
+	cl_assert_equal_i(2, counts.reported);
+	cl_assert_equal_i(0, counts.rejected);
+
+	cl_git_pass(git_reference_name_to_id(&copy_id, _repo, "refs/heads/master-copy"));
+	cl_assert_equal_oid(&master_id, &copy_id);
+}
+
+struct recorded_refnames {
+	char *names[8];
+	size_t count;
+};
+
+static int record_update_reference_cb(const char *refname, const char *status, void *payload)
+{
+	struct recorded_refnames *recorded = payload;
+
+	cl_assert_equal_p(NULL, status);
+	cl_assert(recorded->count < ARRAY_SIZE(recorded->names));
+	recorded->names[recorded->count++] = git__strdup(refname);
+
+	return 0;
+}
+
+void test_network_remote_push__up_to_date_ref_keeps_its_place(void)
+{
+	git_push_options opts = GIT_PUSH_OPTIONS_INIT;
+	struct recorded_refnames recorded = {{0}};
+	git_oid master_id;
+	char *refspec_strings[] = {
+		"refs/heads/master:refs/heads/zz",
+		"refs/heads/master",
+		"refs/heads/master:refs/heads/aa",
+	};
+	const git_strarray refspecs = { refspec_strings, 3 };
+	size_t i;
+
+	setup_up_to_date_master(&master_id);
+
+	opts.callbacks.push_update_reference = record_update_reference_cb;
+	opts.callbacks.payload = &recorded;
+	cl_git_pass(git_remote_push(_remote, &refspecs, &opts));
+
+	/* The local transport reports the refs in refspec order */
+	cl_assert_equal_i(3, recorded.count);
+	cl_assert_equal_s("refs/heads/zz", recorded.names[0]);
+	cl_assert_equal_s("refs/heads/master", recorded.names[1]);
+	cl_assert_equal_s("refs/heads/aa", recorded.names[2]);
+
+	for (i = 0; i < recorded.count; i++)
+		git__free(recorded.names[i]);
+}
