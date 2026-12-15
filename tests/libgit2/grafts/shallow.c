@@ -100,6 +100,19 @@ void test_grafts_shallow__errors_on_borked(void)
 	cl_assert_equal_i(0, git_grafts_size(grafts));
 }
 
+void test_grafts_shallow__does_not_accept_graft_whitespace_or_comments(void)
+{
+	git_grafts *grafts;
+
+	g_repo = cl_git_sandbox_init("shallow.git");
+	cl_git_pass(git_repository_shallow_grafts__weakptr(&grafts, g_repo));
+	cl_git_mkfile("shallow.git/shallow", "# not a shallow OID\n");
+	cl_git_fail(git_grafts_refresh(grafts));
+	cl_git_mkfile("shallow.git/shallow",
+		"be3563ae3f795b2b4353bcce3a527ad0a4f7f644\r\n");
+	cl_git_fail(git_grafts_refresh(grafts));
+}
+
 void test_grafts_shallow__revwalk_behavior(void)
 {
 	git_revwalk *w;
