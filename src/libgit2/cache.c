@@ -29,8 +29,8 @@ static size_t git_cache__max_object_size[8] = {
 	0,     /* GIT_OBJECT_BLOB */
 	4096,  /* GIT_OBJECT_TAG */
 	0,     /* GIT_OBJECT__EXT2 */
-	0,     /* GIT_OBJECT_OFS_DELTA */
-	0      /* GIT_OBJECT_REF_DELTA */
+	0,     /* GIT_PACKFILE_OFS_DELTA */
+	0      /* GIT_PACKFILE_REF_DELTA */
 };
 
 int git_cache_set_max_object_size(git_object_t type, size_t size)
