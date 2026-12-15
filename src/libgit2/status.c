@@ -438,15 +438,6 @@ static int status_foreach(
 	return error;
 }
 
-int git_status_workdir_foreach(
-	git_repository *repo,
-	const git_status_options *opts,
-	git_status_cb cb,
-	void *payload)
-{
-	return status_foreach(repo, opts, STATUS_FOREACH_NEW_PATH, cb, payload);
-}
-
 int git_status_foreach_ext(
 	git_repository *repo,
 	const git_status_options *legacy_opts,
@@ -949,4 +940,16 @@ done:
 	git_index_free(index);
 
 	return error;
+}
+
+int git_status_workdir_foreach(
+	git_repository *repo,
+	const git_status_options *opts,
+	git_status_cb cb,
+	void *payload)
+{
+	GIT_ASSERT(repo);
+	GIT_ASSERT(cb);
+
+	return status_foreach(repo, opts, STATUS_FOREACH_NEW_PATH, cb, payload);
 }

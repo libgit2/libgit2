@@ -561,6 +561,25 @@ GIT_EXTERN(size_t) git_status_entrycount(git_status *status);
  */
 GIT_EXTERN(void) git_status_free(git_status *status);
 
+/**
+ * Perform a status operation and invoke a callback for each file
+ * that is affected.
+ *
+ * This is a wrapper around `git_status_workdir` that invokes the given
+ * callback.
+ *
+ * @param repo Repository object
+ * @param opts Status options structure
+ * @param callback The function to call on each file
+ * @param payload Pointer to pass through to callback function
+ * @return 0 on success, non-zero callback return value, or error code
+ */
+GIT_EXTERN(int) git_status_workdir_foreach(
+	git_repository *repo,
+	const git_status_options *opts,
+	git_status_cb callback,
+	void *payload);
+
 /** @} */
 GIT_END_DECL
 
