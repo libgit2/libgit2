@@ -356,3 +356,33 @@ void test_apply_workdir__apply_many_changes_two(void)
 
 	git_diff_free(diff);
 }
+
+void test_apply_workdir__nul_in_lines(void)
+{
+	const char old[] = "ab\0cd\nef\0gh\nij\0kl\n";
+	const char new[] = "ab\0cd\nxy\0zz\nij\0kl\n";
+	const char patchfile[] =
+		"diff --git a/zeros.txt b/zeros.txt\n"
+		"--- a/zeros.txt\n"
+		"+++ b/zeros.txt\n"
+		"@@ -1,3 +1,3 @@\n"
+		" ab\0cd\n"
+		"-ef\0gh\n"
+		"+xy\0zz\n"
+		" ij\0kl\n";
+	git_diff *diff;
+	git_str contents = GIT_STR_INIT;
+
+	cl_git_write2file("merge-recursive/zeros.txt",
+		old, sizeof(old) - 1, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+	cl_git_pass(git_diff_from_buffer(&diff, patchfile, sizeof(patchfile) - 1));
+	cl_git_pass(git_apply(repo, diff, GIT_APPLY_LOCATION_WORKDIR, NULL));
+
+	cl_git_pass(git_futils_readbuffer(&contents, "merge-recursive/zeros.txt"));
+	cl_assert_equal_sz(sizeof(new) - 1, contents.size);
+	cl_assert(memcmp(new, contents.ptr, contents.size) == 0);
+
+	git_str_dispose(&contents);
+	git_diff_free(diff);
+}

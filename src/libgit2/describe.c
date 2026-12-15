@@ -726,7 +726,7 @@ int git_describe_workdir(
 {
 	int error;
 	git_oid current_id;
-	git_status_list *status = NULL;
+	git_status *status = NULL;
 	git_status_options status_opts = GIT_STATUS_OPTIONS_INIT;
 	git_describe_result *result = NULL;
 	git_object *commit;
@@ -741,16 +741,24 @@ int git_describe_workdir(
 	if ((error = git_describe_commit(&result, commit, opts)) < 0)
 		goto out;
 
-	if ((error = git_status_list_new(&status, repo, &status_opts)) < 0)
+	/*
+	 * Like `git describe --dirty`, only changes to tracked files
+	 * make the working directory dirty. Use explicit options so that
+	 * user configuration does not affect the result.
+	 */
+	status_opts.flags = GIT_STATUS_EXCLUDE_UNTRACKED;
+	status_opts.renames = GIT_STATUS_RENAMES_NONE;
+
+	if ((error = git_status_workdir(&status, repo, &status_opts)) < 0)
 		goto out;
 
 
-	if (git_status_list_entrycount(status) > 0)
+	if (git_status_entrycount(status) > 0)
 		result->dirty = 1;
 
 out:
 	git_object_free(commit);
-	git_status_list_free(status);
+	git_status_free(status);
 
 	if (error < 0)
 		git_describe_result_free(result);

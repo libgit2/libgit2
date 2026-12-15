@@ -447,3 +447,106 @@ void test_apply_fromfile__empty_file_not_allowed(void)
 	cl_git_fail(git_patch_from_buffer(&patch, "", 0, NULL));
 	cl_git_fail(git_patch_from_buffer(&patch, NULL, 0, NULL));
 }
+
+/*
+ * A hunk that strips the trailing newline from an empty line used to
+ * decrement that line's content_len below zero on a second application
+ * of the same patch, reading one byte before the heap allocation.
+ * Applying the same patch twice must succeed and be idempotent.
+ */
+void test_apply_fromfile__reapply_eofnl(void)
+{
+	const char *patchfile =
+		"diff --git a/file.txt b/file.txt\n"
+		"--- a/file.txt\n"
+		"+++ b/file.txt\n"
+		"@@ -1 +1,2 @@\n"
+		" a\n"
+		"+\n"
+		"\\ No newline at end of file\n";
+	git_patch *patch;
+	git_str first = GIT_STR_INIT, second = GIT_STR_INIT;
+	char *filename = NULL;
+	unsigned int mode;
+
+	cl_git_pass(git_patch_from_buffer(&patch, patchfile, strlen(patchfile), NULL));
+
+	cl_git_pass(git_apply__patch(&first, &filename, &mode, "a\n", 2, patch, NULL));
+	git__free(filename);
+	filename = NULL;
+
+	cl_git_pass(git_apply__patch(&second, &filename, &mode, "a\n", 2, patch, NULL));
+	git__free(filename);
+
+	cl_assert_equal_i(first.size, second.size);
+	cl_assert(memcmp(first.ptr, second.ptr, first.size) == 0);
+
+	git_str_dispose(&first);
+	git_str_dispose(&second);
+	git_patch_free(patch);
+}
+
+void test_apply_fromfile__nul_in_lines(void)
+{
+	const char old[] = "ab\0cd\nef\0gh\nij\0kl\n";
+	const char new[] = "ab\0cd\nxy\0zz\nij\0kl\n";
+	const char patchfile[] =
+		"diff --git a/file.txt b/file.txt\n"
+		"--- a/file.txt\n"
+		"+++ b/file.txt\n"
+		"@@ -1,3 +1,3 @@\n"
+		" ab\0cd\n"
+		"-ef\0gh\n"
+		"+xy\0zz\n"
+		" ij\0kl\n";
+	git_patch *patch;
+	git_str result = GIT_STR_INIT;
+	char *filename = NULL;
+	unsigned int mode;
+
+	cl_git_pass(git_patch_from_buffer(&patch,
+		patchfile, sizeof(patchfile) - 1, NULL));
+	cl_git_pass(git_apply__patch(&result, &filename, &mode,
+		old, sizeof(old) - 1, patch, NULL));
+
+	cl_assert_equal_sz(sizeof(new) - 1, result.size);
+	cl_assert(memcmp(new, result.ptr, result.size) == 0);
+	cl_assert_equal_s("file.txt", filename);
+	cl_assert_equal_i(0100644, mode);
+
+	git__free(filename);
+	git_str_dispose(&result);
+	git_patch_free(patch);
+}
+
+void test_apply_fromfile__nul_in_no_newline_marker(void)
+{
+	const char old[] = "ab\0cd\nef\0gh";
+	const char new[] = "ab\0cd\nxy\0zz";
+	const char patchfile[] =
+		"diff --git a/file.txt b/file.txt\n"
+		"--- a/file.txt\n"
+		"+++ b/file.txt\n"
+		"@@ -1,2 +1,2 @@\n"
+		" ab\0cd\n"
+		"-ef\0gh\n"
+		"\\ No newline\0 at end of file\n"
+		"+xy\0zz\n"
+		"\\ No newline\0 at end of file\n";
+	git_patch *patch;
+	git_str result = GIT_STR_INIT;
+	char *filename = NULL;
+	unsigned int mode;
+
+	cl_git_pass(git_patch_from_buffer(&patch,
+		patchfile, sizeof(patchfile) - 1, NULL));
+	cl_git_pass(git_apply__patch(&result, &filename, &mode,
+		old, sizeof(old) - 1, patch, NULL));
+
+	cl_assert_equal_sz(sizeof(new) - 1, result.size);
+	cl_assert(memcmp(new, result.ptr, result.size) == 0);
+
+	git__free(filename);
+	git_str_dispose(&result);
+	git_patch_free(patch);
+}

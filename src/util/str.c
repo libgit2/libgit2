@@ -469,6 +469,35 @@ on_error:
 	return -1;
 }
 
+int git_str_encode_percent(git_str *buf, const char *data, size_t len)
+{
+	static const char *hex = "0123456789ABCDEF";
+	size_t alloclen;
+	size_t i;
+
+	GIT_ERROR_CHECK_ALLOC_MULTIPLY(&alloclen, len, 3);
+	GIT_ERROR_CHECK_ALLOC_ADD(&alloclen, alloclen, buf->size);
+	GIT_ERROR_CHECK_ALLOC_ADD(&alloclen, alloclen, 1);
+	ENSURE_SIZE(buf, alloclen);
+
+	for (i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)data[i];
+
+		if ((c >= 'A' && c <= 'Z') ||
+		    (c >= 'a' && c <= 'z') ||
+		    (c >= '0' && c <= '9') ||
+		    (c == '-' || c == '.' || c == '_' || c == '~')) {
+			git_str_putc(buf, c);
+		} else {
+			git_str_putc(buf, '%');
+			git_str_putc(buf, hex[c >> 4]);
+			git_str_putc(buf, hex[c & 0x0f]);
+		}
+	}
+
+	return git_str_oom(buf) ? -1 : 0;
+}
+
 #define HEX_DECODE(c) ((c | 32) % 39 - 9)
 
 int git_str_decode_percent(

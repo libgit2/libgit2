@@ -656,7 +656,7 @@ static int parse_hunk_body(
 		memset(line, 0x0, sizeof(git_diff_line));
 
 		line->content_len = ctx->parse_ctx.line_len - prefix;
-		line->content = git__strndup(ctx->parse_ctx.line + prefix, line->content_len);
+		line->content = git__substrdup(ctx->parse_ctx.line + prefix, line->content_len);
 		GIT_ERROR_CHECK_ALLOC(line->content);
 		line->content_offset = ctx->parse_ctx.content_len - ctx->parse_ctx.remain_len;
 		line->origin = origin;
@@ -698,7 +698,7 @@ static int parse_hunk_body(
 		memset(line, 0x0, sizeof(git_diff_line));
 
 		line->content_len = ctx->parse_ctx.line_len;
-		line->content = git__strndup(ctx->parse_ctx.line, line->content_len);
+		line->content = git__substrdup(ctx->parse_ctx.line, line->content_len);
 		GIT_ERROR_CHECK_ALLOC(line->content);
 		line->content_offset = ctx->parse_ctx.content_len - ctx->parse_ctx.remain_len;
 		line->origin = eof_for_origin(last_origin);
@@ -999,7 +999,7 @@ static int check_prefix(
 
 done:
 	*out_len = (path - path_start);
-	*out = git__strndup(path_start, *out_len);
+	*out = git__substrdup(path_start, *out_len);
 
 	return (*out == NULL) ? -1 : 0;
 }

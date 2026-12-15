@@ -19,6 +19,7 @@ void test_checkout_nasty__initialize(void)
 
 void test_checkout_nasty__cleanup(void)
 {
+	git_libgit2_opts(GIT_OPT_ENABLE_STRICT_OBJECT_CREATION, 1);
 	cl_git_sandbox_cleanup();
 }
 
@@ -383,4 +384,126 @@ void test_checkout_nasty__gitmodules_symlink(void)
 	cl_repo_set_bool(repo, "core.protectNTFS", false);
 
 	test_checkout_fails("refs/heads/gitmodules-symlink", ".gitmodules");
+}
+
+/* append a single tree entry ("<octal mode> <name>\0<raw oid>") */
+static void append_tree_entry(
+	git_str *tree, unsigned int mode, const char *name, const git_oid *id)
+{
+	cl_git_pass(git_str_printf(tree, "%o %s", mode, name));
+	cl_git_pass(git_str_put(tree, "", 1));
+	cl_git_pass(git_str_put(tree, (const char *)id->id, GIT_OID_SHA1_SIZE));
+}
+
+/*
+ * A revert/cherry-pick/merge whose result restores a file beneath a path
+ * component that exists in the working directory as a symlink must not
+ * follow that symlink and write the file through it: that would be an
+ * arbitrary file write outside the working directory (GHSA-9346-3g96-rxw8).
+ *
+ * This mirrors the published proof of concept: the parent commit's tree
+ * contains, under the same name `link`, both a symlink (to an absolute path
+ * outside the worktree) and a subtree holding `escape.txt`.  The child commit
+ * drops the subtree.  Reverting the child restores `link/escape.txt`, and the
+ * checkout (with GIT_CHECKOUT_ALLOW_CONFLICTS, as revert uses) must not write
+ * it through the `link` symlink that the child left in the working directory.
+ *
+ * The malformed (duplicate-entry) tree is rejected outright by the parser when
+ * strict object validation is enabled; disable it here so that this test
+ * exercises the checkout layer's defense in isolation.
+ */
+void test_checkout_nasty__symlink_leading_dir_escape(void)
+{
+	git_odb *odb;
+	git_signature *sig;
+	git_oid readme_id, escape_id, link_id, subtree_id;
+	git_oid parent_tree_id, child_tree_id, parent_id, child_id;
+	git_treebuilder *bld = NULL;
+	git_tree *parent_tree_obj = NULL, *child_tree_obj = NULL;
+	git_commit *parent_commit = NULL, *child_commit = NULL;
+	const git_commit *parents[1];
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+	git_str parent_tree = GIT_STR_INIT;
+	git_str target = GIT_STR_INIT, link_path = GIT_STR_INIT;
+
+	if (!git_fs_path_supports_symlinks("nasty/supports_symlinks")) {
+		cl_skip();
+	}
+
+	cl_repo_set_bool(repo, "core.symlinks", true);
+	cl_git_pass(git_libgit2_opts(GIT_OPT_ENABLE_STRICT_OBJECT_CREATION, 0));
+	cl_git_pass(git_repository_odb(&odb, repo));
+	cl_git_pass(git_signature_now(&sig, "Test", "test@example.com"));
+
+	/* An escape target directory that lives outside the worktree. */
+	cl_git_pass(git_str_joinpath(&target, clar_sandbox_path(), "escape"));
+	cl_git_pass(git_futils_mkdir(target.ptr, 0755, GIT_MKDIR_PATH));
+
+	cl_git_pass(git_blob_create_from_buffer(&readme_id, repo, "readme\n", 7));
+	cl_git_pass(git_blob_create_from_buffer(&escape_id, repo,
+		"ATTACKER-CONTROLLED\n", 20));
+	cl_git_pass(git_blob_create_from_buffer(&link_id, repo,
+		target.ptr, strlen(target.ptr)));
+
+	/* the subtree that the symlink name collides with: link/escape.txt */
+	cl_git_pass(git_treebuilder_new(&bld, repo, NULL));
+	cl_git_pass(git_treebuilder_insert(NULL, bld, "escape.txt",
+		&escape_id, GIT_FILEMODE_BLOB));
+	cl_git_pass(git_treebuilder_write(&subtree_id, bld));
+	git_treebuilder_free(bld);
+
+	/*
+	 * The parent tree is deliberately malformed: `link` appears twice, as a
+	 * symlink and as a subtree.  Entry order is canonical ("link" sorts
+	 * before "link/").  This can only be built by writing the raw object.
+	 */
+	append_tree_entry(&parent_tree, GIT_FILEMODE_BLOB, "README.md", &readme_id);
+	append_tree_entry(&parent_tree, GIT_FILEMODE_LINK, "link", &link_id);
+	append_tree_entry(&parent_tree, GIT_FILEMODE_TREE, "link", &subtree_id);
+	cl_git_pass(git_odb_write(&parent_tree_id, odb, parent_tree.ptr,
+		parent_tree.size, GIT_OBJECT_TREE));
+
+	/* the child tree keeps only the symlink */
+	cl_git_pass(git_treebuilder_new(&bld, repo, NULL));
+	cl_git_pass(git_treebuilder_insert(NULL, bld, "README.md",
+		&readme_id, GIT_FILEMODE_BLOB));
+	cl_git_pass(git_treebuilder_insert(NULL, bld, "link",
+		&link_id, GIT_FILEMODE_LINK));
+	cl_git_pass(git_treebuilder_write(&child_tree_id, bld));
+	git_treebuilder_free(bld);
+
+	cl_git_pass(git_tree_lookup(&parent_tree_obj, repo, &parent_tree_id));
+	cl_git_pass(git_tree_lookup(&child_tree_obj, repo, &child_tree_id));
+
+	cl_git_pass(git_commit_create(&parent_id, repo, "refs/heads/revert-escape",
+		sig, sig, NULL, "parent", parent_tree_obj, 0, NULL));
+	cl_git_pass(git_commit_lookup(&parent_commit, repo, &parent_id));
+	parents[0] = parent_commit;
+	cl_git_pass(git_commit_create(&child_id, repo, "refs/heads/revert-escape",
+		sig, sig, NULL, "child", child_tree_obj, 1, parents));
+
+	/* check out the child: `link` is materialized in the workdir as a symlink */
+	cl_git_pass(git_repository_set_head(repo, "refs/heads/revert-escape"));
+	opts.checkout_strategy = GIT_CHECKOUT_FORCE;
+	cl_git_pass(git_checkout_head(repo, &opts));
+
+	cl_git_pass(git_str_joinpath(&link_path, "nasty", "link"));
+	cl_assert(git_fs_path_islink(link_path.ptr));
+
+	/* revert the child: restores link/escape.txt through the merge machinery */
+	cl_git_pass(git_commit_lookup(&child_commit, repo, &child_id));
+	cl_git_pass(git_revert(repo, child_commit, NULL));
+
+	/* nothing may have been written through the symlink to the escape dir */
+	cl_assert(git_fs_path_is_empty_dir(target.ptr));
+
+	git_commit_free(parent_commit);
+	git_commit_free(child_commit);
+	git_tree_free(parent_tree_obj);
+	git_tree_free(child_tree_obj);
+	git_signature_free(sig);
+	git_odb_free(odb);
+	git_str_dispose(&parent_tree);
+	git_str_dispose(&target);
+	git_str_dispose(&link_path);
 }

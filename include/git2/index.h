@@ -166,6 +166,44 @@ typedef enum {
 	GIT_INDEX_ADD_CHECK_PATHSPEC = (1u << 2)
 } git_index_add_option_t;
 
+/**
+ * Controls whether an operation that compares the index to the working
+ * directory (for example, a diff or a status) will update the stat
+ * information in the index when it finds a file whose stat information
+ * differs from the index but whose contents are unchanged.
+ *
+ * Updating this cached stat information (a "refresh") avoids having to
+ * re-read and re-hash the file's contents on a subsequent comparison.
+ */
+typedef enum {
+	/**
+	 * The default behavior is to make a best-effort attempt to
+	 * update the index; if the repository was opened with
+	 * `git_repository_open_from_env` then this can be disabled
+	 * with the `GIT_OPTIONAL_LOCKS` environment variable.
+	 */
+	GIT_INDEX_UPDATE_DEFAULT = 0,
+
+	/** Never update the index; leave the index untouched. */
+	GIT_INDEX_UPDATE_NONE = 1,
+
+	/**
+	 * Update the index opportunistically. The index will only be
+	 * updated if it is backed by a file on disk, has no unsaved
+	 * changes, can be locked immediately, and has not been modified
+	 * on disk since it was read. Any failure to update the index is
+	 * ignored and does not cause the operation to fail.
+	 */
+	GIT_INDEX_UPDATE_BEST_EFFORT = 2,
+
+	/**
+	 * Always update the index; a failure to update the index (for
+	 * example, because it is locked by another process) will cause
+	 * the operation to fail.
+	 */
+	GIT_INDEX_UPDATE_REQUIRED = 3
+} git_index_update_t;
+
 /** Git index stage states */
 typedef enum {
 	/**

@@ -16,11 +16,21 @@
 #include "repository.h"
 #include "ignore.h"
 #include "index.h"
+#include "config.h"
 #include "wildmatch.h"
 
 #include "git2/diff.h"
 #include "diff.h"
 #include "diff_generate.h"
+
+struct git_status {
+	git_status_options opts;
+
+	git_diff *head_to_index;
+	git_diff *index_to_workdir;
+
+	git_vector paired;
+};
 
 static unsigned int index_delta2status(const git_diff_delta *head2idx)
 {
@@ -28,7 +38,6 @@ static unsigned int index_delta2status(const git_diff_delta *head2idx)
 
 	switch (head2idx->status) {
 	case GIT_DELTA_ADDED:
-	case GIT_DELTA_COPIED:
 		st = GIT_STATUS_INDEX_NEW;
 		break;
 	case GIT_DELTA_DELETED:
@@ -38,7 +47,9 @@ static unsigned int index_delta2status(const git_diff_delta *head2idx)
 		st = GIT_STATUS_INDEX_MODIFIED;
 		break;
 	case GIT_DELTA_RENAMED:
-		st = GIT_STATUS_INDEX_RENAMED;
+	case GIT_DELTA_COPIED:
+		st = (head2idx->status == GIT_DELTA_RENAMED) ?
+			GIT_STATUS_INDEX_RENAMED : GIT_STATUS_INDEX_COPIED;
 
 		if (!git_oid_equal(&head2idx->old_file.id, &head2idx->new_file.id))
 			st |= GIT_STATUS_INDEX_MODIFIED;
@@ -63,28 +74,30 @@ static unsigned int workdir_delta2status(
 
 	switch (idx2wd->status) {
 	case GIT_DELTA_ADDED:
-	case GIT_DELTA_COPIED:
 	case GIT_DELTA_UNTRACKED:
-		st = GIT_STATUS_WT_NEW;
+		st = GIT_STATUS_WORKDIR_NEW;
 		break;
 	case GIT_DELTA_UNREADABLE:
-		st = GIT_STATUS_WT_UNREADABLE;
+		st = GIT_STATUS_WORKDIR_UNREADABLE;
 		break;
 	case GIT_DELTA_DELETED:
-		st = GIT_STATUS_WT_DELETED;
+		st = GIT_STATUS_WORKDIR_DELETED;
 		break;
 	case GIT_DELTA_MODIFIED:
-		st = GIT_STATUS_WT_MODIFIED;
+		st = GIT_STATUS_WORKDIR_MODIFIED;
 		break;
 	case GIT_DELTA_IGNORED:
 		st = GIT_STATUS_IGNORED;
 		break;
 	case GIT_DELTA_RENAMED:
-		st = GIT_STATUS_WT_RENAMED;
+	case GIT_DELTA_COPIED:
+		st = (idx2wd->status == GIT_DELTA_RENAMED) ?
+			GIT_STATUS_WORKDIR_RENAMED : GIT_STATUS_WORKDIR_COPIED;
 
 		if (!git_oid_equal(&idx2wd->old_file.id, &idx2wd->new_file.id)) {
 			/* if OIDs don't match, we might need to calculate them now to
-			 * discern between RENAMED vs RENAMED+MODIFIED
+			 * discern between RENAMED vs RENAMED+MODIFIED (or
+			 * COPIED vs COPIED+MODIFIED)
 			 */
 			if (git_oid_is_zero(&idx2wd->old_file.id) &&
 				diff->old_src == GIT_ITERATOR_WORKDIR &&
@@ -101,11 +114,11 @@ static unsigned int workdir_delta2status(
 				idx2wd->new_file.flags |= GIT_DIFF_FLAG_VALID_ID;
 
 			if (!git_oid_equal(&idx2wd->old_file.id, &idx2wd->new_file.id))
-				st |= GIT_STATUS_WT_MODIFIED;
+				st |= GIT_STATUS_WORKDIR_MODIFIED;
 		}
 		break;
 	case GIT_DELTA_TYPECHANGE:
-		st = GIT_STATUS_WT_TYPECHANGE;
+		st = GIT_STATUS_WORKDIR_TYPECHANGE;
 		break;
 	case GIT_DELTA_CONFLICTED:
 		st = GIT_STATUS_CONFLICTED;
@@ -118,11 +131,11 @@ static unsigned int workdir_delta2status(
 }
 
 static bool status_is_included(
-	git_status_list *status,
+	git_status *status,
 	git_diff_delta *head2idx,
 	git_diff_delta *idx2wd)
 {
-	if (!(status->opts.flags & GIT_STATUS_OPT_EXCLUDE_SUBMODULES))
+	if (!(status->opts.flags & GIT_STATUS_EXCLUDE_SUBMODULES))
 		return 1;
 
 	/* if excluding submodules and this is a submodule everywhere */
@@ -148,17 +161,17 @@ static bool status_is_included(
 }
 
 static git_status_t status_compute(
-	git_status_list *status,
-	git_diff_delta *head2idx,
-	git_diff_delta *idx2wd)
+	git_status *status,
+	git_diff_delta *head_to_index,
+	git_diff_delta *index_to_workdir)
 {
 	git_status_t st = GIT_STATUS_CURRENT;
 
-	if (head2idx)
-		st |= index_delta2status(head2idx);
+	if (head_to_index)
+		st |= index_delta2status(head_to_index);
 
-	if (idx2wd)
-		st |= workdir_delta2status(status->idx2wd, idx2wd);
+	if (index_to_workdir)
+		st |= workdir_delta2status(status->index_to_workdir, index_to_workdir);
 
 	return st;
 }
@@ -168,7 +181,7 @@ static int status_collect(
 	git_diff_delta *idx2wd,
 	void *payload)
 {
-	git_status_list *status = payload;
+	git_status *status = payload;
 	git_status_entry *status_entry;
 
 	if (!status_is_included(status, head2idx, idx2wd))
@@ -218,42 +231,112 @@ static int status_entry_cmp(const void *a, const void *b)
 	return status_entry_cmp_base(a, b, git__strcmp);
 }
 
-static git_status_list *git_status_list_alloc(git_index *index)
+static int status_upgrade_options(
+	git_status_options *opts,
+	const git_status_options *given_opts)
 {
-	git_status_list *status = NULL;
-	int (*entrycmp)(const void *a, const void *b);
+	git_status_options legacy_opts = GIT_STATUS_OPTIONS_INIT;
 
-	if (!(status = git__calloc(1, sizeof(git_status_list))))
-		return NULL;
-
-	entrycmp = index->ignore_case ? status_entry_icmp : status_entry_cmp;
-
-	if (git_vector_init(&status->paired, 0, entrycmp) < 0) {
-		git__free(status);
-		return NULL;
+	if (given_opts) {
+		GIT_ERROR_CHECK_VERSION(given_opts, GIT_STATUS_OPTIONS_VERSION, "git_status_options");
+		memcpy(&legacy_opts, given_opts, sizeof(git_status_options));
+	} else {
+		legacy_opts.flags |= GIT_STATUS_INCLUDE_IGNORED |
+		                     GIT_STATUS_INCLUDE_UNTRACKED |
+		                     GIT_STATUS_RECURSE_UNTRACKED_DIRS;
 	}
 
-	return status;
-}
+	GIT_ASSERT(!(legacy_opts.flags & GIT_STATUS_INCLUDE_UNTRACKED) ||
+	           !(legacy_opts.flags & GIT_STATUS_EXCLUDE_UNTRACKED));
 
-static int status_validate_options(const git_status_options *opts)
-{
-	if (!opts)
-		return 0;
+	/*
+	 * Legacy options never consult `status.showUntrackedFiles`;
+	 * untracked files are excluded unless explicitly included, and
+	 * untracked directories are only recursed when included.
+	 */
+	if (legacy_opts.flags & GIT_STATUS_INCLUDE_UNTRACKED) {
+		opts->flags |= GIT_STATUS_INCLUDE_UNTRACKED;
 
-	GIT_ERROR_CHECK_VERSION(opts, GIT_STATUS_OPTIONS_VERSION, "git_status_options");
-
-	if (opts->show > GIT_STATUS_SHOW_WORKDIR_ONLY) {
-		git_error_set(GIT_ERROR_INVALID, "unknown status 'show' option");
-		return -1;
+		if (legacy_opts.flags & GIT_STATUS_RECURSE_UNTRACKED_DIRS)
+			opts->flags |= GIT_STATUS_RECURSE_UNTRACKED_DIRS;
+	} else {
+		opts->flags |= GIT_STATUS_EXCLUDE_UNTRACKED;
 	}
 
-	if ((opts->flags & GIT_STATUS_OPT_NO_REFRESH) != 0 &&
-		(opts->flags & GIT_STATUS_OPT_UPDATE_INDEX) != 0) {
-		git_error_set(GIT_ERROR_INVALID, "updating index from status "
-			"is not allowed when index refresh is disabled");
-		return -1;
+	if (legacy_opts.flags & GIT_STATUS_INCLUDE_IGNORED)
+		opts->flags |= GIT_STATUS_INCLUDE_IGNORED;
+	if (legacy_opts.flags & GIT_STATUS_INCLUDE_UNMODIFIED)
+		opts->flags |= GIT_STATUS_INCLUDE_UNMODIFIED;
+	if (legacy_opts.flags & GIT_STATUS_EXCLUDE_SUBMODULES)
+		opts->flags |= GIT_STATUS_EXCLUDE_SUBMODULES;
+	if (legacy_opts.flags & GIT_STATUS_DISABLE_PATHSPEC_MATCH)
+		opts->flags |= GIT_STATUS_DISABLE_PATHSPEC_MATCH;
+	if (legacy_opts.flags & GIT_STATUS_RECURSE_IGNORED_DIRS)
+		opts->flags |= GIT_STATUS_RECURSE_IGNORED_DIRS;
+	if (legacy_opts.flags & GIT_STATUS_SORT_CASE_SENSITIVELY)
+		opts->flags |= GIT_STATUS_SORT_CASE_SENSITIVELY;
+	if (legacy_opts.flags & GIT_STATUS_SORT_CASE_INSENSITIVELY)
+		opts->flags |= GIT_STATUS_SORT_CASE_INSENSITIVELY;
+	if (legacy_opts.flags & GIT_STATUS_RENAMES_FROM_REWRITES)
+		opts->flags |= GIT_STATUS_RENAMES_FROM_REWRITES;
+	if (legacy_opts.flags & GIT_STATUS_NO_RELOAD_INDEX)
+		opts->flags |= GIT_STATUS_NO_RELOAD_INDEX;
+	if (legacy_opts.flags & GIT_STATUS_INCLUDE_UNREADABLE)
+		opts->flags |= GIT_STATUS_INCLUDE_UNREADABLE;
+	if (legacy_opts.flags & GIT_STATUS_INCLUDE_UNREADABLE_AS_UNTRACKED)
+		opts->flags |= GIT_STATUS_INCLUDE_UNREADABLE_AS_UNTRACKED;
+	if (legacy_opts.flags & GIT_STATUS_FIND_COPIES)
+		opts->flags |= GIT_STATUS_FIND_COPIES;
+
+	/*
+	 * Callers may use either the `GIT_STATUS_OPT_UPDATE_INDEX` flag
+	 * or the `update_index` field, but not both.
+	 */
+#ifndef GIT_DEPRECATE_HARD
+	if (legacy_opts.flags & GIT_STATUS_OPT_UPDATE_INDEX) {
+		if (legacy_opts.update_index != GIT_INDEX_UPDATE_DEFAULT) {
+			git_error_set(GIT_ERROR_INVALID,
+				"GIT_STATUS_OPT_UPDATE_INDEX may not be combined with update_index");
+			return -1;
+		}
+
+		opts->update_index = GIT_INDEX_UPDATE_REQUIRED;
+	} else
+#endif
+	{
+		opts->update_index = legacy_opts.update_index;
 	}
+
+	/*
+	 * Callers may use either the `GIT_STATUS_OPT_RENAMES_*` flags or
+	 * the `renames` field, but not both. Unlike the workdir options,
+	 * the legacy default is determined by the flags (so no rename
+	 * detection unless requested) and never by configuration.
+	 */
+	if (legacy_opts.renames != GIT_STATUS_RENAMES_DEFAULT) {
+		if (legacy_opts.flags & (GIT_STATUS_RENAMES_HEAD_TO_INDEX |
+		                         GIT_STATUS_RENAMES_INDEX_TO_WORKDIR)) {
+			git_error_set(GIT_ERROR_INVALID,
+				"GIT_STATUS_OPT_RENAMES flags may not be combined with renames");
+			return -1;
+		}
+
+		opts->renames = legacy_opts.renames;
+	} else {
+		opts->renames = 0;
+
+		if (legacy_opts.flags & GIT_STATUS_RENAMES_HEAD_TO_INDEX)
+			opts->renames |= GIT_STATUS_RENAMES_HEAD_TO_INDEX;
+		if (legacy_opts.flags & GIT_STATUS_RENAMES_INDEX_TO_WORKDIR)
+			opts->renames |= GIT_STATUS_RENAMES_INDEX_TO_WORKDIR;
+		if (!opts->renames)
+			opts->renames = GIT_STATUS_RENAMES_NONE;
+	}
+
+	opts->show = legacy_opts.show;
+	opts->baseline = legacy_opts.baseline;
+	opts->rename_threshold = legacy_opts.rename_threshold;
+	opts->pathspec = legacy_opts.pathspec;
 
 	return 0;
 }
@@ -261,145 +344,29 @@ static int status_validate_options(const git_status_options *opts)
 int git_status_list_new(
 	git_status_list **out,
 	git_repository *repo,
-	const git_status_options *opts)
+	const git_status_options *given_opts)
 {
-	git_index *index = NULL;
-	git_status_list *status = NULL;
-	git_diff_options diffopt = GIT_DIFF_OPTIONS_INIT;
-	git_diff_find_options findopt = GIT_DIFF_FIND_OPTIONS_INIT;
-	git_tree *head = NULL;
-	git_status_show_t show =
-		opts ? opts->show : GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
-	int error = 0;
-	unsigned int flags = opts ? opts->flags : GIT_STATUS_OPT_DEFAULTS;
+	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 
-	*out = NULL;
-
-	if (status_validate_options(opts) < 0)
+	if (status_upgrade_options(&opts, given_opts) < 0)
 		return -1;
 
-	if ((error = git_repository__ensure_not_bare(repo, "status")) < 0 ||
-		(error = git_repository_index(&index, repo)) < 0)
-		return error;
-
-	if (opts != NULL && opts->baseline != NULL) {
-		head = opts->baseline;
-	} else {
-		/* if there is no HEAD, that's okay - we'll make an empty iterator */
-		if ((error = git_repository_head_tree(&head, repo)) < 0) {
-			if (error != GIT_ENOTFOUND && error != GIT_EUNBORNBRANCH)
-				goto done;
-			git_error_clear();
-		}
-	}
-
-	/* refresh index from disk unless prevented */
-	if ((flags & GIT_STATUS_OPT_NO_REFRESH) == 0 &&
-		git_index_read_safely(index) < 0)
-		git_error_clear();
-
-	status = git_status_list_alloc(index);
-	GIT_ERROR_CHECK_ALLOC(status);
-
-	if (opts) {
-		memcpy(&status->opts, opts, sizeof(git_status_options));
-		memcpy(&diffopt.pathspec, &opts->pathspec, sizeof(diffopt.pathspec));
-	}
-
-	diffopt.flags = GIT_DIFF_INCLUDE_TYPECHANGE;
-	findopt.flags = GIT_DIFF_FIND_FOR_UNTRACKED;
-
-	if ((flags & GIT_STATUS_OPT_INCLUDE_UNTRACKED) != 0)
-		diffopt.flags = diffopt.flags | GIT_DIFF_INCLUDE_UNTRACKED;
-	if ((flags & GIT_STATUS_OPT_INCLUDE_IGNORED) != 0)
-		diffopt.flags = diffopt.flags | GIT_DIFF_INCLUDE_IGNORED;
-	if ((flags & GIT_STATUS_OPT_INCLUDE_UNMODIFIED) != 0)
-		diffopt.flags = diffopt.flags | GIT_DIFF_INCLUDE_UNMODIFIED;
-	if ((flags & GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS) != 0)
-		diffopt.flags = diffopt.flags | GIT_DIFF_RECURSE_UNTRACKED_DIRS;
-	if ((flags & GIT_STATUS_OPT_DISABLE_PATHSPEC_MATCH) != 0)
-		diffopt.flags = diffopt.flags | GIT_DIFF_DISABLE_PATHSPEC_MATCH;
-	if ((flags & GIT_STATUS_OPT_RECURSE_IGNORED_DIRS) != 0)
-		diffopt.flags = diffopt.flags | GIT_DIFF_RECURSE_IGNORED_DIRS;
-	if ((flags & GIT_STATUS_OPT_EXCLUDE_SUBMODULES) != 0)
-		diffopt.flags = diffopt.flags | GIT_DIFF_IGNORE_SUBMODULES;
-	if ((flags & GIT_STATUS_OPT_UPDATE_INDEX) != 0)
-		diffopt.flags = diffopt.flags | GIT_DIFF_UPDATE_INDEX;
-	if ((flags & GIT_STATUS_OPT_INCLUDE_UNREADABLE) != 0)
-		diffopt.flags = diffopt.flags | GIT_DIFF_INCLUDE_UNREADABLE;
-	if ((flags & GIT_STATUS_OPT_INCLUDE_UNREADABLE_AS_UNTRACKED) != 0)
-		diffopt.flags = diffopt.flags | GIT_DIFF_INCLUDE_UNREADABLE_AS_UNTRACKED;
-
-	if ((flags & GIT_STATUS_OPT_RENAMES_FROM_REWRITES) != 0)
-		findopt.flags = findopt.flags |
-			GIT_DIFF_FIND_AND_BREAK_REWRITES |
-			GIT_DIFF_FIND_RENAMES_FROM_REWRITES |
-			GIT_DIFF_BREAK_REWRITES_FOR_RENAMES_ONLY;
-
-	if (opts != NULL && opts->rename_threshold != 0)
-		findopt.rename_threshold = opts->rename_threshold;
-
-	if (show != GIT_STATUS_SHOW_WORKDIR_ONLY) {
-		if ((error = git_diff_tree_to_index(
-				&status->head2idx, repo, head, index, &diffopt)) < 0)
-			goto done;
-
-		if ((flags & GIT_STATUS_OPT_RENAMES_HEAD_TO_INDEX) != 0 &&
-			(error = git_diff_find_similar(status->head2idx, &findopt)) < 0)
-			goto done;
-	}
-
-	if (show != GIT_STATUS_SHOW_INDEX_ONLY) {
-		if ((error = git_diff_index_to_workdir(
-				&status->idx2wd, repo, index, &diffopt)) < 0) {
-			goto done;
-		}
-
-		if ((flags & GIT_STATUS_OPT_RENAMES_INDEX_TO_WORKDIR) != 0 &&
-			(error = git_diff_find_similar(status->idx2wd, &findopt)) < 0)
-			goto done;
-	}
-
-	error = git_diff__paired_foreach(
-		status->head2idx, status->idx2wd, status_collect, status);
-	if (error < 0)
-		goto done;
-
-	if (flags & GIT_STATUS_OPT_SORT_CASE_SENSITIVELY)
-		git_vector_set_cmp(&status->paired, status_entry_cmp);
-	if (flags & GIT_STATUS_OPT_SORT_CASE_INSENSITIVELY)
-		git_vector_set_cmp(&status->paired, status_entry_icmp);
-
-	if ((flags &
-		 (GIT_STATUS_OPT_RENAMES_HEAD_TO_INDEX |
-		  GIT_STATUS_OPT_RENAMES_INDEX_TO_WORKDIR |
-		  GIT_STATUS_OPT_SORT_CASE_SENSITIVELY |
-		  GIT_STATUS_OPT_SORT_CASE_INSENSITIVELY)) != 0)
-		git_vector_sort(&status->paired);
-
-done:
-	if (error < 0) {
-		git_status_list_free(status);
-		status = NULL;
-	}
-
-	*out = status;
-
-	if (opts == NULL || opts->baseline != head)
-		git_tree_free(head);
-	git_index_free(index);
-
-	return error;
+	return git_status_workdir(out, repo, &opts);
 }
 
 size_t git_status_list_entrycount(git_status_list *status)
+{
+	return git_status_entrycount(status);
+}
+
+size_t git_status_entrycount(git_status *status)
 {
 	GIT_ASSERT_ARG_WITH_RETVAL(status, 0);
 
 	return status->paired.length;
 }
 
-const git_status_entry *git_status_byindex(git_status_list *status, size_t i)
+const git_status_entry *git_status_byindex(git_status *status, size_t i)
 {
 	GIT_ASSERT_ARG_WITH_RETVAL(status, NULL);
 
@@ -408,37 +375,57 @@ const git_status_entry *git_status_byindex(git_status_list *status, size_t i)
 
 void git_status_list_free(git_status_list *status)
 {
-	if (status == NULL)
-		return;
-
-	git_diff_free(status->head2idx);
-	git_diff_free(status->idx2wd);
-
-	git_vector_dispose_deep(&status->paired);
-
-	git__memzero(status, sizeof(*status));
-	git__free(status);
+	git_status_free(status);
 }
 
-int git_status_foreach_ext(
+/*
+ * Backcompat for `status_foreach_ext` behavior, where the "old" path
+ * side of a rename was reported as "the" path. The "new" path makes
+ * more sense and new callers report that. This allows us to use a
+ * singular foreach mechanism with both options.
+ */
+typedef enum {
+	/* report the entry's current path (the target of a rename or copy) */
+	STATUS_FOREACH_NEW_PATH = 0,
+
+	/*
+	 * report the entry's original path (the source of a rename or
+	 * copy); this is the historical `git_status_foreach` behavior
+	 */
+	STATUS_FOREACH_OLD_PATH = 1
+} status_foreach_path_t;
+
+static const char *status_entry_path(
+	const git_status_entry *entry,
+	status_foreach_path_t path_type)
+{
+	if (path_type == STATUS_FOREACH_OLD_PATH)
+		return entry->head_to_index ?
+			entry->head_to_index->old_file.path :
+			entry->index_to_workdir->old_file.path;
+
+	return entry->index_to_workdir ?
+		entry->index_to_workdir->new_file.path :
+		entry->head_to_index->new_file.path;
+}
+
+static int status_foreach(
 	git_repository *repo,
 	const git_status_options *opts,
+	status_foreach_path_t path_type,
 	git_status_cb cb,
 	void *payload)
 {
-	git_status_list *status;
+	git_status *status;
 	const git_status_entry *status_entry;
 	size_t i;
 	int error = 0;
 
-	if ((error = git_status_list_new(&status, repo, opts)) < 0) {
+	if ((error = git_status_workdir(&status, repo, opts)) < 0)
 		return error;
-	}
 
 	git_vector_foreach(&status->paired, i, status_entry) {
-		const char *path = status_entry->head_to_index ?
-			status_entry->head_to_index->old_file.path :
-			status_entry->index_to_workdir->old_file.path;
+		const char *path = status_entry_path(status_entry, path_type);
 
 		if ((error = cb(path, status_entry->status, payload)) != 0) {
 			git_error_set_after_callback(error);
@@ -446,9 +433,32 @@ int git_status_foreach_ext(
 		}
 	}
 
-	git_status_list_free(status);
+	git_status_free(status);
 
 	return error;
+}
+
+int git_status_workdir_foreach(
+	git_repository *repo,
+	const git_status_options *opts,
+	git_status_cb cb,
+	void *payload)
+{
+	return status_foreach(repo, opts, STATUS_FOREACH_NEW_PATH, cb, payload);
+}
+
+int git_status_foreach_ext(
+	git_repository *repo,
+	const git_status_options *legacy_opts,
+	git_status_cb cb,
+	void *payload)
+{
+	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
+
+	if (status_upgrade_options(&opts, legacy_opts) < 0)
+		return -1;
+
+	return status_foreach(repo, &opts, STATUS_FOREACH_OLD_PATH, cb, payload);
 }
 
 int git_status_foreach(git_repository *repo, git_status_cb cb, void *payload)
@@ -508,16 +518,17 @@ int git_status_file(
 		sfi.wildmatch_flags = WM_CASEFOLD;
 
 	opts.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
-	opts.flags = GIT_STATUS_OPT_INCLUDE_IGNORED |
-		GIT_STATUS_OPT_RECURSE_IGNORED_DIRS |
-		GIT_STATUS_OPT_INCLUDE_UNTRACKED |
-		GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS |
-		GIT_STATUS_OPT_INCLUDE_UNMODIFIED |
-		GIT_STATUS_OPT_DISABLE_PATHSPEC_MATCH;
+	opts.update_index = GIT_INDEX_UPDATE_NONE;
+	opts.renames = GIT_STATUS_RENAMES_NONE;
+	opts.flags = GIT_STATUS_INCLUDE_IGNORED |
+		GIT_STATUS_RECURSE_IGNORED_DIRS |
+		GIT_STATUS_RECURSE_UNTRACKED_DIRS |
+		GIT_STATUS_INCLUDE_UNMODIFIED |
+		GIT_STATUS_DISABLE_PATHSPEC_MATCH;
 	opts.pathspec.count = 1;
 	opts.pathspec.strings = &sfi.expected;
 
-	error = git_status_foreach_ext(repo, &opts, get_one_status, &sfi);
+	error = git_status_workdir_foreach(repo, &opts, get_one_status, &sfi);
 
 	if (error < 0 && sfi.ambiguous) {
 		git_error_set(GIT_ERROR_INVALID,
@@ -546,10 +557,13 @@ int git_status_should_ignore(
 	return git_ignore_path_is_ignored(ignored, repo, path);
 }
 
-int git_status_options_init(git_status_options *opts, unsigned int version)
+int git_status_options_init(
+	git_status_options *opts,
+	unsigned int version)
 {
 	GIT_INIT_STRUCTURE_FROM_TEMPLATE(
-		opts, version, git_status_options, GIT_STATUS_OPTIONS_INIT);
+		opts, version, git_status_options,
+		GIT_STATUS_OPTIONS_INIT);
 	return 0;
 }
 
@@ -561,24 +575,378 @@ int git_status_init_options(git_status_options *opts, unsigned int version)
 #endif
 
 int git_status_list_get_perfdata(
-	git_diff_perfdata *out, const git_status_list *status)
+	git_diff_perfdata *out,
+	const git_status_list *status)
 {
 	GIT_ASSERT_ARG(out);
+	GIT_ASSERT_ARG(status);
+
+	return git_status_get_perfdata(out, status);
+}
+
+int git_status_get_perfdata(
+	git_diff_perfdata *out,
+	const git_status *status)
+{
+	GIT_ASSERT_ARG(out);
+	GIT_ASSERT_ARG(status);
 
 	GIT_ERROR_CHECK_VERSION(out, GIT_DIFF_PERFDATA_VERSION, "git_diff_perfdata");
 
 	out->stat_calls = 0;
 	out->oid_calculations = 0;
 
-	if (status->head2idx) {
-		out->stat_calls += status->head2idx->perf.stat_calls;
-		out->oid_calculations += status->head2idx->perf.oid_calculations;
+	if (status->head_to_index) {
+		out->stat_calls += status->head_to_index->perf.stat_calls;
+		out->oid_calculations += status->head_to_index->perf.oid_calculations;
 	}
-	if (status->idx2wd) {
-		out->stat_calls += status->idx2wd->perf.stat_calls;
-		out->oid_calculations += status->idx2wd->perf.oid_calculations;
+
+	if (status->index_to_workdir) {
+		out->stat_calls += status->index_to_workdir->perf.stat_calls;
+		out->oid_calculations += status->index_to_workdir->perf.oid_calculations;
 	}
 
 	return 0;
 }
 
+static int status_renames_from_config(
+	git_status_renames_t *out,
+	unsigned int *flags,
+	git_config *cfg,
+	const char *key)
+{
+	char *value;
+	int enabled, error = 0;
+
+	if ((value = git_config__get_string_force(cfg, key, NULL)) == NULL)
+		return GIT_ENOTFOUND;
+
+	if (!strcasecmp(value, "copies") || !strcasecmp(value, "copy")) {
+		*out = GIT_STATUS_RENAMES_HEAD_TO_INDEX;
+		*flags |= GIT_STATUS_FIND_COPIES;
+	} else if ((error = git_config_parse_bool(&enabled, value)) == 0)
+		*out = enabled ? GIT_STATUS_RENAMES_HEAD_TO_INDEX :
+		                 GIT_STATUS_RENAMES_NONE;
+
+	git__free(value);
+	return error;
+}
+
+/*
+ * Determine the default rename behavior: `status.renames` takes
+ * precedence over `diff.renames`, and like core git, we detect
+ * renames from HEAD to the index when neither is set.
+ */
+static int status_renames_default(
+	git_status_renames_t *out,
+	unsigned int *flags,
+	git_repository *repo)
+{
+	git_config *cfg;
+	int error;
+
+	*out = GIT_STATUS_RENAMES_HEAD_TO_INDEX;
+
+	if ((error = git_repository_config__weakptr(&cfg, repo)) < 0)
+		return error;
+
+	if ((error = status_renames_from_config(out, flags, cfg, "status.renames")) != GIT_ENOTFOUND ||
+	    (error = status_renames_from_config(out, flags, cfg, "diff.renames")) != GIT_ENOTFOUND)
+		return error;
+
+	return 0;
+}
+
+/*
+ * Determine the default untracked file behavior from the
+ * `status.showUntrackedFiles` configuration; like core git, we
+ * show untracked files (but do not recurse into untracked
+ * directories) when it is not set.
+ */
+static int status_untracked_default(
+	unsigned int *flags,
+	git_repository *repo)
+{
+	git_config *cfg;
+	char *value;
+	int enabled, error;
+
+	if ((error = git_repository_config__weakptr(&cfg, repo)) < 0)
+		return error;
+
+	value = git_config__get_string_force(cfg,
+		"status.showuntrackedfiles", NULL);
+
+	if (!value || !strcasecmp(value, "normal")) {
+		*flags |= GIT_STATUS_INCLUDE_UNTRACKED;
+	} else if (!strcasecmp(value, "all")) {
+		*flags |= GIT_STATUS_INCLUDE_UNTRACKED |
+		          GIT_STATUS_RECURSE_UNTRACKED_DIRS;
+	} else if (!strcasecmp(value, "no")) {
+		*flags |= GIT_STATUS_EXCLUDE_UNTRACKED;
+	} else if (git_config_parse_bool(&enabled, value) == 0) {
+		*flags |= enabled ? GIT_STATUS_INCLUDE_UNTRACKED :
+		                    GIT_STATUS_EXCLUDE_UNTRACKED;
+	} else {
+		git_error_set(GIT_ERROR_CONFIG,
+			"invalid value for status.showUntrackedFiles: '%s'",
+			value);
+		error = -1;
+	}
+
+	git__free(value);
+	return error;
+}
+
+static int status_workdir_normalize_options(
+	git_status_options *opts,
+	git_repository *repo,
+	const git_status_options *given_opts)
+{
+	int error;
+
+	if (given_opts)
+		memcpy(opts, given_opts, sizeof(git_status_options));
+
+	GIT_ERROR_CHECK_VERSION(opts, GIT_STATUS_OPTIONS_VERSION, "git_status_options");
+
+	GIT_ASSERT(opts->show <= GIT_STATUS_SHOW_WORKDIR_ONLY);
+	GIT_ASSERT(opts->update_index <= GIT_INDEX_UPDATE_REQUIRED);
+
+	if ((opts->flags & GIT_STATUS_NO_RELOAD_INDEX) != 0) {
+		if (opts->update_index == GIT_INDEX_UPDATE_BEST_EFFORT ||
+		    opts->update_index == GIT_INDEX_UPDATE_REQUIRED) {
+			git_error_set(GIT_ERROR_INVALID, "updating index from status "
+				"is not allowed when index refresh is disabled");
+			return -1;
+		}
+
+		opts->update_index = GIT_INDEX_UPDATE_NONE;
+	}
+
+	GIT_ASSERT(!(opts->flags & GIT_STATUS_INCLUDE_UNTRACKED) ||
+	           !(opts->flags & GIT_STATUS_EXCLUDE_UNTRACKED));
+
+	GIT_ASSERT(opts->renames == GIT_STATUS_RENAMES_DEFAULT ||
+	           opts->renames == GIT_STATUS_RENAMES_NONE ||
+	           opts->renames == GIT_STATUS_RENAMES_HEAD_TO_INDEX ||
+	           opts->renames == GIT_STATUS_RENAMES_INDEX_TO_WORKDIR ||
+	           opts->renames == GIT_STATUS_RENAMES_ALL);
+
+	/*
+	 * Any explicit untracked option overrides the configuration;
+	 * asking to recurse into untracked directories implies that
+	 * untracked files should be included.
+	 */
+	if ((opts->flags & (GIT_STATUS_INCLUDE_UNTRACKED |
+	                    GIT_STATUS_EXCLUDE_UNTRACKED |
+	                    GIT_STATUS_RECURSE_UNTRACKED_DIRS)) == 0 &&
+	    (error = status_untracked_default(&opts->flags, repo)) < 0)
+		return error;
+
+	if ((opts->flags & GIT_STATUS_EXCLUDE_UNTRACKED) != 0)
+		opts->flags &= ~(GIT_STATUS_INCLUDE_UNTRACKED |
+		                 GIT_STATUS_RECURSE_UNTRACKED_DIRS);
+	else
+		opts->flags |= GIT_STATUS_INCLUDE_UNTRACKED;
+
+	if (opts->renames == GIT_STATUS_RENAMES_DEFAULT &&
+	    (error = status_renames_default(&opts->renames, &opts->flags, repo)) < 0)
+		return error;
+
+	return 0;
+}
+
+static bool status_renames_head_to_index(const git_status *status)
+{
+	return status->opts.renames == GIT_STATUS_RENAMES_HEAD_TO_INDEX ||
+	       status->opts.renames == GIT_STATUS_RENAMES_ALL;
+}
+
+static bool status_renames_index_to_workdir(const git_status *status)
+{
+	return status->opts.renames == GIT_STATUS_RENAMES_INDEX_TO_WORKDIR ||
+	       status->opts.renames == GIT_STATUS_RENAMES_ALL;
+}
+
+static git_status *git_status_alloc(git_index *index)
+{
+	git_status *status = NULL;
+	int (*entrycmp)(const void *a, const void *b);
+
+	if ((status = git__calloc(1, sizeof(git_status))) == NULL)
+		return NULL;
+
+	entrycmp = index->ignore_case ? status_entry_icmp :
+	                                status_entry_cmp;
+
+	if (git_vector_init(&status->paired, 0, entrycmp) < 0) {
+		git__free(status);
+		return NULL;
+	}
+
+	return status;
+}
+
+void git_status_free(git_status *status)
+{
+	if (status == NULL)
+		return;
+
+	git_diff_free(status->head_to_index);
+	git_diff_free(status->index_to_workdir);
+
+	git_vector_dispose_deep(&status->paired);
+
+	git__free(status);
+}
+
+int git_status_workdir(
+	git_status **out,
+	git_repository *repo,
+	const git_status_options *given_opts)
+{
+	git_index *index = NULL;
+	git_status *status = NULL;
+	git_diff_options diff_opts = GIT_DIFF_OPTIONS_INIT;
+	git_diff_find_options find_opts = GIT_DIFF_FIND_OPTIONS_INIT;
+	git_tree *head = NULL;
+	int error = 0;
+
+	GIT_ASSERT_ARG(out);
+	GIT_ASSERT_ARG(repo);
+
+	*out = NULL;
+
+	if ((error = git_repository__ensure_not_bare(repo, "status")) < 0 ||
+	    (error = git_repository_index(&index, repo)) < 0)
+		goto done;
+
+	status = git_status_alloc(index);
+	GIT_ERROR_CHECK_ALLOC(status);
+
+	if (!given_opts) {
+		git_status_options default_opts = GIT_STATUS_OPTIONS_INIT;
+		memcpy(&status->opts, &default_opts, sizeof(git_status_options));
+	}
+
+	if ((error = status_workdir_normalize_options(&status->opts, repo, given_opts)) < 0)
+		goto done;
+
+	if (status->opts.baseline) {
+		head = status->opts.baseline;
+	} else {
+		/* if there is no HEAD, use an empty iterator */
+		if ((error = git_repository_head_tree(&head, repo)) < 0) {
+			if (error != GIT_ENOTFOUND && error != GIT_EUNBORNBRANCH)
+				goto done;
+
+			git_error_clear();
+		}
+	}
+
+	/* refresh index from disk unless prevented */
+	if ((status->opts.flags & GIT_STATUS_NO_RELOAD_INDEX) == 0 &&
+	     git_index_read_safely(index) < 0)
+		git_error_clear();
+
+
+	memcpy(&diff_opts.pathspec, &status->opts.pathspec, sizeof(diff_opts.pathspec));
+
+	diff_opts.flags |= GIT_DIFF_INCLUDE_TYPECHANGE;
+	find_opts.flags |= GIT_DIFF_FIND_FOR_UNTRACKED;
+
+	if ((status->opts.flags & GIT_STATUS_INCLUDE_UNTRACKED) != 0)
+		diff_opts.flags |= GIT_DIFF_INCLUDE_UNTRACKED;
+	if ((status->opts.flags & GIT_STATUS_RECURSE_UNTRACKED_DIRS) != 0)
+		diff_opts.flags |= GIT_DIFF_RECURSE_UNTRACKED_DIRS;
+
+	if ((status->opts.flags & GIT_STATUS_INCLUDE_IGNORED) != 0)
+		diff_opts.flags |= GIT_DIFF_INCLUDE_IGNORED;
+	if ((status->opts.flags & GIT_STATUS_RECURSE_IGNORED_DIRS) != 0)
+		diff_opts.flags |= GIT_DIFF_RECURSE_IGNORED_DIRS;
+
+
+	if ((status->opts.flags & GIT_STATUS_INCLUDE_UNMODIFIED) != 0)
+		diff_opts.flags |= GIT_DIFF_INCLUDE_UNMODIFIED;
+
+	if ((status->opts.flags & GIT_STATUS_DISABLE_PATHSPEC_MATCH) != 0)
+		diff_opts.flags |= GIT_DIFF_DISABLE_PATHSPEC_MATCH;
+
+	if ((status->opts.flags & GIT_STATUS_EXCLUDE_SUBMODULES) != 0)
+		diff_opts.flags |= GIT_DIFF_IGNORE_SUBMODULES;
+
+	if ((status->opts.flags & GIT_STATUS_INCLUDE_UNREADABLE) != 0)
+		diff_opts.flags |= GIT_DIFF_INCLUDE_UNREADABLE;
+	if ((status->opts.flags & GIT_STATUS_INCLUDE_UNREADABLE_AS_UNTRACKED) != 0)
+		diff_opts.flags |= GIT_DIFF_INCLUDE_UNREADABLE_AS_UNTRACKED;
+
+	if ((status->opts.flags & GIT_STATUS_FIND_COPIES) != 0)
+		find_opts.flags |= GIT_DIFF_FIND_COPIES;
+
+	if ((status->opts.flags & GIT_STATUS_RENAMES_FROM_REWRITES) != 0)
+		find_opts.flags |=
+			GIT_DIFF_FIND_AND_BREAK_REWRITES |
+			GIT_DIFF_FIND_RENAMES_FROM_REWRITES |
+			GIT_DIFF_BREAK_REWRITES_FOR_RENAMES_ONLY;
+
+	diff_opts.update_index = status->opts.update_index;
+
+	if (status->opts.rename_threshold != 0)
+		find_opts.rename_threshold = status->opts.rename_threshold;
+
+	if (status->opts.show != GIT_STATUS_SHOW_WORKDIR_ONLY) {
+		if ((error = git_diff_tree_to_index(
+				&status->head_to_index, repo, head, index,
+				&diff_opts)) < 0)
+			goto done;
+
+		if (status_renames_head_to_index(status) &&
+		    (error = git_diff_find_similar(status->head_to_index, &find_opts)) < 0)
+			goto done;
+	}
+
+	if (status->opts.show != GIT_STATUS_SHOW_INDEX_ONLY) {
+		if ((error = git_diff_index_to_workdir(
+				&status->index_to_workdir, repo, index,
+				&diff_opts)) < 0) {
+			goto done;
+		}
+
+		if (status_renames_index_to_workdir(status) &&
+		    (error = git_diff_find_similar(status->index_to_workdir, &find_opts)) < 0)
+			goto done;
+	}
+
+	error = git_diff__paired_foreach(status->head_to_index,
+		status->index_to_workdir, status_collect, status);
+
+	if (error < 0)
+		goto done;
+
+	if (status->opts.flags & GIT_STATUS_SORT_CASE_SENSITIVELY)
+		git_vector_set_cmp(&status->paired, status_entry_cmp);
+	if (status->opts.flags & GIT_STATUS_SORT_CASE_INSENSITIVELY)
+		git_vector_set_cmp(&status->paired, status_entry_icmp);
+
+	if (status->opts.renames != GIT_STATUS_RENAMES_NONE ||
+	    (status->opts.flags &
+		 (GIT_STATUS_SORT_CASE_SENSITIVELY |
+		  GIT_STATUS_SORT_CASE_INSENSITIVELY)) != 0)
+		git_vector_sort(&status->paired);
+
+done:
+	if (status && status->opts.baseline != head)
+		git_tree_free(head);
+
+	if (error < 0) {
+		git_status_free(status);
+		status = NULL;
+	}
+
+	*out = status;
+
+	git_index_free(index);
+
+	return error;
+}

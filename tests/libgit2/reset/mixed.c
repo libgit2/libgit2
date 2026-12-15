@@ -45,7 +45,7 @@ void test_reset_mixed__resetting_refreshes_the_index_to_the_commit_tree(void)
 	cl_git_pass(git_reset(repo, target, GIT_RESET_MIXED, NULL));
 
 	cl_git_pass(git_status_file(&status, repo, "macro_bad"));
-	cl_assert(status == GIT_STATUS_WT_NEW);
+	cl_assert(status == GIT_STATUS_WORKDIR_NEW);
 }
 
 void test_reset_mixed__reflog_is_correct(void)

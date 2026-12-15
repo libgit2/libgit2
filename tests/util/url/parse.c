@@ -870,3 +870,89 @@ void test_url_parse__spaces_in_the_name(void)
 	cl_assert_equal_i(git_net_url_is_default_port(&conndata), 1);
 	cl_assert_equal_i(conndata.port_specified, 0);
 }
+
+void test_url_parse__control_characters_in_host_are_rejected(void)
+{
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse(&conndata,
+		"https://a%0d%0aEvil-Header%3a%20injected%0d%0a%0d%0a/x.git"));
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse(&conndata,
+		"https://a%0aX/x.git"));
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse(&conndata,
+		"https://a%0dX/x.git"));
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse(&conndata,
+		"https://example.com%00.evil.com/x.git"));
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse(&conndata,
+		"https://a\r\nX/x.git"));
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse(&conndata,
+		"https://validhost:4\r\n43/x.git"));
+}
+
+void test_url_parse__control_characters_in_userinfo_are_rejected(void)
+{
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse(&conndata,
+		"http://u%0d%0aInjected:%20v@validhost/r.git"));
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse(&conndata,
+		"http://user:pass%0d%0aX-Injected:%20v@validhost/r.git"));
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse(&conndata,
+		"http://user%00:pass@validhost/r.git"));
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse(&conndata,
+		"http://u\nX:v@validhost/r.git"));
+}
+
+void test_url_parse__control_characters_in_path_are_rejected(void)
+{
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse(&conndata,
+		"https://validhost/r.git\r\nX-Injected: v"));
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse(&conndata,
+		"https://validhost/r\n.git"));
+}
+
+void test_url_parse__control_characters_in_query_are_rejected(void)
+{
+	/*
+	 * The query and fragment are not percent-decoded, so encoded
+	 * control characters are safe: they remain encoded.
+	 */
+	cl_git_pass(git_net_url_parse(&conndata,
+		"https://validhost/r.git?a=%0d%0aX-Injected:%20v"));
+	cl_assert_equal_s(conndata.query, "a=%0d%0aX-Injected:%20v");
+	git_net_url_dispose(&conndata);
+
+	cl_git_pass(git_net_url_parse(&conndata,
+		"https://validhost/r.git?a=b#%0d%0a"));
+	cl_assert_equal_s(conndata.query, "a=b");
+	cl_assert_equal_s(conndata.fragment, "%0d%0a");
+	git_net_url_dispose(&conndata);
+
+	/* Literal control characters are rejected. */
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse(&conndata,
+		"https://validhost/r.git?a=\r\nX-Injected: v"));
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse(&conndata,
+		"https://validhost/r.git?a=b#\r\n"));
+}
+
+void test_url_parse__query_and_fragment_are_not_decoded(void)
+{
+	cl_git_pass(git_net_url_parse(&conndata,
+		"https://validhost/r.git?a=b%26c&d=%0d%0a#f%23g"));
+	cl_assert_equal_s(conndata.path, "/r.git");
+	cl_assert_equal_s(conndata.query, "a=b%26c&d=%0d%0a");
+	cl_assert_equal_s(conndata.fragment, "f%23g");
+}
+
+void test_url_parse__control_characters_http_style(void)
+{
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse_http(&conndata,
+		"a%0d%0aX%3a1%0d%0a/p"));
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_parse_http(&conndata,
+		"u%0d%0aX:v@validhost/r.git"));
+}
+
+void test_url_parse__encoded_safe_characters_are_allowed(void)
+{
+	cl_git_pass(git_net_url_parse(&conndata,
+		"https://user%40example.com:p%40ss%20word@validhost/r.git"));
+	cl_assert_equal_s(conndata.username, "user@example.com");
+	cl_assert_equal_s(conndata.password, "p@ss word");
+	cl_assert_equal_s(conndata.host, "validhost");
+}

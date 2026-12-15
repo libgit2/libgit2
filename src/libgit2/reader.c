@@ -82,6 +82,76 @@ typedef struct {
 	git_index *index;
 } workdir_reader;
 
+/*
+ * Ensure that none of the leading path components of `filename`
+ * (within the working directory) are symbolic links; reading through
+ * them would read contents from outside of the working directory.
+ */
+static int workdir_reader_validate_path(
+	git_str *path,
+	size_t workdir_len)
+{
+	struct stat st;
+	size_t i;
+	int error = 0;
+
+	for (i = workdir_len; i < path->size; i++) {
+		if (path->ptr[i] != '/')
+			continue;
+
+		path->ptr[i] = '\0';
+		error = p_lstat(path->ptr, &st);
+
+		if (error < 0) {
+			path->ptr[i] = '/';
+
+			/* the path does not exist; let the caller report it */
+			if (errno == ENOENT || errno == ENOTDIR)
+				return 0;
+
+			git_error_set(GIT_ERROR_OS, "could not stat '%s'", path->ptr);
+			return -1;
+		}
+
+		if (S_ISLNK(st.st_mode)) {
+			git_error_set(GIT_ERROR_FILESYSTEM,
+				"path '%s' is beyond a symbolic link", path->ptr + workdir_len);
+			path->ptr[i] = '/';
+			return GIT_EINVALID;
+		}
+
+		path->ptr[i] = '/';
+	}
+
+	return 0;
+}
+
+static int workdir_reader_readlink(
+	git_str *out,
+	const char *path,
+	const struct stat *st)
+{
+	size_t link_size = (size_t)st->st_size;
+	ssize_t read_len;
+
+	git_str_clear(out);
+
+	if (git_str_grow(out, link_size + 1) < 0)
+		return -1;
+
+	read_len = p_readlink(path, out->ptr, link_size);
+
+	if (read_len < 0 || (size_t)read_len != link_size) {
+		git_error_set(GIT_ERROR_OS, "could not read symlink '%s'", path);
+		return -1;
+	}
+
+	out->ptr[read_len] = '\0';
+	out->size = (size_t)read_len;
+
+	return 0;
+}
+
 static int workdir_reader_read(
 	git_str *out,
 	git_oid *out_id,
@@ -98,7 +168,9 @@ static int workdir_reader_read(
 	git_oid id;
 	int error;
 
-	if ((error = git_repository_workdir_path(&path, reader->repo, filename)) < 0)
+	if ((error = git_repository_workdir_path(&path, reader->repo, filename)) < 0 ||
+	    (error = workdir_reader_validate_path(&path,
+			strlen(git_repository_workdir(reader->repo)))) < 0)
 		goto done;
 
 	if ((error = p_lstat(path.ptr, &st)) < 0) {
@@ -111,18 +183,30 @@ static int workdir_reader_read(
 
 	filemode = git_futils_canonical_mode(st.st_mode);
 
-	/*
-	 * Patch application - for example - uses the filtered version of
-	 * the working directory data to match git.  So we will run the
-	 * workdir -> ODB filter on the contents in this workdir reader.
-	 */
-	if ((error = git_filter_list_load(&filters, reader->repo, NULL, filename,
-		GIT_FILTER_TO_ODB, GIT_FILTER_DEFAULT)) < 0)
-		goto done;
+	if (S_ISLNK(st.st_mode)) {
+		/*
+		 * Like git, a symbolic link's contents are its target;
+		 * never read the file that it points to, which may be
+		 * outside of the working directory.
+		 */
+		if ((error = workdir_reader_readlink(out, path.ptr, &st)) < 0)
+			goto done;
+	} else {
+		/*
+		 * Patch application - for example - uses the filtered
+		 * version of the working directory data to match git.
+		 * So we will run the workdir -> ODB filter on the
+		 * contents in this workdir reader.
+		 */
+		if ((error = git_filter_list_load(&filters, reader->repo,
+				NULL, filename, GIT_FILTER_TO_ODB,
+				GIT_FILTER_DEFAULT)) < 0)
+			goto done;
 
-	if ((error = git_filter_list__apply_to_file(out,
-	    filters, reader->repo, path.ptr)) < 0)
-		goto done;
+		if ((error = git_filter_list__apply_to_file(out,
+				filters, reader->repo, path.ptr)) < 0)
+			goto done;
+	}
 
 	if (out_id || reader->index) {
 		git_object_id_options id_opts = GIT_OBJECT_ID_OPTIONS_INIT;

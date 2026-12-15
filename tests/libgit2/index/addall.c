@@ -21,9 +21,9 @@ void test_index_addall__cleanup(void)
 	 GIT_STATUS_INDEX_TYPECHANGE)
 
 #define STATUS_WT_FLAGS \
-	(GIT_STATUS_WT_NEW | GIT_STATUS_WT_MODIFIED | \
-	 GIT_STATUS_WT_DELETED | GIT_STATUS_WT_TYPECHANGE | \
-	 GIT_STATUS_WT_RENAMED)
+	(GIT_STATUS_WORKDIR_NEW | GIT_STATUS_WORKDIR_MODIFIED | \
+	 GIT_STATUS_WORKDIR_DELETED | GIT_STATUS_WORKDIR_TYPECHANGE | \
+	 GIT_STATUS_WORKDIR_RENAMED)
 
 typedef struct {
 	size_t index_adds;
@@ -54,13 +54,13 @@ static int index_status_cb(
 	if (status_flags & GIT_STATUS_INDEX_TYPECHANGE)
 		vals->index_mods++;
 
-	if (status_flags & GIT_STATUS_WT_NEW)
+	if (status_flags & GIT_STATUS_WORKDIR_NEW)
 		vals->wt_adds++;
-	if (status_flags & GIT_STATUS_WT_MODIFIED)
+	if (status_flags & GIT_STATUS_WORKDIR_MODIFIED)
 		vals->wt_mods++;
-	if (status_flags & GIT_STATUS_WT_DELETED)
+	if (status_flags & GIT_STATUS_WORKDIR_DELETED)
 		vals->wt_dels++;
-	if (status_flags & GIT_STATUS_WT_TYPECHANGE)
+	if (status_flags & GIT_STATUS_WORKDIR_TYPECHANGE)
 		vals->wt_mods++;
 
 	if (status_flags & GIT_STATUS_IGNORED)

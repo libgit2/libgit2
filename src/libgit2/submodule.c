@@ -385,7 +385,7 @@ int git_submodule__lookup_with_cache(
 		fbp_data data = { NULL, NULL };
 
 		git_str_puts(&path, name);
-		while (path.ptr[path.size-1] == '/') {
+		while (path.size > 0 && path.ptr[path.size-1] == '/') {
 			path.ptr[--path.size] = '\0';
 		}
 		data.path = path.ptr;
@@ -877,6 +877,12 @@ int git_submodule_add_setup(
 	GIT_ASSERT_ARG(repo);
 	GIT_ASSERT_ARG(url);
 	GIT_ASSERT_ARG(path);
+
+	if (!git_repository_workdir(repo)) {
+		git_error_set(GIT_ERROR_SUBMODULE,
+			"cannot add a submodule to a repository without a working directory");
+		return GIT_EBAREREPO;
+	}
 
 	/* see if there is already an entry for this submodule */
 
@@ -2460,6 +2466,9 @@ static void submodule_get_wd_status(
 
 	if (ign == GIT_SUBMODULE_IGNORE_NONE)
 		opt.flags |= GIT_DIFF_INCLUDE_UNTRACKED;
+
+	/* querying submodule status should not write the submodule's index */
+	opt.update_index = GIT_INDEX_UPDATE_NONE;
 
 	(void)git_repository_index__weakptr(&index, sm_repo);
 

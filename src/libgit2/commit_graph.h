@@ -85,8 +85,8 @@ typedef struct git_commit_graph_file {
 	/* Minimum number of bits per entry */
 	uint32_t bloom_filter_bits;
 
-	/* The trailer of the file. Contains the SHA1-checksum of the whole file. */
-	unsigned char checksum[GIT_HASH_SHA1_SIZE];
+	/* The trailer of the file. Contains the checksum of the whole file. */
+	unsigned char checksum[GIT_HASH_MAX_SIZE];
 } git_commit_graph_file;
 
 /**

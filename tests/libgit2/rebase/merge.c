@@ -3,6 +3,7 @@
 #include "git2/rebase.h"
 #include "posix.h"
 #include "signature.h"
+#include "../merge/merge_helpers.h"
 
 #include <fcntl.h>
 
@@ -41,7 +42,8 @@ void test_rebase_merge__next(void)
 	git_reference *branch_ref, *upstream_ref;
 	git_annotated_commit *branch_head, *upstream_head;
 	git_rebase_operation *rebase_operation;
-	git_status_list *status_list;
+	git_status *status_list;
+	git_status_options status_opts = GIT_STATUS_OPTIONS_INIT;
 	const git_status_entry *status_entry;
 	git_oid pick_id, file1_id;
 	git_oid master_id, beef_id;
@@ -72,8 +74,10 @@ void test_rebase_merge__next(void)
 	cl_assert_equal_file("da9c51a23d02d931a486f45ad18cda05cf5d2b94\n", 41, "rebase/.git/rebase-merge/current");
 	cl_assert_equal_file("1\n", 2, "rebase/.git/rebase-merge/msgnum");
 
-	cl_git_pass(git_status_list_new(&status_list, repo, NULL));
-	cl_assert_equal_i(1, git_status_list_entrycount(status_list));
+	status_opts.flags = GIT_STATUS_INCLUDE_IGNORED | GIT_STATUS_RECURSE_UNTRACKED_DIRS;
+
+	cl_git_pass(git_status_workdir(&status_list, repo, &status_opts));
+	cl_assert_equal_i(1, git_status_entrycount(status_list));
 	cl_assert(status_entry = git_status_byindex(status_list, 0));
 
 	cl_assert_equal_s("beef.txt", status_entry->head_to_index->new_file.path);
@@ -81,7 +85,7 @@ void test_rebase_merge__next(void)
 	git_oid_from_string(&file1_id, "8d95ea62e621f1d38d230d9e7d206e41096d76af", GIT_OID_SHA1);
 	cl_assert_equal_oid(&file1_id, &status_entry->head_to_index->new_file.id);
 
-	git_status_list_free(status_list);
+	git_status_free(status_list);
 	git_annotated_commit_free(branch_head);
 	git_annotated_commit_free(upstream_head);
 	git_reference_free(branch_ref);
@@ -95,7 +99,8 @@ void test_rebase_merge__next_with_conflicts(void)
 	git_reference *branch_ref, *upstream_ref;
 	git_annotated_commit *branch_head, *upstream_head;
 	git_rebase_operation *rebase_operation;
-	git_status_list *status_list;
+	git_status *status_list;
+	git_status_options status_opts = GIT_STATUS_OPTIONS_INIT;
 	const git_status_entry *status_entry;
 	git_oid pick_id, commit_id;
 
@@ -136,8 +141,10 @@ void test_rebase_merge__next_with_conflicts(void)
 	cl_assert_equal_file("33f915f9e4dbd9f4b24430e48731a59b45b15500\n", 41, "rebase/.git/rebase-merge/current");
 	cl_assert_equal_file("1\n", 2, "rebase/.git/rebase-merge/msgnum");
 
-	cl_git_pass(git_status_list_new(&status_list, repo, NULL));
-	cl_assert_equal_i(1, git_status_list_entrycount(status_list));
+	status_opts.flags = GIT_STATUS_INCLUDE_IGNORED | GIT_STATUS_RECURSE_UNTRACKED_DIRS;
+
+	cl_git_pass(git_status_workdir(&status_list, repo, &status_opts));
+	cl_assert_equal_i(1, git_status_entrycount(status_list));
 	cl_assert(status_entry = git_status_byindex(status_list, 0));
 
 	cl_assert_equal_s("asparagus.txt", status_entry->head_to_index->new_file.path);
@@ -146,7 +153,7 @@ void test_rebase_merge__next_with_conflicts(void)
 
 	cl_git_fail_with(GIT_EUNMERGED, git_rebase_commit(&commit_id, rebase, NULL, signature, NULL, NULL));
 
-	git_status_list_free(status_list);
+	git_status_free(status_list);
 	git_annotated_commit_free(branch_head);
 	git_annotated_commit_free(upstream_head);
 	git_reference_free(branch_ref);
@@ -850,6 +857,48 @@ void test_rebase_merge__with_directories(void)
 	git_annotated_commit_free(branch_head);
 	git_annotated_commit_free(upstream_head);
 	git_reference_free(branch_ref);
+	git_reference_free(upstream_ref);
+	git_rebase_free(rebase);
+}
+
+void test_rebase_merge__conflict_label_is_flattened(void)
+{
+	git_rebase *rebase;
+	git_reference *upstream_ref;
+	git_annotated_commit *branch_head, *upstream_head;
+	git_rebase_operation *rebase_operation;
+	git_oid base_id, ours_id, theirs_id;
+	bool escaped;
+
+	merge__create_commit(&base_id, repo, NULL,
+		"base", "s", "payload\n");
+	merge__create_commit(&theirs_id, repo, &base_id,
+		"../../../escaped", "t", "payload\n");
+	merge__create_commit(&ours_id, repo, &base_id,
+		"ours", "t", "ours\n");
+
+	cl_git_pass(git_reference_create(&upstream_ref, repo,
+		"refs/heads/feature/onto", &ours_id, 0, NULL));
+
+	cl_git_pass(git_annotated_commit_lookup(&branch_head,
+		repo, &theirs_id));
+	cl_git_pass(git_annotated_commit_from_ref(&upstream_head,
+		repo, upstream_ref));
+
+	cl_git_pass(git_rebase_init(&rebase, repo,
+		branch_head, upstream_head, NULL, NULL));
+	cl_git_pass(git_rebase_next(&rebase_operation, rebase));
+
+	escaped = git_fs_path_exists("escaped");
+	if (escaped)
+		p_unlink("escaped");
+	cl_assert(!escaped);
+
+	cl_assert_equal_file("payload\n", 0, "rebase/t~.._.._.._escaped");
+	cl_assert_equal_file("ours\n", 0, "rebase/t~feature_onto");
+
+	git_annotated_commit_free(branch_head);
+	git_annotated_commit_free(upstream_head);
 	git_reference_free(upstream_ref);
 	git_rebase_free(rebase);
 }

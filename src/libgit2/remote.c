@@ -1044,6 +1044,30 @@ int git_remote_oid_type(git_oid_t *out, git_remote *remote)
 	return remote->transport->oid_type(out, remote->transport);
 }
 
+int git_remote__ensure_oid_type(git_remote *remote)
+{
+	git_oid_t remote_oid_type, repo_oid_type;
+	int error;
+
+	GIT_ASSERT_ARG(remote);
+	GIT_ASSERT_ARG(remote->repo);
+
+	if ((error = git_remote_oid_type(&remote_oid_type, remote)) < 0)
+		return error;
+
+	repo_oid_type = git_repository_oid_type(remote->repo);
+
+	if (remote_oid_type != repo_oid_type) {
+		git_error_set(GIT_ERROR_NET,
+			"the remote uses %s object ids, but the repository uses %s",
+			git_oid_type_name(remote_oid_type),
+			git_oid_type_name(repo_oid_type));
+		return -1;
+	}
+
+	return 0;
+}
+
 static int lookup_config(char **out, git_config *cfg, const char *name)
 {
 	git_config_entry *ce = NULL;

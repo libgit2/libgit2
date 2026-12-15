@@ -179,6 +179,25 @@ static int url_invalid(const char *message)
 	return GIT_EINVALIDSPEC;
 }
 
+GIT_INLINE(int) reject_control_chars(
+	const char *str,
+	size_t len,
+	const char *component)
+{
+	size_t i;
+
+	for (i = 0; i < len; i++) {
+		if ((unsigned char)str[i] < 0x20 || str[i] == 0x7f) {
+			git_error_set(GIT_ERROR_NET,
+				"invalid url: %s contains control characters",
+				component);
+			return GIT_EINVALIDSPEC;
+		}
+	}
+
+	return 0;
+}
+
 static int url_parse_authority(
 	git_net_url_parser *parser,
 	const char *authority,
@@ -428,12 +447,27 @@ static int url_parse_finalize(git_net_url *url, git_net_url_parser *parser)
 	if (error < 0)
 		goto done;
 
+	/*
+	 * Like the path, the query and fragment are kept in their
+	 * encoded form: decoding is lossy (eg, `%26` and `&` are
+	 * indistinguishable once decoded), so a decoded query could not
+	 * be formatted back into an equivalent URL.
+	 */
 	if (parser->query_len &&
-	    (error = git_str_decode_percent(&query, parser->query, parser->query_len)) < 0)
+	    (error = git_str_put(&query, parser->query, parser->query_len)) < 0)
 		goto done;
 
 	if (parser->fragment_len &&
-	    (error = git_str_decode_percent(&fragment, parser->fragment, parser->fragment_len)) < 0)
+	    (error = git_str_put(&fragment, parser->fragment, parser->fragment_len)) < 0)
+		goto done;
+
+	if ((error = reject_control_chars(user.ptr, user.size, "username")) < 0 ||
+	    (error = reject_control_chars(password.ptr, password.size, "password")) < 0 ||
+	    (error = reject_control_chars(host.ptr, host.size, "host")) < 0 ||
+	    (error = reject_control_chars(port.ptr, port.size, "port")) < 0 ||
+	    (error = reject_control_chars(path.ptr, path.size, "path")) < 0 ||
+	    (error = reject_control_chars(query.ptr, query.size, "query")) < 0 ||
+	    (error = reject_control_chars(fragment.ptr, fragment.size, "fragment")) < 0)
 		goto done;
 
 	url->scheme = git_str_detach(&scheme);
@@ -664,6 +698,7 @@ int git_net_url_parse_scp(git_net_url *url, const char *given)
 	const char *c, *user = NULL, *host = NULL, *port = NULL, *path = NULL;
 	size_t user_len = 0, host_len = 0, port_len = 0;
 	unsigned short bracket = 0;
+	int error;
 
 	enum {
 		NONE,
@@ -781,6 +816,12 @@ int git_net_url_parse_scp(git_net_url *url, const char *given)
 
 	if (!path)
 		return scp_invalid("path is required");
+
+	if ((error = reject_control_chars(user, user_len, "username")) < 0 ||
+	    (error = reject_control_chars(host, host_len, "host")) < 0 ||
+	    (error = reject_control_chars(port, port_len, "port")) < 0 ||
+	    (error = reject_control_chars(path, strlen(path), "path")) < 0)
+		return error;
 
 	GIT_ERROR_CHECK_ALLOC(url->scheme = git__strdup("ssh"));
 
@@ -1028,17 +1069,23 @@ int git_net_url_fmt(git_str *buf, git_net_url *url)
 	git_str_puts(buf, "://");
 
 	if (url->username) {
-		git_str_puts(buf, url->username);
+		git_str_encode_percent(buf, url->username, strlen(url->username));
 
 		if (url->password) {
-			git_str_puts(buf, ":");
-			git_str_puts(buf, url->password);
+			git_str_putc(buf, ':');
+			git_str_encode_percent(buf, url->password, strlen(url->password));
 		}
 
 		git_str_putc(buf, '@');
 	}
 
+	if (git_net_url_is_ipv6(url))
+		git_str_putc(buf, '[');
+
 	git_str_puts(buf, url->host);
+
+	if (git_net_url_is_ipv6(url))
+		git_str_putc(buf, ']');
 
 	if (url->port && !git_net_url_is_default_port(url)) {
 		git_str_putc(buf, ':');

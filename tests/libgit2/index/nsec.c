@@ -121,12 +121,15 @@ void test_index_nsec__staging_maintains_other_nanos(void)
 
 void test_index_nsec__status_doesnt_clear_nsecs(void)
 {
-	git_status_list *statuslist;
+	git_status *statuslist;
+	git_status_options status_opts = GIT_STATUS_OPTIONS_INIT;
 
-	cl_git_pass(git_status_list_new(&statuslist, repo, NULL));
+	status_opts.flags = GIT_STATUS_INCLUDE_IGNORED | GIT_STATUS_RECURSE_UNTRACKED_DIRS;
+
+	cl_git_pass(git_status_workdir(&statuslist, repo, &status_opts));
 
 	git_index_read(repo_index, 1);
 	cl_assert_equal_b(true, has_nsecs());
 
-	git_status_list_free(statuslist);
+	git_status_free(statuslist);
 }
