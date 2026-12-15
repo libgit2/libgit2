@@ -1,3 +1,310 @@
+v1.9.7
+------
+
+This is an security release with one change.
+
+* Escape remote repository paths in libssh2
+
+  In v1.9.2, we started escaping repository paths in the OpenSSH-based
+  exec ssh transport. Bring the same escaping to the libssh2 transport
+  to avoid any potential command injection.
+
+In addition, changes have been ported from the main branch to update
+CI builds.
+
+v1.9.6
+------
+
+This release includes a few small but important bugfixes.
+
+* load_known_hosts: do not fail if homedir is invalid
+  by @JonasVautherin in https://github.com/libgit2/libgit2/pull/7056
+* Fix segfault on Android when no HOME set by @501st-alpha1 in
+  https://github.com/libgit2/libgit2/pull/7309
+* cmake: bring back hidden visibility for the static build by
+  @carlosmn in https://github.com/libgit2/libgit2/pull/7288
+
+v1.9.5
+------
+
+This is a security release with multiple changes.
+
+* Fix for blame error handling on hunk creation failures
+
+  `hunk_from_entry` can return `NULL` on error; handle that and
+  return an error.
+
+* Fix for potential PCRE memory access: 1-byte heap-buffer-overflow
+  WRITE in bundled PCRE 8.45 reachable via revspec
+
+  `git_revparse_single` accepts revspecs of the form `:/<pattern>`
+  (the "grep by commit message" shorthand) and forwards `<pattern>`
+  directly to libgit2's regex backend. When libgit2 is using its builtin
+  regular expression engine, this causes a heap buffer overflow.
+
+* Fix for CVE-2026-53586: give auth callback current host
+
+  libgit2's builtin HTTP transport follows offsite redirects for the 
+  initial smart HTTP request by default. If the redirected server then 
+  returns 401 Unauthorized, libgit2 asks the application credential 
+  callback for credentials using the original remote URL, not the 
+  redirected URL. The returned credential is then attached to the next 
+  request to the redirected host as an Authorization header.
+
+* Fix for CVE-2026-53587: libgit2 version 1.9.4 and below is vulnerable
+  to a heap out-of-bounds read in `set_data` in
+  `src/libgit2/transports/smart_pkt.c`.
+
+  When given capabilities, we check for the object-format capability; we
+  need to ensure that the current packet buffer is large enough before
+  actually doing the check.
+
+* Fix for CVE-2026-53585: Unbounded Memory Allocation via Delta
+  Object Result-Size Header
+
+  Potential denial of service because `git_delta_apply` reads the
+  claimed result size (`res_sz`) from the delta object header — data 
+  entirely controlled by the sender — and immediately allocates a
+  buffer of that size.
+
+* Fix for CVE-2026-53584: submodule: check paths for escaping
+
+  A crafted repository with a submodule whose path contains traversal 
+  components (e.g. "../") can cause the library to create directories 
+  outside the repository's working tree.
+
+* Fix for CVE-2026-53583: inverted IP SubjectAltName comparison in
+  OpenSSL backend.
+
+  An inverted comparison in the OpenSSL TLS backend causes IP 
+  SubjectAltName (SAN) verification to accept certificates with
+  mismatched IP addresses and reject certificates with correct IP 
+  addresses. This allows a network attacker with a valid CA-signed 
+  certificate containing any IP SAN to perform MITM attacks against 
+  libgit2 clients connecting to IP-literal HTTPS URLs.
+
+v1.9.4
+------
+
+This release includes a few small but important bugfixes.
+
+* cmake: separate generated headers from translated headers by
+  @ethomson in https://github.com/libgit2/libgit2/pull/7263
+* Avoid uninitialized variable warnings in gcc by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7258
+* fix: Recognize relative worktrees extension by @cwill747 in
+  https://github.com/libgit2/libgit2/pull/7254
+* fix(sha256): thread-safety bug in builtin SHA-256 by @weihanglo in
+  https://github.com/libgit2/libgit2/pull/7266
+
+v1.9.3
+------
+
+This release includes a number of bugfixes and compatibility
+improvements, particularly around SHA256 support.
+
+* cmake: fix linker error when using ninja build generator by
+  @kcsaul in https://github.com/libgit2/libgit2/pull/7249
+* Handle redirects with Content-Length: 0 correctly by
+  @ethomson in https://github.com/libgit2/libgit2/pull/7246
+* ci: use poxygit v0.8.1 in the tests by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7248
+* Zero indexer stats in pack objects by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7243
+* submodule: git_index_add_bypath does not move conflict entries
+  to REUC by @lrm29 in https://github.com/libgit2/libgit2/pull/7003
+* fix: prevent SSH timeout infinite loop and enable TCP keepalive
+  by @ambv in https://github.com/libgit2/libgit2/pull/7165
+* merge_files: avoid UB in xdiff by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7239
+* git_merge_file_from_index: handle cases when a child (ours or
+  theirs) is null by @eantoranz in
+  https://github.com/libgit2/libgit2/pull/7092
+* cmake: write git.h.tmp to current binary directory by @kcsaul in
+  https://github.com/libgit2/libgit2/pull/7241
+* fix(pack): ensure pack_backend__read returns null terminated buffer
+  by @kanru in https://github.com/libgit2/libgit2/pull/7238
+* Check object lengths against headers in read_loose by @howtonotwin
+  in https://github.com/libgit2/libgit2/pull/7178
+* cmake: don't recreate git2.h unnecessarily by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7234
+* Memory Backend Corruption Fix by @kcsaul in
+  https://github.com/libgit2/libgit2/pull/7232
+* Fixed a heap-buffer-overflow in the smart_pkt.c:set_data function
+  by @oliverchang in https://github.com/libgit2/libgit2/pull/7118
+* fix(transport): get oid_type on local transport by @weihanglo in
+  https://github.com/libgit2/libgit2/pull/7229
+* `GIT_REMOTE_DOWNLOAD_TAGS_ALL`: remove stray "the" in docs by
+  @DanielEScherzer in https://github.com/libgit2/libgit2/pull/7228
+* fix(clone): propagate object format in local clone by @weihanglo in
+  https://github.com/libgit2/libgit2/pull/7226
+* repo: Fix possible null pointer dereference by @csware in
+  https://github.com/libgit2/libgit2/pull/7225
+* revparse: Allow `HEAD` abbreviation `@` by @KoviRobi in
+  https://github.com/libgit2/libgit2/pull/7218
+* camke: include libssh2 in `Requires.private` in the PC file
+  by @carlosmn in https://github.com/libgit2/libgit2/pull/7215
+* futils: fix undefined behavior in O_FSYNC fallback definition
+  by @cehoffman in https://github.com/libgit2/libgit2/pull/7211
+* pcre: actually fix dangling-pointer warning by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7206
+* pcre: update cmake warnings for non-gcc by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7205
+* Fix some warnings with gcc by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7203
+* fix: apply insteadOf from global config for detached remotes by
+  @weihanglo in https://github.com/libgit2/libgit2/pull/7195
+* Fix `git_index_entry` documentation by @bakersdozen123 in
+  https://github.com/libgit2/libgit2/pull/7192
+* config: Fix potential null value passed to %s by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7190
+* index: support USE_NSEC=OFF by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7187
+* feat(remote): expose `git_remote_oid_type` by @weihanglo in
+  https://github.com/libgit2/libgit2/pull/7185
+* fix(smart): keep caps across RPC stream resets by @weihanglo in
+  https://github.com/libgit2/libgit2/pull/7183
+* fix wrong comment by @Murmele in
+  https://github.com/libgit2/libgit2/pull/7181
+* fix(sha256): pass correct oid type by @weihanglo in
+  https://github.com/libgit2/libgit2/pull/7179
+* examples: correct `git_commit_time` comment by @qaqland in
+  https://github.com/libgit2/libgit2/pull/7175
+* tests: update to latest clar by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7173
+* delta: fix undefined behavior in hdr_sz varint parsing
+  by @Oblivionsage in https://github.com/libgit2/libgit2/pull/7172
+* ci: Update macos-13 to macos-14 images on GitHub Actions by @ambv
+  in https://github.com/libgit2/libgit2/pull/7167
+* ci: Fix cases of -Werror=discarded-qualifiers raised by @gcc 15.2
+  by @ambv in https://github.com/libgit2/libgit2/pull/7164
+* Use CMAKE_INSTALL_INCLUDEDIR for libgit2package INSTALL_INTERFACE
+  by @aware70 in https://github.com/libgit2/libgit2/pull/7155
+* Fix C4703 uninitialized pointer variable warnings by
+  @ShiningMassXAcc in https://github.com/libgit2/libgit2/pull/7154
+* test: check the correct filesystem for case-sensitivity by @ambv
+  in https://github.com/libgit2/libgit2/pull/7153
+* ci: update ci/docker/fedora to work with Rawhide 44 by @ambv
+  in https://github.com/libgit2/libgit2/pull/7152
+* refs: honor REFSPEC_SHORTHAND for multi-segment refs by @roberth
+  in https://github.com/libgit2/libgit2/pull/7148
+* config: Fix potential null value passed to %s by @orgads in
+  https://github.com/libgit2/libgit2/pull/7131
+* Fix potential access to uninitialized variables by @orgads
+  in https://github.com/libgit2/libgit2/pull/7130
+* refspec: Detect DEL character in is_valid_name by @xokdvium
+  in https://github.com/libgit2/libgit2/pull/7120
+* Update documentation to clarify that cert cb is always called
+  by @ehuss in https://github.com/libgit2/libgit2/pull/7119
+* Update `racy.c` reference by @emmanuel-ferdman in
+  https://github.com/libgit2/libgit2/pull/7091
+* Avoid duplicate definition of git_http_auth_dummy. by
+  @JohannesWilde in https://github.com/libgit2/libgit2/pull/7077
+
+v1.9.2
+------
+
+This is a security release with multiple changes.
+
+* A bug in the external SSH execution is fixed that could cause
+  arbitrary command execution. Remote repository names were improperly
+  sent to the shell without quoting. Arguments to the external SSH
+  command are now sent parameterized.
+
+* A bug in SSH credential creation is fixed that could cause a
+  buffer overflow. Public keys that are not NUL terminated were
+  improperly zeroed. The given length of public keys is now honored.
+
+v1.9.1
+------
+
+This release includes a number of bugfixes and compatibility
+improvements.
+
+## What's Changed
+
+### Bug fixes
+
+* hash: allow `unsigned int` != `size_t` in sha256 by @ethomson in
+  https://github.com/libgit2/libgit2/pull/6996
+* include: Fix code comment termination by @florianpircher in
+  https://github.com/libgit2/libgit2/pull/6997
+* alternates: allow relative paths in all repositories by @vapier
+  in https://github.com/libgit2/libgit2/pull/7019
+* Fix potential null dereference by @peter15914 in
+  https://github.com/libgit2/libgit2/pull/6998
+* cli: fix undefined alloca() on CYGWIN by @carlo-bramini in
+  https://github.com/libgit2/libgit2/pull/7022
+* attr: honor ignorecase in attribute matching by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7018
+* tag: Refuse to use HEAD as a tagname by @csware in
+  https://github.com/libgit2/libgit2/pull/7061
+* Fix memory leak in openssl fips modes by @wklatka in
+  https://github.com/libgit2/libgit2/pull/7064
+* Fix circular includes between types.h and oid.h by @georgthegreat
+  in https://github.com/libgit2/libgit2/pull/7059
+* diff: correct diff stat alignment in presence of renames w/ common
+  prefix. by @kivikakk in https://github.com/libgit2/libgit2/pull/7057
+* Revert include path regression by @ytnuf in
+  https://github.com/libgit2/libgit2/pull/7039
+
+### Build and CI improvements
+
+* benchmarks: update path to baseline cli by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7006
+* Update SelectSSH.cmake by @lrm29 in
+  https://github.com/libgit2/libgit2/pull/7012
+* ci: update download-artifact version by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7038
+* install cmake files into configured libdir by @kanavin in
+  https://github.com/libgit2/libgit2/pull/7004
+* Test updates by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7025
+* conflict tests: check `core.ignorecase` by @emilazy in
+  https://github.com/libgit2/libgit2/pull/7026
+* Include common.h in version.h by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7030
+* clar: update to latest version by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7029
+* Fix MSVC cross compilation by @Faless in
+  https://github.com/libgit2/libgit2/pull/7079
+* fuzzers: Fix CFLAGS by @nelhage in
+  https://github.com/libgit2/libgit2/pull/7044
+* Avoid duplicate definition of `git_http_auth_dummy`. by
+  @JohannesWilde in https://github.com/libgit2/libgit2/pull/7077
+
+### Documentation improvements
+
+* docs: add `update_refs` as ABI breaking change by @ethomson
+  in https://github.com/libgit2/libgit2/pull/7005
+* docs: correct wrong docstring info for `git_remote_url` by
+  @DominiqueFuchs in https://github.com/libgit2/libgit2/pull/7076
+
+## New Contributors
+
+* @peter15914 made their first contribution in
+  https://github.com/libgit2/libgit2/pull/6998
+* @kanavin made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7004
+* @carlo-bramini made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7022
+* @vapier made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7019
+* @emilazy made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7026
+* @ytnuf made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7039
+* @DominiqueFuchs made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7076
+* @wklatka made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7064
+* @kivikakk made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7057
+* @JohannesWilde made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7077
+
+**Full Changelog**: https://github.com/libgit2/libgit2/compare/v1.9.0...v1.9.1
+
 v1.9.0
 ------
 
@@ -351,6 +658,93 @@ maintainers of bindings or FFI users, may want to be aware of.
   https://github.com/libgit2/libgit2/pull/6840
 
 **Full Changelog**: https://github.com/libgit2/libgit2/compare/v1.8.4...v1.9.0
+
+v1.8.7
+------
+
+This is a security release with one change.
+
+* Escape remote repository paths in libssh2
+
+  In v1.8.5, we started escaping repository paths in the OpenSSH-based
+  exec ssh transport. Bring the same escaping to the libssh2 transport
+  to avoid any potential command injection.
+
+In addition, changes have been ported from the main branch to update
+CI builds.
+
+v1.8.6
+------
+
+This is a security release with multiple changes.
+
+* Fix for blame error handling on hunk creation failures
+
+  `hunk_from_entry` can return `NULL` on error; handle that and
+  return an error.
+
+* Fix for potential PCRE memory access: 1-byte heap-buffer-overflow
+  WRITE in bundled PCRE 8.45 reachable via revspec
+
+  `git_revparse_single` accepts revspecs of the form `:/<pattern>`
+  (the "grep by commit message" shorthand) and forwards `<pattern>`
+  directly to libgit2's regex backend. When libgit2 is using its builtin
+  regular expression engine, this causes a heap buffer overflow.
+
+* Fix for CVE-2026-53586: give auth callback current host
+
+  libgit2's builtin HTTP transport follows offsite redirects for the 
+  initial smart HTTP request by default. If the redirected server then 
+  returns 401 Unauthorized, libgit2 asks the application credential 
+  callback for credentials using the original remote URL, not the 
+  redirected URL. The returned credential is then attached to the next 
+  request to the redirected host as an Authorization header.
+
+* Fix for CVE-2026-53587: libgit2 version 1.9.4 and below is vulnerable
+  to a heap out-of-bounds read in `set_data` in
+  `src/libgit2/transports/smart_pkt.c`.
+
+  When given capabilities, we check for the object-format capability; we
+  need to ensure that the current packet buffer is large enough before
+  actually doing the check.
+
+* Fix for CVE-2026-53585: Unbounded Memory Allocation via Delta
+  Object Result-Size Header
+
+  Potential denial of service because `git_delta_apply` reads the
+  claimed result size (`res_sz`) from the delta object header — data 
+  entirely controlled by the sender — and immediately allocates a
+  buffer of that size.
+
+* Fix for CVE-2026-53584: submodule: check paths for escaping
+
+  A crafted repository with a submodule whose path contains traversal 
+  components (e.g. "../") can cause the library to create directories 
+  outside the repository's working tree.
+
+* Fix for CVE-2026-53583: inverted IP SubjectAltName comparison in
+  OpenSSL backend.
+
+  An inverted comparison in the OpenSSL TLS backend causes IP 
+  SubjectAltName (SAN) verification to accept certificates with
+  mismatched IP addresses and reject certificates with correct IP 
+  addresses. This allows a network attacker with a valid CA-signed 
+  certificate containing any IP SAN to perform MITM attacks against 
+  libgit2 clients connecting to IP-literal HTTPS URLs.
+
+v1.8.5
+------
+
+This is a security release with multiple changes.
+
+* A bug in the external SSH execution is fixed that could cause
+  arbitrary command execution. Remote repository names were improperly
+  sent to the shell without quoting. Arguments to the external SSH
+  command are now sent parameterized.
+
+* A bug in SSH credential creation is fixed that could cause a
+  buffer overflow. Public keys that are not NUL terminated were
+  improperly zeroed. The given length of public keys is now honored.
 
 v1.8.4
 ------
@@ -812,6 +1206,46 @@ also includes many other new features and bugfixes.
 
 **Full Changelog**: https://github.com/libgit2/libgit2/compare/v1.7.0...v1.8.0
 
+v1.7.2
+------
+
+## What's Changed
+
+This release fixes three bugs that can cause undefined behavior when given well-crafted inputs, either in input files or over network connections. These bugs may be able to be leveraged to cause denial of service attacks or unauthorized code execution.
+
+Two of these issues were discovered and reported by security engineers at Amazon Web Services. We thank the AWS Security team for their efforts to identify these issues, provide helpful reproduction cases, and responsibly disclose their findings.
+
+### Security fixes
+
+* transport: safely handle messages with no caps
+* revparse: fix parsing bug for trailing `@`
+* index: correct index has_dir_name check
+
+**Full Changelog**: https://github.com/libgit2/libgit2/compare/v1.7.1...v1.7.2
+
+v1.7.1
+------
+
+## What's Changed
+
+### Bug fixes
+
+* proxy: Return an error for invalid proxy URLs instead of crashing. by @lrm29 in https://github.com/libgit2/libgit2/pull/6597
+* ssh: fix known_hosts leak in _git_ssh_setup_conn by @steven9724 in https://github.com/libgit2/libgit2/pull/6599
+* repository: make cleanup safe for re-use with grafts by @carlosmn in https://github.com/libgit2/libgit2/pull/6600
+* fix: Add missing include for oidarray. by @dvzrv in https://github.com/libgit2/libgit2/pull/6608
+* Revert "CMake: Search for ssh2 instead of libssh2." by @ethomson in https://github.com/libgit2/libgit2/pull/6619
+
+### Compatibility improvements
+
+* stransport: macOS: replace errSSLNetworkTimeout, with hard-coded value by @mascguy in https://github.com/libgit2/libgit2/pull/6610
+
+## New Contributors
+* @dvzrv made their first contribution in https://github.com/libgit2/libgit2/pull/6608
+* @steven9724 made their first contribution in https://github.com/libgit2/libgit2/pull/6599
+
+**Full Changelog**: https://github.com/libgit2/libgit2/compare/v1.7.0...v1.7.1
+
 v1.7
 ----
 
@@ -939,6 +1373,39 @@ features and bugfixes.
   https://github.com/libgit2/libgit2/pull/6586
 
 **Full Changelog**: https://github.com/libgit2/libgit2/compare/v1.6.3...v1.7.0
+
+v1.6.5
+------
+
+## What's Changed
+
+This release fixes three bugs that can cause undefined behavior when
+given well-crafted inputs, either in input files or over network
+connections. These bugs may be able to be leveraged to cause denial of
+service attacks or unauthorized code execution.
+
+Two of these issues were discovered and reported by security engineers
+at Amazon Web Services. We thank the AWS Security team for their efforts
+to identify these issues, provide helpful reproduction cases, and
+responsibly disclose their findings.
+
+### Security fixes
+
+* transport: safely handle messages with no caps
+* revparse: fix parsing bug for trailing `@`
+* index: correct index has_dir_name check
+
+**Full Changelog**: https://github.com/libgit2/libgit2/compare/v1.6.4...v1.6.5
+
+v1.6.4
+------
+
+## What's Changed
+
+### Bug fixes
+* config: return `GIT_ENOTFOUND` for missing programdata by @ethomson in https://github.com/libgit2/libgit2/pull/6547
+
+**Full Changelog**: https://github.com/libgit2/libgit2/compare/v1.6.3...v1.6.4
 
 v1.6.3
 ------
@@ -1082,6 +1549,30 @@ This is release v1.6.1, "Hubbeliges Krokodil". This release adds experimental SH
 
 **Full Changelog**: https://github.com/libgit2/libgit2/compare/v1.5.0...v1.6.0
 
+v1.5.2
+------
+
+This is a bugfix release to improve the SSH key handling functionality
+that was introduced in v1.5.1.
+
+* libgit2 can now read the `known_hosts` file on Windows.
+* libgit2 will now examine all keys for a particular host in the
+  `known_hosts` file for matches, to support remote hosts with
+  multiple key types.
+
+All users of the v1.5 release line are recommended to upgrade.
+
+v1.5.1
+------
+
+🔒 This is a security release to address CVE-2023-22742: when compiled using the optional, included libssh2 backend, libgit2 fails to verify SSH keys by default.
+
+When using an SSH remote with the optional, included libssh2 backend, libgit2 does not perform certificate checking by default. Prior versions of libgit2 require the caller to set the `certificate_check` field of libgit2's `git_remote_callbacks` structure - if a certificate check callback is not set, libgit2 does not perform any certificate checking. This means that by default - without configuring a certificate check callback, clients will not perform validation on the server SSH keys and may be subject to a man-in-the-middle attack.
+
+The libgit2 security team would like to thank the Julia and Rust security teams for responsibly disclosing this vulnerability and assisting with fixing the vulnerability.
+
+All users of the v1.5 release line are recommended to upgrade.
+
 v1.5
 ----
 
@@ -1158,6 +1649,82 @@ This is release v1.5.0, "Stubentiger". This release adds the basis for an experi
 * @lya001 made their first contribution in https://github.com/libgit2/libgit2/pull/6348
 
 **Full Changelog**: https://github.com/libgit2/libgit2/compare/v1.4.0...v1.5.0
+
+v1.4.6
+------
+
+This is a bugfix release to improve the SSH key handling functionality
+that was introduced in v1.4.5.
+
+* libgit2 can now read the `known_hosts` file on Windows.
+* libgit2 will now examine all keys for a particular host in the
+  `known_hosts` file for matches, to support remote hosts with
+  multiple key types.
+
+All users of the v1.4 release line are recommended to upgrade.
+
+v1.4.5
+------
+
+🔒 This is a security release to address CVE-2023-22742: when compiled using the optional, included libssh2 backend, libgit2 fails to verify SSH keys by default.
+
+When using an SSH remote with the optional, included libssh2 backend, libgit2 does not perform certificate checking by default. Prior versions of libgit2 require the caller to set the `certificate_check` field of libgit2's `git_remote_callbacks` structure - if a certificate check callback is not set, libgit2 does not perform any certificate checking. This means that by default - without configuring a certificate check callback, clients will not perform validation on the server SSH keys and may be subject to a man-in-the-middle attack.
+
+The libgit2 security team would like to thank the Julia and Rust security teams for responsibly disclosing this vulnerability and assisting with fixing the vulnerability.
+
+All users of the v1.4 release line are recommended to upgrade.
+
+v1.4.4
+------
+
+🔒 This is a security release with multiple changes.
+
+* This provides compatibility with git's changes to address CVE 2022-29187. As a follow up to [CVE 2022-24765](https://github.blog/2022-04-12-git-security-vulnerability-announced/), now not only is the working directory of a non-bare repository examined for its ownership, but the `.git` directory and the `.git` file (if present) are also examined for their ownership.
+
+* A fix for compatibility with git's (new) behavior for CVE 2022-24765 allows users on POSIX systems to access a git repository that is owned by them when they are running in `sudo`.
+
+* A fix for further compatibility with git's (existing) behavior for CVE 2022-24765 allows users on Windows to access a git repository that is owned by the Administrator when running with escalated privileges (using `runas Administrator`).
+
+* The bundled zlib is updated to v1.2.12, as prior versions had memory corruption bugs. It is not known that there is a security vulnerability in libgit2 based on these bugs, but we are updating to be cautious.
+
+All users of the v1.4 release line are recommended to upgrade.
+
+v1.4.3
+------
+
+🔒 This is a security release to provide compatibility with git's changes to address [CVE 2022-24765](https://github.blog/2022-04-12-git-security-vulnerability-announced/).
+
+**libgit2 is not directly affected** by this vulnerability, because libgit2 does not directly invoke any executable. But we are providing these changes as a security release for any users that use libgit2 for repository discovery and then _also_ use git on that repository. In this release, we will now validate that the user opening the repository is the same user that owns the on-disk repository. This is to match git's behavior.
+
+In addition, we are providing several correctness fixes where invalid input can lead to a crash. These may prevent possible denial of service attacks. At this time there are not known exploits to these issues.
+
+Full list of changes:
+
+* Validate repository directory ownership (v1.4) by @ethomson in https://github.com/libgit2/libgit2/pull/6267
+* midx: Fix an undefined behavior (left-shift signed overflow) by @lhchavez in https://github.com/libgit2/libgit2/pull/6260
+* fetch: support OID refspec without dst by @ethomson in https://github.com/libgit2/libgit2/pull/6251
+* Fix crash when regenerating a patch with unquoted spaces in filename by @jorio in https://github.com/libgit2/libgit2/pull/6244
+
+All users of the v1.4 release line are recommended to upgrade.
+
+**Full Changelog**: https://github.com/libgit2/libgit2/compare/v1.4.2...v1.4.3
+
+v1.4.2
+------
+
+This is a bugfix release with the following changes:
+
+* remote: do store the update_tips callback error value by @carlosmn in https://github.com/libgit2/libgit2/pull/6226
+* win32: `find_system_dirs` does not return `GIT_ENOTFOUND` by @ethomson in https://github.com/libgit2/libgit2/pull/6228
+
+v1.4.1
+------
+
+This is a bugfix release with the following changes:
+
+* xdiff: use xdl_free not free by @ethomson
+* cmake: Fix package name for system http-parser by @mgorny
+* Free parent and ref in lg2_commit before returning by @apnadkarni
 
 v1.4
 ----
@@ -1251,6 +1818,36 @@ This is release v1.4.0, "Fisematenten".  This release includes several new featu
 * @jorio made their first contribution in https://github.com/libgit2/libgit2/pull/6208
 
 **Full Changelog**: https://github.com/libgit2/libgit2/compare/v1.3.0...v1.4.0
+
+v1.3.2
+------
+
+🔒 This is a security release with multiple changes.
+
+* This provides compatibility with git's changes to address CVE 2022-29187. As a follow up to [CVE 2022-24765](https://github.blog/2022-04-12-git-security-vulnerability-announced/), now not only is the working directory of a non-bare repository examined for its ownership, but the `.git` directory and the `.git` file (if present) are also examined for their ownership.
+
+* A fix for compatibility with git's (new) behavior for CVE 2022-24765 allows users on POSIX systems to access a git repository that is owned by them when they are running in `sudo`.
+
+* A fix for further compatibility with git's (existing) behavior for CVE 2022-24765 allows users on Windows to access a git repository that is owned by the Administrator when running with escalated privileges (using `runas Administrator`).
+
+* The bundled zlib is updated to v1.2.12, as prior versions had memory corruption bugs. It is not known that there is a security vulnerability in libgit2 based on these bugs, but we are updating to be cautious.
+
+All users of the v1.3 release line are recommended to upgrade.
+
+v1.3.1
+------
+
+🔒 This is a security release to provide compatibility with git's changes to address [CVE 2022-24765](https://github.blog/2022-04-12-git-security-vulnerability-announced/).
+
+**libgit2 is not directly affected** by this vulnerability, because libgit2 does not directly invoke any executable. But we are providing these changes as a security release for any users that use libgit2 for repository discovery and then _also_ use git on that repository. In this release, we will now validate that the user opening the repository is the same user that owns the on-disk repository. This is to match git's behavior.
+
+In addition, we are providing several correctness fixes where invalid input can lead to a crash. These may prevent possible denial of service attacks. At this time there are not known exploits to these issues.
+
+Full list of changes:
+
+* Validate repository directory ownership (v1.3) by @ethomson in https://github.com/libgit2/libgit2/pull/6268
+
+All users of the v1.3 release line are recommended to upgrade.
 
 v1.3
 ----
@@ -1484,6 +2081,34 @@ This is meant to be the final minor release in the v1 lineage.  v2.0 will be the
 
 ---------------------------------------------------------------------
 
+v1.1.1
+------
+
+This is a bugfix release with the following changes:
+
+* Fixes a bug where decompressing packfiles could fail in rare
+  instances.
+
+* Ensure worktree paths are validated in more cases.
+
+* Builds without thread-safety (`THREADSAFE=OFF`) are supported again.
+
+* Builds without mmap (`NO_MMAP`) are supported again.
+
+* mbedTLS is supported in non-default locations.
+
+* Malformed branch names or missing branches on remotes are ignored.
+
+* Use compiler intrinsics to detect arithmetic overflows in more cases.
+
+* The configuration cache functions properly on systems with strict
+  alignment.
+
+* A missing options initializer function (`git_blob_filter_options_init`)
+  was added for `git_blob_filter_options`.
+
+* Several documentation fixes.
+
 v1.1
 ----
 
@@ -1574,6 +2199,36 @@ This is a bugfix release with the following changes:
   sent large data packets, would error.
 
 ---------------------------------------------------------------------
+
+v1.0.1
+------
+
+This is a bugfix release with the following changes:
+
+- Calculating information about renamed files during merges is more
+  efficient because dissimilarity about files is now being cached and
+  no longer needs to be recomputed.
+
+- The `git_worktree_prune_init_options` has been correctly restored for
+  backward compatibility.  In v1.0 it was incorrectly deprecated with a
+  typo.
+
+- The optional ntlmclient dependency now supports NetBSD.
+
+- A bug where attempting to stash on a bare repository may have failed
+  has been fixed.
+
+- Configuration files that are unreadable due to permissions are now
+  silently ignored, and treated as if they do not exist.  This matches
+  git's behavior; previously this case would have been an error.
+
+- v4 index files are now correctly written; previously we would read
+  them correctly but would not write the prefix-compression accurately,
+  causing corruption.
+
+- A bug where the smart HTTP transport could not read large data packets
+  has been fixed.  Previously, fetching from servers like Gerrit, that
+  sent large data packets, would error.
 
 v1.0
 ----
