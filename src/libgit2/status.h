@@ -13,4 +13,15 @@
 #include "git2/status.h"
 #include "git2/diff.h"
 
+int git_status__list_new(
+	git_status **out,
+	git_repository *repo,
+	const git_status_options *opts);
+
+int git_status__foreach_ext(
+	git_repository *repo,
+	const git_status_options *opts,
+	git_status_cb callback,
+	void *payload);
+
 #endif

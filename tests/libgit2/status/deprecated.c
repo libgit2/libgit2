@@ -9,6 +9,7 @@
 #include "repository.h"
 #include "index.h"
 #include "futils.h"
+#include "status.h"
 #include "git2/sys/diff.h"
 #include "../checkout/checkout_helpers.h"
 
@@ -80,7 +81,7 @@ void test_status_deprecated__update_index_flag_updates_index(void)
 	             GIT_STATUS_DEPRECATED_UPDATE_INDEX;
 
 	cl_git_pass(git_futils_readbuffer(&before, "status/.git/index"));
-	cl_git_pass(git_status_list_new(&status, g_repo, &opts));
+	cl_git_pass(git_status__list_new(&status, g_repo, &opts));
 	cl_assert_equal_sz(5, oid_calculations(status));
 	git_status_free(status);
 	cl_git_pass(git_futils_readbuffer(&after, "status/.git/index"));
@@ -92,7 +93,7 @@ void test_status_deprecated__update_index_flag_updates_index(void)
 
 	opts.flags = GIT_STATUS_DEPRECATED_DEFAULTS;
 
-	cl_git_pass(git_status_list_new(&status, g_repo, &opts));
+	cl_git_pass(git_status__list_new(&status, g_repo, &opts));
 	cl_assert_equal_sz(0, oid_calculations(status));
 	git_status_free(status);
 
@@ -110,7 +111,7 @@ void test_status_deprecated__options_are_unchanged(void)
 	             GIT_STATUS_DEPRECATED_UPDATE_INDEX;
 
 	cl_git_pass(git_futils_readbuffer(&before, "status/.git/index"));
-	cl_git_pass(git_status_list_new(&status, g_repo, &opts));
+	cl_git_pass(git_status__list_new(&status, g_repo, &opts));
 	cl_assert_equal_sz(5, oid_calculations(status));
 	git_status_free(status);
 	cl_git_pass(git_futils_readbuffer(&after, "status/.git/index"));
@@ -122,7 +123,7 @@ void test_status_deprecated__options_are_unchanged(void)
 
 	opts.flags = GIT_STATUS_DEPRECATED_DEFAULTS;
 
-	cl_git_pass(git_status_list_new(&status, g_repo, &opts));
+	cl_git_pass(git_status__list_new(&status, g_repo, &opts));
 	cl_assert_equal_sz(0, oid_calculations(status));
 	git_status_free(status);
 

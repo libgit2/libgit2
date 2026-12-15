@@ -1,5 +1,6 @@
 #include "clar_libgit2.h"
 #include "posix.h"
+#include "status.h"
 
 static git_repository *g_repo;
 
@@ -73,7 +74,7 @@ static void assert_legacy_untracked(unsigned int flags, int mode)
 
 	opts.flags = flags;
 
-	cl_git_pass(git_status_list_new(&status, g_repo, &opts));
+	cl_git_pass(git_status__list_new(&status, g_repo, &opts));
 	assert_untracked_status(status, mode);
 	git_status_free(status);
 }
@@ -192,5 +193,5 @@ void test_status_untracked__legacy_include_and_exclude_fails(void)
 
 	opts.flags = GIT_STATUS_INCLUDE_UNTRACKED |
 	             GIT_STATUS_EXCLUDE_UNTRACKED;
-	cl_git_fail(git_status_list_new(&status, g_repo, &opts));
+	cl_git_fail(git_status__list_new(&status, g_repo, &opts));
 }

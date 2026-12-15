@@ -109,17 +109,6 @@ GIT_EXTERN(int) git_status_get_perfdata(
 	git_diff_perfdata *out,
 	const git_status *status);
 
-/**
- * Get performance data for diffs from a git_status_list
- *
- * @param out Structure to be filled with diff performance data
- * @param status Status list to read performance data from
- * @return 0 for success, <0 for error
- */
-GIT_EXTERN(int) git_status_list_get_perfdata(
-	git_diff_perfdata *out,
-	const git_status_list *status);
-
 /** @} */
 GIT_END_DECL
 

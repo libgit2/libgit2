@@ -340,9 +340,8 @@ static int status_upgrade_options(
 
 	return 0;
 }
-
-int git_status_list_new(
-	git_status_list **out,
+int git_status__list_new(
+	git_status **out,
 	git_repository *repo,
 	const git_status_options *given_opts)
 {
@@ -354,10 +353,27 @@ int git_status_list_new(
 	return git_status_workdir(out, repo, &opts);
 }
 
+#ifndef GIT_DEPRECATE_HARD
+
+int git_status_list_new(
+	git_status_list **out,
+	git_repository *repo,
+	const git_status_options *given_opts)
+{
+	return git_status__list_new(out, repo, given_opts);
+}
+
 size_t git_status_list_entrycount(git_status_list *status)
 {
 	return git_status_entrycount(status);
 }
+
+void git_status_list_free(git_status_list *status)
+{
+	git_status_free(status);
+}
+
+#endif
 
 size_t git_status_entrycount(git_status *status)
 {
@@ -371,11 +387,6 @@ const git_status_entry *git_status_byindex(git_status *status, size_t i)
 	GIT_ASSERT_ARG_WITH_RETVAL(status, NULL);
 
 	return git_vector_get(&status->paired, i);
-}
-
-void git_status_list_free(git_status_list *status)
-{
-	git_status_free(status);
 }
 
 /*
@@ -438,7 +449,7 @@ static int status_foreach(
 	return error;
 }
 
-int git_status_foreach_ext(
+int git_status__foreach_ext(
 	git_repository *repo,
 	const git_status_options *legacy_opts,
 	git_status_cb cb,
@@ -452,10 +463,23 @@ int git_status_foreach_ext(
 	return status_foreach(repo, &opts, STATUS_FOREACH_OLD_PATH, cb, payload);
 }
 
+#ifndef GIT_DEPRECATE_HARD
+
+int git_status_foreach_ext(
+	git_repository *repo,
+	const git_status_options *legacy_opts,
+	git_status_cb cb,
+	void *payload)
+{
+	return git_status__foreach_ext(repo, legacy_opts, cb, payload);
+}
+
 int git_status_foreach(git_repository *repo, git_status_cb cb, void *payload)
 {
 	return git_status_foreach_ext(repo, NULL, cb, payload);
 }
+
+#endif
 
 struct status_file_info {
 	char *expected;
@@ -565,6 +589,7 @@ int git_status_init_options(git_status_options *opts, unsigned int version)
 }
 #endif
 
+#ifndef GIT_DEPRECATE_HARD
 int git_status_list_get_perfdata(
 	git_diff_perfdata *out,
 	const git_status_list *status)
@@ -574,6 +599,7 @@ int git_status_list_get_perfdata(
 
 	return git_status_get_perfdata(out, status);
 }
+#endif
 
 int git_status_get_perfdata(
 	git_diff_perfdata *out,
