@@ -601,6 +601,12 @@ static int hash_and_save(git_indexer *idx, git_rawobj *obj, off64_t entry_start)
 		goto on_error;
 	}
 
+	if (has_entry(idx, &oid)) {
+		git_error_set(GIT_ERROR_INDEXER, "duplicate object %s found in pack",
+			git_oid_tostr_s(&oid));
+		goto on_error;
+	}
+
 	pentry = git__calloc(1, sizeof(struct git_pack_entry));
 	GIT_ERROR_CHECK_ALLOC(pentry);
 
@@ -1149,12 +1155,13 @@ static int resolve_deltas(git_indexer *idx, git_indexer_progress *stats)
 				return -1;
 			}
 
-			if (idx->do_verify && check_object_connectivity(idx, &obj) < 0)
-				/* TODO: error? continue? */
-				continue;
+			if (idx->do_verify && check_object_connectivity(idx, &obj) < 0) {
+				git__free(obj.data);
+				return -1;
+			}
 
 			if (hash_and_save(idx, &obj, delta->delta_off) < 0)
-				continue;
+				return -1;
 
 			git__free(obj.data);
 			stats->indexed_objects++;
