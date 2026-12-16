@@ -1421,7 +1421,7 @@ void test_checkout_conflict__path_filters(void)
 	cl_assert(!git_fs_path_exists("merge-resolve/conflicting-4.txt"));
 }
 
-static void collect_progress(
+static int collect_progress(
 	const char *path,
 	size_t completed_steps,
 	size_t total_steps,
@@ -1429,13 +1429,12 @@ static void collect_progress(
 {
 	git_vector *paths = payload;
 
-	GIT_UNUSED(completed_steps);
-	GIT_UNUSED(total_steps);
+	if (!completed_steps)
+		return 0;
 
-	if (path == NULL)
-		return;
-
-	git_vector_insert(paths, git__strdup(path));
+	cl_assert_equal_i(8, total_steps);
+	cl_assert_equal_i(git_vector_length(paths) + 1, completed_steps);
+	return git_vector_insert(paths, git__strdup(path));
 }
 
 void test_checkout_conflict__report_progress(void)
@@ -1472,11 +1471,14 @@ void test_checkout_conflict__report_progress(void)
 
 	cl_git_pass(git_checkout_index(g_repo, g_index, &opts));
 
-	cl_assert_equal_i(4, git_vector_length(&paths));
-	cl_assert_equal_s("conflicting-1.txt", git_vector_get(&paths, 0));
-	cl_assert_equal_s("conflicting-2.txt", git_vector_get(&paths, 1));
-	cl_assert_equal_s("conflicting-3.txt", git_vector_get(&paths, 2));
-	cl_assert_equal_s("conflicting-4.txt", git_vector_get(&paths, 3));
+	/* First remove the old conflicts, then write the new ones. */
+	cl_assert_equal_i(8, git_vector_length(&paths));
+	for (i = 0; i < 8; i += 4) {
+		cl_assert_equal_s("conflicting-1.txt", git_vector_get(&paths, i));
+		cl_assert_equal_s("conflicting-2.txt", git_vector_get(&paths, i + 1));
+		cl_assert_equal_s("conflicting-3.txt", git_vector_get(&paths, i + 2));
+		cl_assert_equal_s("conflicting-4.txt", git_vector_get(&paths, i + 3));
+	}
 
 	git_vector_foreach(&paths, i, path)
 		git__free(path);

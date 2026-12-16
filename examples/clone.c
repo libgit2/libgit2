@@ -33,7 +33,7 @@ static void print_progress(const progress_data *pd)
 		   index_percent, pd->fetch_progress.indexed_objects, pd->fetch_progress.total_objects,
 		   checkout_percent,
 		   pd->completed_steps, pd->total_steps,
-		   pd->path);
+		   pd->path ? pd->path : "");
 	}
 }
 
@@ -53,13 +53,18 @@ static int fetch_progress(const git_indexer_progress *stats, void *payload)
 	print_progress(pd);
 	return 0;
 }
-static void checkout_progress(const char *path, size_t cur, size_t tot, void *payload)
+static int checkout_progress(const char *path, size_t cur, size_t tot, void *payload)
 {
 	progress_data *pd = (progress_data*)payload;
+
+	if (!tot)
+		return 0;
+
 	pd->completed_steps = cur;
 	pd->total_steps = tot;
 	pd->path = path;
 	print_progress(pd);
+	return 0;
 }
 
 

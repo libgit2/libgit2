@@ -110,11 +110,12 @@ void test_checkout_tree__can_checkout_a_subdirectory_from_a_subtree(void)
 	cl_assert_equal_i(true, git_fs_path_isfile("./testrepo/de/fgh/1.txt"));
 }
 
-static void progress(const char *path, size_t cur, size_t tot, void *payload)
+static int progress(const char *path, size_t cur, size_t tot, void *payload)
 {
 	bool *was_called = (bool*)payload;
 	GIT_UNUSED(path); GIT_UNUSED(cur); GIT_UNUSED(tot);
 	*was_called = true;
+	return 0;
 }
 
 void test_checkout_tree__calls_progress_callback(void)
@@ -630,6 +631,99 @@ void test_checkout_tree__donot_update_deleted_file_by_default(void)
 
 	git_commit_free(old_commit);
 	git_commit_free(new_commit);
+	git_index_free(index);
+}
+
+static int cancel_during_scan(
+	const char *path, size_t completed, size_t total, void *payload)
+{
+	int *skip = payload;
+
+	cl_assert(path);
+	cl_assert_equal_i(0, completed);
+	cl_assert_equal_i(0, total);
+
+	return (*skip)-- ? 0 : 123;
+}
+
+void test_checkout_tree__can_cancel_during_diff_and_planning(void)
+{
+	char *paths[] = { "ab/de/2.txt" };
+	int skip = 0;
+
+	cl_git_pass(git_revparse_single(&g_object, g_repo, "subtrees"));
+	g_opts.paths.strings = paths;
+	g_opts.paths.count = 1;
+	g_opts.progress_cb = cancel_during_scan;
+	g_opts.progress_payload = &skip;
+	g_opts.checkout_strategy |= GIT_CHECKOUT_DRY_RUN;
+
+	/* The single path is visited once by the diff and once by the planner. */
+	cl_git_fail_with(123, git_checkout_tree(g_repo, g_object, &g_opts));
+	skip = 1;
+	cl_git_fail_with(123, git_checkout_tree(g_repo, g_object, &g_opts));
+	cl_assert(!git_fs_path_exists("testrepo/ab"));
+}
+
+void test_checkout_tree__can_cancel_while_planning_workdir_removals(void)
+{
+	char *paths[] = { "untracked.txt" };
+	int skip = 0;
+
+	/* This path is in neither tree, so the diff has no entries. */
+	cl_git_mkfile("testrepo/untracked.txt", "untracked\n");
+	g_opts.paths.strings = paths;
+	g_opts.paths.count = 1;
+	g_opts.progress_cb = cancel_during_scan;
+	g_opts.progress_payload = &skip;
+	g_opts.checkout_strategy |= GIT_CHECKOUT_REMOVE_UNTRACKED | GIT_CHECKOUT_DRY_RUN;
+
+	cl_git_fail_with(123, git_checkout_head(g_repo, &g_opts));
+	cl_assert(git_fs_path_isfile("testrepo/untracked.txt"));
+}
+
+static int cancel_update(
+	const char *path, size_t completed, size_t total, void *payload)
+{
+	size_t *stop_after = payload;
+
+	if (!total)
+		return 0;
+
+	cl_assert_equal_i(2, total);
+	cl_assert_equal_i(completed == 0, path == NULL);
+
+	if (completed == *stop_after)
+		return completed ? 123 : GIT_EUSER;
+
+	return 0;
+}
+
+void test_checkout_tree__can_cancel_before_and_between_updates(void)
+{
+	char *paths[] = { "ab/de/" };
+	size_t stop_after = 0;
+	git_index *index;
+
+	cl_git_pass(git_revparse_single(&g_object, g_repo, "subtrees"));
+	g_opts.paths.strings = paths;
+	g_opts.paths.count = 1;
+	g_opts.progress_cb = cancel_update;
+	g_opts.progress_payload = &stop_after;
+
+	cl_git_fail_with(GIT_EUSER, git_checkout_tree(g_repo, g_object, &g_opts));
+	cl_assert(!git_fs_path_exists("testrepo/ab"));
+
+	stop_after = 1;
+	cl_git_fail_with(123, git_checkout_tree(g_repo, g_object, &g_opts));
+	cl_assert(git_fs_path_isfile("testrepo/ab/de/2.txt") !=
+		git_fs_path_isfile("testrepo/ab/de/fgh/1.txt"));
+
+	/* The first update is not rolled back, but the index is not written. */
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_read(index, true));
+	cl_assert(!git_index_get_bypath(index, "ab/de/2.txt", 0));
+	cl_assert(!git_index_get_bypath(index, "ab/de/fgh/1.txt", 0));
 	git_index_free(index);
 }
 
@@ -1289,19 +1383,20 @@ void test_checkout_tree__can_collect_perfdata(void)
 	git_object_free(obj);
 }
 
-static void update_attr_callback(
+static int update_attr_callback(
 	const char *path,
 	size_t completed_steps,
 	size_t total_steps,
 	void *payload)
 {
-	GIT_UNUSED(completed_steps);
 	GIT_UNUSED(total_steps);
 	GIT_UNUSED(payload);
 
-	if (path && strcmp(path, "ident1.txt") == 0)
+	if (completed_steps && !strcmp(path, "ident1.txt"))
 		cl_git_write2file("testrepo/.gitattributes",
 			"*.txt ident\n", 12, O_RDWR|O_CREAT, 0666);
+
+	return 0;
 }
 
 void test_checkout_tree__caches_attributes_during_checkout(void)

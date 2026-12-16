@@ -88,6 +88,29 @@ void test_reset_hard__resetting_reverts_modified_files(void)
 	git_str_dispose(&path);
 }
 
+static int cancel_checkout(
+	const char *path, size_t completed, size_t total, void *payload)
+{
+	GIT_UNUSED(path); GIT_UNUSED(total); GIT_UNUSED(payload);
+	return completed ? 42 : 0;
+}
+
+void test_reset_hard__cancel_checkout_does_not_move_head(void)
+{
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+	git_oid before, after;
+	int error;
+
+	opts.progress_cb = cancel_checkout;
+	cl_git_pass(git_reference_name_to_id(&before, repo, "HEAD"));
+	cl_git_pass(git_revparse_single(&target, repo, "HEAD~"));
+
+	error = git_reset(repo, target, GIT_RESET_HARD, &opts);
+	cl_git_pass(git_reference_name_to_id(&after, repo, "HEAD"));
+	cl_assert_equal_oid(&before, &after);
+	cl_assert_equal_i(42, error);
+}
+
 void test_reset_hard__cannot_reset_in_a_bare_repository(void)
 {
 	git_repository *bare;
