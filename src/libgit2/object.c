@@ -21,6 +21,12 @@
 
 bool git_object__strict_input_validation = true;
 
+/*
+ * Tags pointing to tags are rare; a longer chain than this means that
+ * the objects reference each other (e.g. a tag that targets itself).
+ */
+#define GIT_OBJECT_PEEL_MAX_DEPTH 1024
+
 size_t git_object__size(git_object_t type);
 
 typedef struct {
@@ -431,6 +437,7 @@ int git_object_peel(
 	git_object_t target_type)
 {
 	git_object *source, *deref = NULL;
+	size_t depth = 0;
 	int error;
 
 	GIT_ASSERT_ARG(object);
@@ -448,12 +455,15 @@ int git_object_peel(
 	if (git_object_type(object) == target_type)
 		return git_object_dup(peeled, (git_object *)object);
 
-	source = (git_object *)object;
+	/*
+	 * Keep our own reference to the source: when objects reference
+	 * each other, the lookup can return `object` itself.
+	 */
+	git_object_dup(&source, (git_object *)object);
 
 	while (!(error = dereference_object(&deref, source))) {
 
-		if (source != object)
-			git_object_free(source);
+		git_object_free(source);
 
 		if (git_object_type(deref) == target_type) {
 			*peeled = deref;
@@ -469,11 +479,14 @@ int git_object_peel(
 
 		source = deref;
 		deref = NULL;
+
+		if (++depth > GIT_OBJECT_PEEL_MAX_DEPTH) {
+			error = GIT_EPEEL;
+			break;
+		}
 	}
 
-	if (source != object)
-		git_object_free(source);
-
+	git_object_free(source);
 	git_object_free(deref);
 
 	if (error)
