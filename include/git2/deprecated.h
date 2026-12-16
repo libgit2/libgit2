@@ -829,10 +829,10 @@ GIT_EXTERN(int) git_index_add_frombuffer(
 #define GIT_OBJ_TAG GIT_OBJECT_TAG
 /** @deprecated this value is not public */
 #define GIT_OBJ__EXT2 5
-/** @deprecate use `GIT_OBJECT_OFS_DELTA` */
-#define GIT_OBJ_OFS_DELTA GIT_OBJECT_OFS_DELTA
-/** @deprecate use `GIT_OBJECT_REF_DELTA` */
-#define GIT_OBJ_REF_DELTA GIT_OBJECT_REF_DELTA
+/** @deprecate this value is not public */
+#define GIT_OBJ_OFS_DELTA 6
+/** @deprecate this value is not public */
+#define GIT_OBJ_REF_DELTA 7
 
 /**
  * Get the size in bytes for the structure which
