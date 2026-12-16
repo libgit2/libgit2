@@ -323,7 +323,7 @@ int git_signature__parse(git_signature *sig, const char **buffer_out,
 		const char *buffer_end, const char *header, char ender)
 {
 	const char *buffer = *buffer_out;
-	const char *email_start, *email_end;
+	const char *name_start, *email_start, *email_end;
 
 	memset(sig, 0, sizeof(git_signature));
 
@@ -340,15 +340,29 @@ int git_signature__parse(git_signature *sig, const char **buffer_out,
 		buffer += header_len;
 	}
 
-	email_start = git__memrchr(buffer, '<', buffer_end - buffer);
-	email_end = git__memrchr(buffer, '>', buffer_end - buffer);
+	/*
+	 * Take the first e-mail address, like git does, because old commits can
+	 * name several people: "A <a@example.com>, B <b@example.com>". Look for
+	 * it after any leading crud, because the name can be in angle brackets
+	 * as well: "<A> <a@example.com>".
+	 */
+	name_start = buffer;
+	while (name_start < buffer_end && is_crud((unsigned char)*name_start))
+		name_start++;
 
-	if (!email_start || !email_end || email_end <= email_start)
+	if (!(email_start = memchr(name_start, '<', buffer_end - name_start)))
+		email_start = git__memrchr(buffer, '<', buffer_end - buffer);
+
+	if (!email_start ||
+	    !(email_end = memchr(email_start, '>', buffer_end - email_start)))
 		return signature_parse_error("malformed e-mail");
 
 	email_start += 1;
 	sig->name = extract_trimmed(buffer, email_start - buffer - 1);
 	sig->email = extract_trimmed(email_start, email_end - email_start);
+
+	/* The time comes after the last address */
+	email_end = git__memrchr(email_end, '>', buffer_end - email_end);
 
 	/* Do we even have a time at the end of the signature? */
 	if (email_end + 2 < buffer_end) {
