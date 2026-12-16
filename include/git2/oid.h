@@ -26,7 +26,7 @@ typedef enum {
 } git_oid_t;
 
 /*
- * SHA1 is currently the only supported object ID type.
+ * SHA1 and SHA256 are currently supported.
  */
 
 /** SHA1 is currently libgit2's default oid type. */
