@@ -783,6 +783,16 @@ int git_attr_fnmatch__parse(
 		escaped = false;
 	}
 
+	/*
+	 * Nothing was consumed (e.g. a line that starts with a vertical tab
+	 * or form feed when spaces are allowed); skip the rest of the line so
+	 * that callers make progress.
+	 */
+	if (scan == *base) {
+		*base = git__next_line(scan);
+		return GIT_ENOTFOUND;
+	}
+
 	*base = scan;
 
 	if ((spec->length = scan - pattern) == 0)
