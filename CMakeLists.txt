@@ -65,6 +65,10 @@ endif()
 option(CMAKE_C_EXTENSIONS      "Whether compiler extensions are supported"             OFF)
 option(ENABLE_WERROR           "Enable compilation with -Werror"                       OFF)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	option(ENABLE_RELRO     "Enable full RELRO for the shared library"              ON)
+endif()
+
 if(UNIX)
 	option(ENABLE_REPRODUCIBLE_BUILDS "Enable reproducible builds"                 OFF)
 endif()
