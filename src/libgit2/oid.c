@@ -182,6 +182,12 @@ int git_oid_global_init(void)
 char *git_oid_tostr_s(const git_oid *oid)
 {
 	char *str;
+	size_t hexsize;
+
+	if (!(hexsize = git_oid_hexsize(git_oid_type(oid)))) {
+		oid_error_invalid("unknown type");
+		return NULL;
+	}
 
 	if ((str = git_tlsdata_get(thread_str_key)) == NULL) {
 		if ((str = git__malloc(GIT_OID_MAX_HEXSIZE + 1)) == NULL)
@@ -190,7 +196,7 @@ char *git_oid_tostr_s(const git_oid *oid)
 		git_tlsdata_set(thread_str_key, str);
 	}
 
-	git_oid_nfmt(str, git_oid_hexsize(git_oid_type(oid)) + 1, oid);
+	git_oid_nfmt(str, hexsize + 1, oid);
 	return str;
 }
 
