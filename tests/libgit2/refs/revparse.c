@@ -390,6 +390,83 @@ void test_refs_revparse__revwalk(void)
 	test_object("master^{/fo.rth}", "9fd738e8f7967c078dceed8190330fc8648ee56a");
 }
 
+void test_refs_revparse__scoped_message_braces(void)
+{
+	test_object("master^{/fo{1}urth}", "9fd738e8f7967c078dceed8190330fc8648ee56a");
+	test_object("master^{/fo{1,2}urth}^", "4a202b346bb0fb0db7eff3cffeb3c70babbd2045");
+	test_object("master^{/fo{1}urth}~0", "9fd738e8f7967c078dceed8190330fc8648ee56a");
+	test_object("master^{/fo{1}urth}^{tree}", "814889a078c031f61ed08ab5fa863aea9314344d");
+	test_object("master^{/fo{1}urth}^{/anot{1}h}", "5b5b025afb0b4c913b4c338a42934a3863bf3644");
+	test_object("master^{/fo{1}urth}:README", "a8233120f6ad708f843d861ce2b7228ec4e3dec6");
+	test_object("master@{0}^{/fo{1}urth}", "9fd738e8f7967c078dceed8190330fc8648ee56a");
+	test_object_and_ref("master^{/fo{1}urth}",
+		"9fd738e8f7967c078dceed8190330fc8648ee56a", NULL);
+	test_id("master^{/fo{1}urth}..master",
+		"9fd738e8f7967c078dceed8190330fc8648ee56a",
+		"a65fedf39aefe402d3bb6e24df4d4f5fe4547750", GIT_REVSPEC_RANGE);
+	test_id("master...master^{/fo{1}urth}",
+		"a65fedf39aefe402d3bb6e24df4d4f5fe4547750",
+		"9fd738e8f7967c078dceed8190330fc8648ee56a",
+		GIT_REVSPEC_RANGE | GIT_REVSPEC_MERGE_BASE);
+	assert_invalid_single_spec("master^{/fo{1}urth");
+	test_object("master^{/not{2}found}", NULL);
+}
+
+void test_refs_revparse__scoped_message_literal_braces(void)
+{
+	git_commit *parent;
+	git_tree *tree;
+	git_treebuilder *builder;
+	git_signature *sig;
+	git_object *resolved;
+	git_oid blob_id, subtree_id, tree_id, parent_id, commit_id;
+	char commit_hex[GIT_OID_SHA1_HEXSIZE + 1];
+	const char *blob_hex = "a8233120f6ad708f843d861ce2b7228ec4e3dec6";
+	git_str chain = GIT_STR_INIT;
+	size_t i;
+
+	cl_git_pass(git_oid_from_string(&blob_id, blob_hex, GIT_OID_SHA1));
+	cl_git_pass(git_oid_from_string(&parent_id,
+		"a65fedf39aefe402d3bb6e24df4d4f5fe4547750", GIT_OID_SHA1));
+	cl_git_pass(git_commit_lookup(&parent, g_repo, &parent_id));
+	cl_git_pass(git_treebuilder_new(&builder, g_repo, NULL));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, "message}", &blob_id, GIT_FILEMODE_BLOB));
+	cl_git_pass(git_treebuilder_write(&subtree_id, builder));
+	cl_git_pass(git_treebuilder_clear(builder));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, "literal^{", &subtree_id, GIT_FILEMODE_TREE));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, "tail}", &blob_id, GIT_FILEMODE_BLOB));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, "literal^{tree}", &blob_id, GIT_FILEMODE_BLOB));
+	cl_git_pass(git_treebuilder_write(&tree_id, builder));
+	cl_git_pass(git_tree_lookup(&tree, g_repo, &tree_id));
+	cl_git_pass(git_signature_new(&sig, "Joe", "joe@example.com", 1700000000, 0));
+	cl_git_pass(git_commit_create(&commit_id, g_repo, "refs/heads/scoped-braces", sig, sig,
+		NULL, "aa target } literal {brace} aa:colon", tree, 1, (const git_commit **)&parent));
+	git_oid_tostr(commit_hex, sizeof(commit_hex), &commit_id);
+
+	cl_git_pass(git_revparse_single(&resolved, g_repo, "scoped-braces^{/^a{2}}"));
+	cl_assert_equal_oid(&commit_id, git_object_id(resolved));
+	git_object_free(resolved);
+	test_object("scoped-braces^{/[}] literal}", commit_hex);
+	test_object("scoped-braces^{/\\} literal}", commit_hex);
+	test_object("scoped-braces^{/[{]brace[}]}", commit_hex);
+	test_object("scoped-braces^{/aa{1}:colon}", commit_hex);
+	test_object("scoped-braces^{/^a{2}}:tail}", blob_hex);
+	test_object("scoped-braces^{/^a{2}}:literal^{tree}", blob_hex);
+	test_object("scoped-braces^{/^a{2}}:literal^{/message}", blob_hex);
+	test_object("scoped-braces:literal^{/message}", blob_hex);
+
+	cl_git_pass(git_str_puts(&chain, "scoped-braces"));
+	for (i = 0; i < 12; i++)
+		cl_git_pass(git_str_puts(&chain, "^{/^a{2}}"));
+	test_object(git_str_cstr(&chain), commit_hex);
+
+	git_str_dispose(&chain);
+	git_signature_free(sig);
+	git_tree_free(tree);
+	git_treebuilder_free(builder);
+	git_commit_free(parent);
+}
+
 void test_refs_revparse__date(void)
 {
 	/*
