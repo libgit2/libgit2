@@ -984,6 +984,10 @@ int git_net_url_apply_redirect(
 	GIT_ASSERT(redirect_location);
 
 	if (redirect_location[0] == '/') {
+		if ((error = reject_control_chars(redirect_location,
+				strlen(redirect_location), "path")) < 0)
+			goto done;
+
 		git__free(url->path);
 
 		if ((url->path = git__strdup(redirect_location)) == NULL) {
