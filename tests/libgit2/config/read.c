@@ -292,6 +292,27 @@ void test_config_read__invalid_escape_sequence(void)
 	git_config_free(cfg);
 }
 
+void test_config_read__escaped_backslash_before_closing_quote(void)
+{
+	git_config *cfg;
+
+	cl_set_cleanup(&clean_test_config, NULL);
+	cl_git_mkfile("./testconfig",
+		"[header]\n"
+		"  key1 = \"value1\\\\\" ; comment\n"
+		"  key2 = \"value2\\\\\" \"with;semicolon\"\n");
+	cl_git_pass(git_config_open_ondisk(&cfg, "./testconfig"));
+
+	cl_git_pass(git_config_get_string_buf(&buf, cfg, "header.key1"));
+	cl_assert_equal_s("value1\\", buf.ptr);
+	git_buf_dispose(&buf);
+
+	cl_git_pass(git_config_get_string_buf(&buf, cfg, "header.key2"));
+	cl_assert_equal_s("value2\\ with;semicolon", buf.ptr);
+
+	git_config_free(cfg);
+}
+
 static int count_cfg_entries_and_compare_levels(
 	const git_config_entry *entry, void *payload)
 {
