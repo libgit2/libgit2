@@ -14,7 +14,12 @@
 static int ident_find_id(
 	const char **id_start, const char **id_end, const char *start, size_t len)
 {
-	const char *end = start + len, *found = NULL;
+	const char *end, *found = NULL;
+
+	if (len <= 3)
+		return GIT_ENOTFOUND;
+
+	end = start + len;
 
 	while (len > 3 && (found = memchr(start, '$', len)) != NULL) {
 		size_t remaining = (size_t)(end - found) - 1;
@@ -43,7 +48,8 @@ static int ident_insert_id(
 	git_str *to, const git_str *from, const git_filter_source *src)
 {
 	char oid[GIT_OID_MAX_HEXSIZE + 1];
-	const char *id_start, *id_end, *from_end = from->ptr + from->size;
+	const char *id_start, *id_end;
+	const char *from_ptr = git_str_cstr(from), *from_end = git_str_end(from);
 	size_t need_size;
 
 	/* replace $Id$ with blob id */
@@ -53,17 +59,17 @@ static int ident_insert_id(
 
 	git_oid_tostr(oid, sizeof(oid), git_filter_source_id(src));
 
-	if (ident_find_id(&id_start, &id_end, from->ptr, from->size) < 0)
+	if (ident_find_id(&id_start, &id_end, from_ptr, from->size) < 0)
 		return GIT_PASSTHROUGH;
 
-	need_size = (size_t)(id_start - from->ptr) +
+	need_size = (size_t)(id_start - from_ptr) +
 		5 /* "$Id: " */ + GIT_OID_MAX_HEXSIZE + 2 /* " $" */ +
 		(size_t)(from_end - id_end);
 
 	if (git_str_grow(to, need_size) < 0)
 		return -1;
 
-	git_str_set(to, from->ptr, (size_t)(id_start - from->ptr));
+	git_str_set(to, from_ptr, (size_t)(id_start - from_ptr));
 	git_str_put(to, "$Id: ", 5);
 	git_str_puts(to, oid);
 	git_str_put(to, " $", 2);
@@ -75,19 +81,20 @@ static int ident_insert_id(
 static int ident_remove_id(
 	git_str *to, const git_str *from)
 {
-	const char *id_start, *id_end, *from_end = from->ptr + from->size;
+	const char *id_start, *id_end;
+	const char *from_ptr = git_str_cstr(from), *from_end = git_str_end(from);
 	size_t need_size;
 
-	if (ident_find_id(&id_start, &id_end, from->ptr, from->size) < 0)
+	if (ident_find_id(&id_start, &id_end, from_ptr, from->size) < 0)
 		return GIT_PASSTHROUGH;
 
-	need_size = (size_t)(id_start - from->ptr) +
+	need_size = (size_t)(id_start - from_ptr) +
 		4 /* "$Id$" */ + (size_t)(from_end - id_end);
 
 	if (git_str_grow(to, need_size) < 0)
 		return -1;
 
-	git_str_set(to, from->ptr, (size_t)(id_start - from->ptr));
+	git_str_set(to, from_ptr, (size_t)(id_start - from_ptr));
 	git_str_put(to, "$Id$", 4);
 	git_str_put(to, id_end, (size_t)(from_end - id_end));
 
