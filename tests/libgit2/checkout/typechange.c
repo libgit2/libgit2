@@ -266,7 +266,7 @@ void test_checkout_typechange__checkout_with_conflicts(void)
 	opts.notify_flags =
 		GIT_CHECKOUT_NOTIFY_CONFLICT | GIT_CHECKOUT_NOTIFY_UNTRACKED;
 	opts.notify_cb = notify_counter;
-	opts.notify_payload = &cts;
+	opts.payload = &cts;
 
 	for (i = 0; g_typechange_oids[i] != NULL; ++i) {
 		cl_git_pass(git_revparse_single(&obj, g_repo, g_typechange_oids[i]));

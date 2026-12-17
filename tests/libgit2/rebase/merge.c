@@ -763,7 +763,7 @@ void test_rebase_merge__custom_checkout_options(void)
 	int called = 0;
 
 	checkout_options.progress_cb = rebase_checkout_progress_cb;
-	checkout_options.progress_payload = &called;
+	checkout_options.payload = &called;
 
 	memcpy(&rebase_options.checkout_options, &checkout_options,
 		sizeof(git_checkout_options));

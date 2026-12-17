@@ -350,7 +350,7 @@ void test_stash_apply__executes_notify_cb(void)
 
 	opts.checkout_options.notify_cb = checkout_notify;
 	opts.checkout_options.notify_flags = GIT_CHECKOUT_NOTIFY_ALL;
-	opts.checkout_options.notify_payload = &seen_paths;
+	opts.checkout_options.payload = &seen_paths;
 
 	cl_git_pass(git_stash_apply(repo, 0, &opts));
 

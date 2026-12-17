@@ -263,7 +263,7 @@ void test_online_clone__can_checkout_a_cloned_repo(void)
 		  fetch_progress_cb_was_called = false;
 
 	g_options.checkout_opts.progress_cb = &checkout_progress;
-	g_options.checkout_opts.progress_payload = &checkout_progress_cb_was_called;
+	g_options.checkout_opts.payload = &checkout_progress_cb_was_called;
 	g_options.fetch_opts.callbacks.transfer_progress = &fetch_progress;
 	g_options.fetch_opts.callbacks.payload = &fetch_progress_cb_was_called;
 
