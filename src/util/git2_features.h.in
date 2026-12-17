@@ -76,6 +76,8 @@
 #cmakedefine GIT_AUTH_NEGOTIATE_GSSAPI 1
 #cmakedefine GIT_AUTH_NEGOTIATE_SSPI 1
 
+#cmakedefine GIT_LFS 1
+
 /* Platform details */
 
 #cmakedefine GIT_ARCH_64 1
