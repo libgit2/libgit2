@@ -113,6 +113,25 @@ void test_pack_indexer__out_of_order(void)
 	git_indexer_free(idx);
 }
 
+void test_pack_indexer__failed_pack_rename_does_not_publish_index(void)
+{
+	git_indexer *idx = NULL;
+	git_indexer_progress stats = { 0 };
+	const char *pack = "pack-de7daae41987588061099a33ca7a31926fae6675.pack";
+	const char *index = "pack-de7daae41987588061099a33ca7a31926fae6675.idx";
+
+	/* Block the pack rename without interfering with the index path. */
+	cl_must_pass(p_mkdir(pack, 0777));
+	cl_git_pass(git_indexer_new(&idx, ".", NULL));
+	cl_git_pass(git_indexer_append(
+		idx, out_of_order_pack, out_of_order_pack_len, &stats));
+	cl_git_fail(git_indexer_commit(idx, &stats));
+	git_indexer_free(idx);
+
+	cl_assert(!git_fs_path_exists(index));
+	cl_must_pass(p_rmdir(pack));
+}
+
 void test_pack_indexer__missing_trailer(void)
 {
 	git_indexer *idx = 0;
