@@ -170,7 +170,7 @@ int cmd_clone(int argc, char **argv)
 
 	if (depth && branch) {
 		clone_opts.remote_cb = create_remote_cb;
-		clone_opts.remote_cb_payload = branch;
+		clone_opts.payload = branch;
 	}
 
 	if (!checkout)

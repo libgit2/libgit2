@@ -1132,7 +1132,7 @@ void test_online_clone__proxy_http_host_port_in_config(void)
 	g_options.fetch_opts.proxy_opts.type = GIT_PROXY_AUTO;
 	g_options.fetch_opts.proxy_opts.credentials = proxy_cred_cb;
 	g_options.repository_cb = repository_create_with_proxy;
-	g_options.repository_cb_payload = _remote_proxy_host;
+	g_options.payload = _remote_proxy_host;
 
 	called_proxy_creds = 0;
 	cl_git_pass(git_clone(&g_repo, "https://github.com/libgit2/TestGitRepository", "./foo", &g_options));

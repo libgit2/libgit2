@@ -1035,9 +1035,8 @@ int git_submodule_clone(git_repository **out, git_submodule *submodule, const gi
 	memcpy(&opts.checkout_opts, &sub_opts.checkout_opts, sizeof(sub_opts.checkout_opts));
 	memcpy(&opts.fetch_opts, &sub_opts.fetch_opts, sizeof(sub_opts.fetch_opts));
 	opts.repository_cb = clone_return_repo;
-	opts.repository_cb_payload = submodule;
 	opts.remote_cb = clone_return_origin;
-	opts.remote_cb_payload = submodule;
+	opts.payload = submodule;
 
 	error = git_repository_workdir_path(&rel_path, git_submodule_owner(submodule), git_submodule_path(submodule));
 	if (error < 0)
@@ -1484,7 +1483,7 @@ int git_submodule_update(git_submodule *sm, int init, git_submodule_update_optio
 		/** submodule is initialized - now clone it **/
 		/* override repo creation */
 		clone_options.repository_cb = git_submodule_update_repo_init_cb;
-		clone_options.repository_cb_payload = sm;
+		clone_options.payload = sm;
 
 		/*
 		 * Do not perform checkout as part of clone, instead we
