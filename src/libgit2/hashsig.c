@@ -174,13 +174,18 @@ static int hashsig_add_hashes(
 		for (len = 0; scan < end && len < HASHSIG_MAX_RUN; ) {
 			ch = *scan;
 
-			if (use_ignores)
-				for (; scan < end && git__isspace_nonlf(ch); ch = *scan)
-					++scan;
-			else if (sig->opt &
-					 (GIT_HASHSIG_IGNORE_WHITESPACE | GIT_HASHSIG_SMART_WHITESPACE))
-				for (; scan < end && ch == '\r'; ch = *scan)
-					++scan;
+			if (use_ignores) {
+				while (scan < end && git__isspace_nonlf(ch)) {
+					if (++scan < end)
+						ch = *scan;
+				}
+			} else if (sig->opt &
+					 (GIT_HASHSIG_IGNORE_WHITESPACE | GIT_HASHSIG_SMART_WHITESPACE)) {
+				while (scan < end && ch == '\r') {
+					if (++scan < end)
+						ch = *scan;
+				}
+			}
 
 			/* peek at next character to decide what to do next */
 			if (sig->opt & GIT_HASHSIG_SMART_WHITESPACE)
