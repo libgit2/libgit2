@@ -856,7 +856,7 @@ static int config_file_read_buffer(
 	git_config_parser reader;
 	int error;
 
-	if (depth >= MAX_INCLUDE_DEPTH) {
+	if (depth > MAX_INCLUDE_DEPTH) {
 		git_error_set(GIT_ERROR_CONFIG, "maximum config include depth reached");
 		return -1;
 	}
