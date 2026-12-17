@@ -1,4 +1,5 @@
 #include "clar_libgit2.h"
+#include "clar_libgit2_alloc.h"
 #include "refspec.h"
 #include "remote.h"
 
@@ -188,4 +189,23 @@ void test_network_refspecs__parse_free(void)
 
 	cl_assert(spec != NULL);
 	git_refspec_free(spec);
+}
+
+void test_network_refspecs__parse_oom(void)
+{
+	git_refspec *spec = NULL;
+	int i, error;
+
+	for (i = 0; i < 8; i++) {
+		spec = NULL;
+		cl_alloc_fail_at(i);
+		error = git_refspec_parse(&spec, "refs/heads/*:refs/remotes/origin/*", 1);
+		cl_alloc_reset();
+
+		if (error == 0) {
+			git_refspec_free(spec);
+			break;
+		}
+		cl_assert_equal_p(NULL, spec);
+	}
 }
