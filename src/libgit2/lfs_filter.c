@@ -909,6 +909,7 @@ static int lfs_insert_id(
 		git_error_set(GIT_ERROR_FILTER,
 		        "lfs: invalid pointer file for '%s': missing oid",
 		        path ? path : "(unknown)");
+		error = -1;
 		goto on_error;
 	}
 
@@ -921,6 +922,7 @@ static int lfs_insert_id(
 		git_error_set(GIT_ERROR_FILTER,
 		        "lfs: invalid pointer file for '%s': missing size",
 		        path ? path : "(unknown)");
+		error = -1;
 		goto on_error;
 	}
 
@@ -930,6 +932,7 @@ static int lfs_insert_id(
 		lfs_log_error(
 		        "\n[ERROR] failure, cannot get repository path: %s\n",
 		        path);
+		error = -1;
 		goto on_error;
 	}
 
