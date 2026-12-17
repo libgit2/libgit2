@@ -387,7 +387,7 @@ void test_stash_apply__calls_progress_cb(void)
 	git_stash_apply_progress_t progress = GIT_STASH_APPLY_PROGRESS_NONE;
 
 	opts.progress_cb = progress_cb;
-	opts.progress_payload = &progress;
+	opts.payload = &progress;
 
 	cl_git_pass(git_stash_apply(repo, 0, &opts));
 	cl_assert_equal_i(progress, GIT_STASH_APPLY_PROGRESS_DONE);
