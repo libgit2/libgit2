@@ -769,7 +769,7 @@ static int refdb_reftable_iterator_new(git_reference_iterator **out,
 			it->glob = git_str_detach(&pattern);
 		}
 
-		needle = git__strndup(glob, glob - pos);
+		needle = git__strndup(glob, pos - glob);
 	} else {
 		it->glob = git__strdup("refs/*");
 		needle = git__strdup("refs/");
