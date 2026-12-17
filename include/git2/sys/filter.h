@@ -80,6 +80,35 @@ GIT_EXTERN(void) git_lfs_cancel_set(int value);
 GIT_EXTERN(int) git_lfs_cancel_get(void);
 
 /**
+ * Supply HTTP Basic auth credentials for the Git LFS batch API and object
+ * transfer requests performed by the built-in "lfs" filter.
+ *
+ * These requests are made over a dedicated cURL connection that does not
+ * go through libgit2's transport layer, so they are not reached by a
+ * `git_remote_callbacks` credentials callback configured on a clone or
+ * fetch. Use this function instead to authenticate against a private or
+ * gated LFS remote (for example, passing an access token as both
+ * `username` and `password`).
+ *
+ * The credentials apply process-wide to all subsequent LFS filter
+ * requests until changed or cleared with `git_lfs_credentials_clear`.
+ *
+ * Only available when libgit2 is built with the LFS feature (`USE_LFS`).
+ *
+ * @param username the username to authenticate with
+ * @param password the password to authenticate with
+ */
+GIT_EXTERN(void) git_lfs_credentials_set(const char *username, const char *password);
+
+/**
+ * Remove any credentials previously supplied with
+ * `git_lfs_credentials_set`.
+ *
+ * Only available when libgit2 is built with the LFS feature (`USE_LFS`).
+ */
+GIT_EXTERN(void) git_lfs_credentials_clear(void);
+
+/**
  * Create a new empty filter list
  *
  * Normally you won't use this because `git_filter_list_load` will create

@@ -59,6 +59,52 @@ int git_lfs_cancel_get(void)
 	return git_atomic32_get(&g_lfs_cancel_requested);
 }
 
+/*
+ * Credentials.
+ *
+ * The LFS batch API and object transfer requests performed by this filter
+ * use a dedicated cURL connection that does not go through libgit2's
+ * transport layer, so they are never reached by a `git_remote_callbacks`
+ * credentials callback configured on a clone/fetch. The embedding
+ * application may call git_lfs_credentials_set() to supply HTTP Basic
+ * auth credentials (e.g. a bearer token used as both username and
+ * password) for these requests. Call git_lfs_credentials_clear() to
+ * remove previously-set credentials.
+ */
+#define LFS_CREDENTIALS_MAX_LEN 4096
+static git_mutex g_lfs_credentials_lock;
+static char g_lfs_credentials_username[LFS_CREDENTIALS_MAX_LEN];
+static char g_lfs_credentials_password[LFS_CREDENTIALS_MAX_LEN];
+static bool g_lfs_credentials_set;
+
+static void lfs_credentials_copy(char *dst, size_t dst_len, const char *src)
+{
+	if (!src) {
+		dst[0] = '\0';
+		return;
+	}
+	strncpy(dst, src, dst_len - 1);
+	dst[dst_len - 1] = '\0';
+}
+
+void git_lfs_credentials_set(const char *username, const char *password)
+{
+	git_mutex_lock(&g_lfs_credentials_lock);
+	lfs_credentials_copy(
+	        g_lfs_credentials_username, sizeof(g_lfs_credentials_username),
+	        username);
+	lfs_credentials_copy(
+	        g_lfs_credentials_password, sizeof(g_lfs_credentials_password),
+	        password);
+	g_lfs_credentials_set = (username != NULL);
+	git_mutex_unlock(&g_lfs_credentials_lock);
+}
+
+void git_lfs_credentials_clear(void)
+{
+	git_lfs_credentials_set(NULL, NULL);
+}
+
 #define LFS_RESUME_ATTEMPTS_DEFAULT 5
 #define LFS_RESUME_INTERVAL_DEFAULT_SECONDS 10
 
@@ -241,6 +287,8 @@ static void lfs_resume_env_init(void)
 	curl_global_init(CURL_GLOBAL_ALL);
 	/* register cleanup once */
 	atexit(curl_global_cleanup);
+
+	git_mutex_init(&g_lfs_credentials_lock);
 
 	parse_env_nonneg_int(
 	        "GIT_LFS_RESUME_ATTEMPTS", LFS_RESUME_ATTEMPTS_DEFAULT, 0,
@@ -1140,6 +1188,37 @@ static size_t write_callback(void *ptr, size_t size, size_t nmemb, void *userp)
 	}
 
 /*
+ * lfs_apply_credentials
+ * -----------------------
+ * Applies HTTP Basic auth credentials previously supplied via
+ * git_lfs_credentials_set(), if any, to the given cURL handle. No-op if
+ * no credentials have been configured.
+ */
+static CURLcode lfs_apply_credentials(CURL *curl)
+{
+	CURLcode status = CURLE_OK;
+	char username[LFS_CREDENTIALS_MAX_LEN];
+	char password[LFS_CREDENTIALS_MAX_LEN];
+	bool have_credentials;
+
+	git_mutex_lock(&g_lfs_credentials_lock);
+	have_credentials = g_lfs_credentials_set;
+	if (have_credentials) {
+		memcpy(username, g_lfs_credentials_username, sizeof(username));
+		memcpy(password, g_lfs_credentials_password, sizeof(password));
+	}
+	git_mutex_unlock(&g_lfs_credentials_lock);
+
+	if (!have_credentials)
+		return CURLE_OK;
+
+	CURL_SETOPT(curl_easy_setopt(curl, CURLOPT_HTTPAUTH, CURLAUTH_BASIC));
+	CURL_SETOPT(curl_easy_setopt(curl, CURLOPT_USERNAME, username));
+	CURL_SETOPT(curl_easy_setopt(curl, CURLOPT_PASSWORD, password));
+	return status;
+}
+
+/*
  * print_curl_error_details
  * -------------------------
  * Prints transport/TLS context for easier debugging of cURL failures.
@@ -1509,6 +1588,7 @@ static void lfs_upload_object(struct lfs_attrs *la)
 	CURL_SETOPT(curl_easy_setopt(
 	        info_curl, CURLOPT_ERRORBUFFER, info_error_buffer));
 	CURL_SETOPT(curl_easy_setopt(info_curl, CURLOPT_URL, lfs_info_url.ptr));
+	CURL_SETOPT(lfs_apply_credentials(info_curl));
 	CURL_SETOPT(curl_easy_setopt(
 	        info_curl, CURLOPT_POSTFIELDS, lfs_info_data.ptr));
 	CURL_SETOPT(curl_easy_setopt(
@@ -1573,6 +1653,7 @@ static void lfs_upload_object(struct lfs_attrs *la)
 	CURL_SETOPT(curl_easy_setopt(
 	        up_curl, CURLOPT_ERRORBUFFER, upload_error_buffer));
 	CURL_SETOPT(curl_easy_setopt(up_curl, CURLOPT_URL, res_str.ptr));
+	CURL_SETOPT(lfs_apply_credentials(up_curl));
 	CURL_SETOPT(curl_easy_setopt(up_curl, CURLOPT_HTTPHEADER, upload_headers));
 	CURL_SETOPT(curl_easy_setopt(up_curl, CURLOPT_UPLOAD, 1L));
 	CURL_SETOPT(curl_easy_setopt(up_curl, CURLOPT_READFUNCTION, lfs_read_callback));
@@ -1730,6 +1811,7 @@ static void lfs_transfer(git_filter *self, void *payload)
 	CURL_SETOPT(curl_easy_setopt(
 	        info_curl, CURLOPT_ERRORBUFFER, info_error_buffer));
 	CURL_SETOPT(curl_easy_setopt(info_curl, CURLOPT_URL, lfs_info_url.ptr));
+	CURL_SETOPT(lfs_apply_credentials(info_curl));
 	/* Add cURL resiliency */
 	/* unlimited data */
 	CURL_SETOPT(curl_easy_setopt(info_curl, CURLOPT_CONNECTTIMEOUT, 30L));
