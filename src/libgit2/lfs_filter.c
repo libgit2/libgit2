@@ -1,18 +1,18 @@
 /*
-/ Copyright 2025 Intel Corporation
-/
-/ Licensed under the Apache License, Version 2.0 (the "License");
-/ you may not use this file except in compliance with the License.
-/ You may obtain a copy of the License at
-/
-/     http://www.apache.org/licenses/LICENSE-2.0
-/
-/ Unless required by applicable law or agreed to in writing, software
-/ distributed under the License is distributed on an "AS IS" BASIS,
-/ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-/ See the License for the specific language governing permissions and
-/ limitations under the License.
-*/
+ * Copyright 2025 Intel Corporation
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
 
 #include <ctype.h>
 #include <curl/curl.h>
@@ -39,38 +39,22 @@
 #include "time.h"
 #include "ctype_compat.h"
 
-#if defined(__GNUC__) || defined(__clang__)
-/* Optional host-provided cancellation probe.
- * If not defined by the embedding process, this stays NULL (weak symbol).
- */
-extern int git_lfs_shutdown_requested(void) __attribute__((weak));
-#endif
-
 /*
- * Exported cancel accessors.
- * The embedding process may set the cancellation state to non-zero at any
- * time to abort all ongoing or future LFS downloads in this process.
- * Resetting it to 0 before a new clone allows reuse.
+ * Cancellation.
+ *
+ * The embedding application may call git_lfs_cancel_set(1) at any time to
+ * abort all ongoing or future LFS batch requests, object transfers, and
+ * retry waits in this process. Calling git_lfs_cancel_set(0) clears the
+ * request, allowing the mechanism to be reused for a subsequent operation.
  */
-#if defined(_WIN32)
-#define GIT_LFS_CANCEL_EXPORT __declspec(dllexport)
-#elif defined(__GNUC__) || defined(__clang__)
-#define GIT_LFS_CANCEL_EXPORT __attribute__((visibility("default")))
-#else
-#define GIT_LFS_CANCEL_EXPORT
-#endif
-
-GIT_LFS_CANCEL_EXPORT void git_lfs_cancel_set(int value);
-GIT_LFS_CANCEL_EXPORT int git_lfs_cancel_get(void);
-
 static git_atomic32 g_lfs_cancel_requested;
 
-GIT_LFS_CANCEL_EXPORT void git_lfs_cancel_set(int value)
+void git_lfs_cancel_set(int value)
 {
 	git_atomic32_set(&g_lfs_cancel_requested, value);
 }
 
-GIT_LFS_CANCEL_EXPORT int git_lfs_cancel_get(void)
+int git_lfs_cancel_get(void)
 {
 	return git_atomic32_get(&g_lfs_cancel_requested);
 }
@@ -82,109 +66,21 @@ GIT_LFS_CANCEL_EXPORT int git_lfs_cancel_get(void)
 static int g_lfs_resume_attempts = 5;
 static unsigned int g_lfs_resume_interval_secs = 10;
 
-struct lfs_log_state {
-	char path[4096];
-	bool truncated;
-};
-
 static void lfs_log_error(const char *fmt, ...);
 
 static int lfs_shutdown_requested(void)
 {
-	/* Check the exported global flag first – reliably set from the host
-	 * without requiring symbol interposition (-rdynamic). */
-	if (git_lfs_cancel_get())
-		return 1;
-#if defined(__GNUC__) || defined(__clang__)
-	/* Fallback: weak symbol provided by the host executable. */
-	if (git_lfs_shutdown_requested)
-		return git_lfs_shutdown_requested() != 0;
-#endif
-	return 0;
-}
-
-/*
- * lfs_log_set_path
- * -----------------
- * Sets the path for lfs_error.txt using the repository workdir.
- * workdir must end with a path separator (as returned by
- * git_repository_workdir).
- *
- * The log file is NOT created here. It will be created on the first
- * error message for the current workdir.
- */
-static void lfs_log_set_path(struct lfs_log_state *log_state, const char *workdir)
-{
-	int error;
-	char new_path[4096];
-
-	if (!log_state)
-		return;
-
-	if (!workdir || !*workdir) {
-		log_state->path[0] = '\0';
-		log_state->truncated = false;
-		return;
-	}
-
-	error = snprintf(new_path, sizeof(new_path), "%slfs_error.txt", workdir);
-	if (error < 0 || (size_t)error >= sizeof(new_path)) {
-		log_state->path[0] = '\0';
-		log_state->truncated = false;
-		lfs_log_error(
-		        "[WARN] lfs_error.txt path too long; file logging disabled\n");
-		return;
-	}
-
-	/* If the path changed (new clone/operation), mark for truncation on
-	 * next error so errors from previous runs don't appear. */
-	if (strcmp(new_path, log_state->path) != 0) {
-		memcpy(log_state->path, new_path, strlen(new_path) + 1);
-		log_state->truncated = false;
-	}
+	return git_lfs_cancel_get() != 0;
 }
 
 /*
  * lfs_log_vwrite
  * --------------
- * Writes a formatted error message to stderr and, if a log path has been
- * set via lfs_log_set_path(), also appends the message to lfs_error.txt
- * in the repository root directory.
- *
- * The log file is created only when this function is first called for a
- * given workdir. If no errors occur, the file is never created.
+ * Writes a formatted error message to stderr.
  */
-static void lfs_log_vwrite(
-	struct lfs_log_state *log_state,
-	const char *fmt,
-	va_list ap)
+static void lfs_log_vwrite(const char *fmt, va_list ap)
 {
-	va_list ap_copy;
-	FILE *f;
-
-	va_copy(ap_copy, ap);
-	vfprintf(stderr, fmt, ap_copy);
-	va_end(ap_copy);
-
-	if (log_state && log_state->path[0] != '\0') {
-		/* On first error for this workdir, truncate the file to clear
-		 * any errors from previous operations */
-		if (!log_state->truncated) {
-			f = fopen(log_state->path, "w");
-			if (f)
-				fclose(f);
-			log_state->truncated = true;
-		}
-
-		/* Append this error message */
-		f = fopen(log_state->path, "a");
-		if (f) {
-			va_copy(ap_copy, ap);
-			vfprintf(f, fmt, ap_copy);
-			va_end(ap_copy);
-			fclose(f);
-		}
-	}
+	vfprintf(stderr, fmt, ap);
 }
 
 static void lfs_log_error(const char *fmt, ...)
@@ -192,19 +88,7 @@ static void lfs_log_error(const char *fmt, ...)
 	va_list ap;
 
 	va_start(ap, fmt);
-	lfs_log_vwrite(NULL, fmt, ap);
-	va_end(ap);
-}
-
-static void lfs_log_error_with_state(
-	struct lfs_log_state *log_state,
-	const char *fmt,
-	...)
-{
-	va_list ap;
-
-	va_start(ap, fmt);
-	lfs_log_vwrite(log_state, fmt, ap);
+	lfs_log_vwrite(fmt, ap);
 	va_end(ap);
 }
 
@@ -428,7 +312,6 @@ typedef struct lfs_attrs {
 	char *lfs_size;
 	char *url;
 	bool is_download;
-	struct lfs_log_state log_state;
 } lfs_attrs;
 
 /*
@@ -1099,12 +982,6 @@ static int lfs_stream(
 	        out, self, lfs_apply, NULL, payload, src, next);
 }
 
-struct progress_data {
-	time_t started_download;
-	time_t last_print_time;
-	bool fullDownloadPrinted;
-};
-
 struct memory {
 	char *response;
 	size_t size;
@@ -1115,134 +992,29 @@ struct FtpFile {
 	FILE *stream;
 	uint64_t expected_size;
 	uint64_t written_size;
-	struct lfs_log_state *log_state;
 };
 
-static const char *sizeUnits[] = { "B", "KB", "MB", "GB", "TB", NULL };
 /*
- * print_download_speed_info
- * --------------------------
- * Prints download speed in human-readable units.
- *
- * Parameters:
- *   received_size - Bytes downloaded.
- *   elapsed_time  - Seconds elapsed.
+ * lfs_xferinfo_callback
+ * -----------------------
+ * cURL transfer-progress callback used solely to allow cancellation to
+ * take effect promptly during an in-progress batch request or object
+ * transfer, without waiting for it to complete.
  */
-static void print_download_speed_info(size_t received_size, size_t elapsed_time)
-{
-	double recv_len = (double)received_size;
-	uint64_t elapsed = (uint64_t)elapsed_time;
-	double rate;
-	size_t rate_unit_idx = 0;
-
-	rate = elapsed ? recv_len / elapsed : received_size;
-	while (rate > 1000 && sizeUnits[rate_unit_idx + 1]) {
-		rate /= 1000.0;
-		rate_unit_idx++;
-	}
-
-	printf(" [%.2f %s/s] ", rate, sizeUnits[rate_unit_idx]);
-}
-
-/*
- * print_progress
- * ---------------
- * Renders a progress bar with percentage, size, and transfer speed.
- */
-static void
-print_progress(size_t count, size_t max, bool first_run, size_t elapsed_time)
-{
-	double progress;
-	int i, bar_length, bar_width;
-	size_t totalSizeUnitId;
-	double totalSize;
-	if (max == 0) {
-		/* Print received bytes + rate without percentage bar */
-		printf("\rProgress: [unknown size] ");
-		print_download_speed_info(count, elapsed_time);
-		fflush(stdout);
-		return;
-	}
-
-	progress = (double)count / max;
-	if (!first_run && progress < 0.01 && count > 0)
-		return;
-
-	bar_width = 50;
-	/* Clamp: a server reporting more bytes than dltotal must not overflow bar_width. */
-	bar_length = (progress >= 1.0) ? bar_width : (int)(progress * bar_width);
-
-	printf("\rProgress: [");
-	for (i = 0; i < bar_length; ++i) {
-		printf("#");
-	}
-	for (i = bar_length; i < bar_width; ++i) {
-		printf(" ");
-	}
-	totalSizeUnitId = 0;
-	totalSize = max;
-	while (totalSize > 1000 && sizeUnits[totalSizeUnitId + 1]) {
-		totalSize /= 1000.0;
-		totalSizeUnitId++;
-	}
-	printf("] %.2f%% of %.2f %s", progress * 100, totalSize,
-	       sizeUnits[totalSizeUnitId]);
-	print_download_speed_info(count, elapsed_time);
-	if (progress == 1.0)
-		printf("\n");
-	fflush(stdout);
-}
-
-/*
- * progress_callback
- * ------------------
- * cURL progress callback wrapper to throttle progress prints.
- */
-static int progress_callback(
+static int lfs_xferinfo_callback(
         void *clientp,
         curl_off_t dltotal,
         curl_off_t dlnow,
         curl_off_t ultotal,
         curl_off_t ulnow)
 {
-	struct progress_data *pcs = (struct progress_data *)clientp;
-	time_t currentTime = time(NULL);
-	bool shouldPrintDueToTime = false;
-	if (lfs_shutdown_requested())
-		return 1; /* CURLE_ABORTED_BY_CALLBACK */
-
-	GIT_UNUSED(ulnow);
+	GIT_UNUSED(clientp);
+	GIT_UNUSED(dltotal);
+	GIT_UNUSED(dlnow);
 	GIT_UNUSED(ultotal);
-	if (dlnow == 0) {
-		pcs->started_download = time(NULL);
-		pcs->last_print_time = time(NULL);
-	}
+	GIT_UNUSED(ulnow);
 
-	shouldPrintDueToTime = (currentTime - pcs->last_print_time >= 1);
-	if ((dltotal == dlnow) && dltotal < 10000) {
-		/* Usually with first messages we don't get the full size and we
-		   don't want to print progress bar so we assume that until
-		   dltotal is less than 1000 we don't have full size otherwise
-		   we would print 100% progress bar */
-		return 0;
-	}
-	/* called multiple times, so we want to print progress bar only once
-	 * reached 100% */
-	if (pcs->fullDownloadPrinted) {
-		return 0;
-	}
-	if (!shouldPrintDueToTime && (dltotal != dlnow)) {
-		/* we dont want to skip printing progress bar for the 100% but
-		   we don't want to spam stdout either */
-		return 0;
-	}
-	pcs->fullDownloadPrinted = (dltotal == dlnow);
-	pcs->last_print_time = currentTime;
-	print_progress(
-	        dlnow, dltotal, (dlnow == 0),
-	        currentTime - pcs->started_download);
-	fflush(stdout);
-	return 0;
+	return lfs_shutdown_requested() ? 1 : 0; /* CURLE_ABORTED_BY_CALLBACK */
 }
 
 /*
@@ -1269,8 +1041,7 @@ file_write_callback(void *buffer, size_t size, size_t nmemb, void *stream)
 		/* open file for writing */
 		out->stream = fopen(out->filename, "wb");
 		if (!out->stream) {
-			lfs_log_error_with_state(
-			        out->log_state,
+			lfs_log_error(
 			        "\n[ERROR] failure, cannot open file to write: %s\n",
 			        out->filename);
 			return 0; /* failure, cannot open file to write */
@@ -1280,8 +1051,7 @@ file_write_callback(void *buffer, size_t size, size_t nmemb, void *stream)
 
 	if (out->expected_size > 0) {
 		if (out->written_size >= out->expected_size) {
-			lfs_log_error_with_state(
-			        out->log_state,
+			lfs_log_error(
 			        "\n[ERROR] refusing extra download bytes for %s (expected=%" PRIu64
 			        ")\n",
 			        out->filename, out->expected_size);
@@ -1290,8 +1060,7 @@ file_write_callback(void *buffer, size_t size, size_t nmemb, void *stream)
 
 		if ((uint64_t)realsize >
 		    (out->expected_size - out->written_size)) {
-			lfs_log_error_with_state(
-			        out->log_state,
+			lfs_log_error(
 			        "\n[ERROR] server sent more data than expected for %s (expected=%" PRIu64
 			        ")\n",
 			        out->filename, out->expected_size);
@@ -1306,8 +1075,7 @@ file_write_callback(void *buffer, size_t size, size_t nmemb, void *stream)
 		return 0;
 
 	if (to_write != realsize) {
-		lfs_log_error_with_state(
-		        out->log_state,
+		lfs_log_error(
 		        "\n[WARN] server sent more data than expected for %s (expected=%" PRIu64
 		        ")\n",
 		        out->filename, out->expected_size);
@@ -1323,8 +1091,7 @@ static CURLcode ftpfile_validate_final_size(struct FtpFile *ftpfile)
 		return CURLE_OK;
 
 	if (ftpfile->written_size != ftpfile->expected_size) {
-		lfs_log_error_with_state(
-		        ftpfile->log_state,
+		lfs_log_error(
 		        "\n[ERROR] downloaded size mismatch for %s (got=%" PRIu64
 		        ", expected=%" PRIu64 ")\n",
 		        ftpfile->filename, ftpfile->written_size,
@@ -1358,41 +1125,10 @@ static size_t write_callback(void *ptr, size_t size, size_t nmemb, void *userp)
 	return realsize;
 }
 
-/*
- * print_download_info
- * --------------------
- * Prints human-readable file size before downloading.
- */
-static void print_download_info(const char *filename, size_t bytes)
-{
-	double recv_len = (double)bytes;
-	size_t recv_unit_idx = 0;
-	while (recv_len > 1000 && sizeUnits[recv_unit_idx + 1]) {
-		recv_len /= 1000.0;
-		recv_unit_idx++;
-	}
-	printf("\nDownloading lfs size: %.2f %s file: %s\n", recv_len,
-	       sizeUnits[recv_unit_idx], filename);
-}
-
 #define CURL_SETOPT(setopt)       \
 	if (status == CURLE_OK) { \
 		status = setopt;  \
 	}
-
-static CURLcode configure_hf_token_auth(CURL *curl)
-{
-	const char *hf_token = getenv("HF_TOKEN");
-	CURLcode status = CURLE_OK;
-
-	if (!curl || !hf_token || !*hf_token)
-		return CURLE_OK;
-
-	CURL_SETOPT(curl_easy_setopt(curl, CURLOPT_HTTPAUTH, CURLAUTH_BASIC));
-	CURL_SETOPT(curl_easy_setopt(curl, CURLOPT_USERNAME, hf_token));
-	CURL_SETOPT(curl_easy_setopt(curl, CURLOPT_PASSWORD, hf_token));
-	return status;
-}
 
 /*
  * print_curl_error_details
@@ -1400,7 +1136,6 @@ static CURLcode configure_hf_token_auth(CURL *curl)
  * Prints transport/TLS context for easier debugging of cURL failures.
  */
 static void print_curl_error_details(
-		struct lfs_log_state *log_state,
 		CURL *curl,
 		CURLcode res,
 		const char *phase,
@@ -1430,11 +1165,11 @@ static void print_curl_error_details(
 	(void)curl_easy_getinfo(
 			curl, CURLINFO_SSL_VERIFYRESULT, &ssl_verify_result);
 
-	lfs_log_error_with_state(log_state, "[ERROR] LFS %s failed: %s\n", phase,
+	lfs_log_error("[ERROR] LFS %s failed: %s\n", phase,
 	        curl_easy_strerror(res));
 
 	if (error_buffer && *error_buffer)
-		lfs_log_error_with_state(log_state, "[ERROR] cURL detail: %s\n", error_buffer);
+		lfs_log_error("[ERROR] cURL detail: %s\n", error_buffer);
 
 	if (url && *url) {
 		if (git_net_url_parse(&url_info, url) == 0) {
@@ -1444,33 +1179,31 @@ static void print_curl_error_details(
 			url_info.password = NULL;
 
 			if (git_net_url_fmt(&sanitized_url, &url_info) == 0)
-				lfs_log_error_with_state(log_state, "[ERROR] URL: %s\n", sanitized_url.ptr);
+				lfs_log_error("[ERROR] URL: %s\n", sanitized_url.ptr);
 			else
-				lfs_log_error_with_state(log_state, "[ERROR] URL: [redacted]\n");
+				lfs_log_error("[ERROR] URL: [redacted]\n");
 		} else {
-			lfs_log_error_with_state(log_state, "[ERROR] URL: [redacted]\n");
+			lfs_log_error("[ERROR] URL: [redacted]\n");
 		}
 	}
 
 	if (response_code > 0)
-		lfs_log_error_with_state(log_state, "[ERROR] HTTP status: %ld\n", response_code);
+		lfs_log_error("[ERROR] HTTP status: %ld\n", response_code);
 
 	if (primary_ip && *primary_ip)
-		lfs_log_error_with_state(
-		        log_state,
+		lfs_log_error(
 		        "[ERROR] Remote endpoint: %s:%ld (local: %s:%ld)\n",
 		        primary_ip, primary_port, local_ip ? local_ip : "?",
 		        local_port);
 
 	if (os_errno != 0)
-		lfs_log_error_with_state(log_state, "[ERROR] OS errno: %ld (%s)\n", os_errno,
+		lfs_log_error("[ERROR] OS errno: %ld (%s)\n", os_errno,
 		        strerror((int)os_errno));
 
 	if (res == CURLE_PEER_FAILED_VERIFICATION ||
 	    res == CURLE_SSL_CACERT ||
 	    res == CURLE_SSL_CONNECT_ERROR)
-		lfs_log_error_with_state(
-		        log_state,
+		lfs_log_error(
 		        "[ERROR] TLS verify result: %ld (0 means verify passed)\n",
 		        ssl_verify_result);
 
@@ -1509,8 +1242,7 @@ static int curl_resume_url_execute(CURL *dl_curl, struct FtpFile *ftpfile)
 
 		if (ftpfile->expected_size > 0 &&
 		    (uint64_t)offset > ftpfile->expected_size) {
-			lfs_log_error_with_state(
-			        ftpfile->log_state,
+			lfs_log_error(
 			        "\n[WARN] local partial file is larger than expected (%" PRIu64
 			        "), restarting download\n",
 			        ftpfile->expected_size);
@@ -1518,8 +1250,7 @@ static int curl_resume_url_execute(CURL *dl_curl, struct FtpFile *ftpfile)
 			fclose(ftpfile->stream);
 			ftpfile->stream = fopen(ftpfile->filename, "wb");
 			if (!ftpfile->stream) {
-				lfs_log_error_with_state(
-				        ftpfile->log_state,
+				lfs_log_error(
 				        "\n[ERROR] Cannot truncate file %s\n",
 				        ftpfile->filename);
 				return -1;
@@ -1533,7 +1264,7 @@ static int curl_resume_url_execute(CURL *dl_curl, struct FtpFile *ftpfile)
 		        existing file
 		fclose(ftpfile->stream);*/
 	} else {
-		lfs_log_error_with_state(ftpfile->log_state, "\n[ERROR] Cannot open file %s\n",
+		lfs_log_error("\n[ERROR] Cannot open file %s\n",
 		        ftpfile->filename);
 		return -1;
 	}
@@ -1555,8 +1286,7 @@ static int curl_resume_url_execute(CURL *dl_curl, struct FtpFile *ftpfile)
 		curl_easy_getinfo(dl_curl, CURLINFO_RESPONSE_CODE, &http_code);
 		if (http_code != 206) {
 			/* Strict resume policy: restart from zero on non-206 */
-			lfs_log_error_with_state(
-			        ftpfile->log_state,
+			lfs_log_error(
 			        "\n[ERROR] Server did not return 206 for resumed request (HTTP %ld), restarting from zero\n",
 			        http_code);
 
@@ -1567,8 +1297,7 @@ static int curl_resume_url_execute(CURL *dl_curl, struct FtpFile *ftpfile)
 
 			ftpfile->stream = fopen(ftpfile->filename, "wb");
 			if (!ftpfile->stream) {
-				lfs_log_error_with_state(
-				        ftpfile->log_state,
+				lfs_log_error(
 				        "\n[ERROR] Cannot truncate file %s\n",
 				        ftpfile->filename);
 				return -1;
@@ -1738,8 +1467,6 @@ static void lfs_upload_object(struct lfs_attrs *la)
 		return;
 	}
 
-	lfs_log_set_path(&la->log_state, la->workdir);
-
 	if (lfs_shutdown_requested())
 		return;
 
@@ -1773,7 +1500,6 @@ static void lfs_upload_object(struct lfs_attrs *la)
 	CURL_SETOPT(curl_easy_setopt(
 	        info_curl, CURLOPT_ERRORBUFFER, info_error_buffer));
 	CURL_SETOPT(curl_easy_setopt(info_curl, CURLOPT_URL, lfs_info_url.ptr));
-	CURL_SETOPT(configure_hf_token_auth(info_curl));
 	CURL_SETOPT(curl_easy_setopt(
 	        info_curl, CURLOPT_POSTFIELDS, lfs_info_data.ptr));
 	CURL_SETOPT(curl_easy_setopt(
@@ -1800,7 +1526,7 @@ static void lfs_upload_object(struct lfs_attrs *la)
 	res = curl_easy_perform(info_curl);
 	if (res != CURLE_OK) {
 		print_curl_error_details(
-		        &la->log_state, info_curl, res, "upload batch request",
+		        info_curl, res, "upload batch request",
 		        info_error_buffer);
 		goto cleanup;
 	}
@@ -1818,8 +1544,7 @@ static void lfs_upload_object(struct lfs_attrs *la)
 
 	upload_file = fopen(la->full_path, "rb");
 	if (!upload_file) {
-		lfs_log_error_with_state(
-		        &la->log_state,
+		lfs_log_error(
 		        "\n[ERROR] failed to open '%s' for upload\n",
 		        la->full_path);
 		goto cleanup;
@@ -1840,7 +1565,6 @@ static void lfs_upload_object(struct lfs_attrs *la)
 	        up_curl, CURLOPT_ERRORBUFFER, upload_error_buffer));
 	CURL_SETOPT(curl_easy_setopt(up_curl, CURLOPT_URL, res_str.ptr));
 	CURL_SETOPT(curl_easy_setopt(up_curl, CURLOPT_HTTPHEADER, upload_headers));
-	CURL_SETOPT(configure_hf_token_auth(up_curl));
 	CURL_SETOPT(curl_easy_setopt(up_curl, CURLOPT_UPLOAD, 1L));
 	CURL_SETOPT(curl_easy_setopt(up_curl, CURLOPT_READFUNCTION, lfs_read_callback));
 	CURL_SETOPT(curl_easy_setopt(up_curl, CURLOPT_READDATA, (void *)upload_file));
@@ -1873,15 +1597,14 @@ static void lfs_upload_object(struct lfs_attrs *la)
 
 	if (res != CURLE_OK) {
 		print_curl_error_details(
-		        &la->log_state, up_curl, res, "object upload",
+		        up_curl, res, "object upload",
 		        upload_error_buffer);
 		goto cleanup;
 	}
 
 	curl_easy_getinfo(up_curl, CURLINFO_RESPONSE_CODE, &response_code);
 	if (response_code < 200 || response_code >= 300) {
-		lfs_log_error_with_state(
-		        &la->log_state,
+		lfs_log_error(
 		        "[ERROR] LFS upload failed for %s: HTTP %ld\n",
 		        la->path ? la->path : "(unknown)", response_code);
 		goto cleanup;
@@ -1890,8 +1613,8 @@ static void lfs_upload_object(struct lfs_attrs *la)
 	goto done;
 
 cleanup:
-	lfs_log_error_with_state(
-	        &la->log_state, "[ERROR] LFS upload failed for %s\n",
+	lfs_log_error(
+	        "[ERROR] LFS upload failed for %s\n",
 	        la->full_path ? la->full_path : "(null)");
 done:
 	if (upload_file)
@@ -1937,7 +1660,6 @@ static void lfs_transfer(git_filter *self, void *payload)
 	git_str res_str = GIT_STR_INIT;
 	git_str lfs_info_url = GIT_STR_INIT;
 	git_str lfs_info_data = GIT_STR_INIT;
-	struct progress_data progress_d = { 0 };
 	struct memory response = { 0 };
 	struct curl_slist *chunk = NULL;
 	struct FtpFile ftpfile = { 0 };
@@ -1949,7 +1671,6 @@ static void lfs_transfer(git_filter *self, void *payload)
 	if (!la) {
 		goto cleanup;
 	}
-	lfs_log_set_path(&la->log_state, la->workdir);
 
 	if (!la->is_download) {
 		lfs_upload_object(la);
@@ -1966,7 +1687,6 @@ static void lfs_transfer(git_filter *self, void *payload)
 	ftpfile.filename = tmp_out_file;
 	ftpfile.expected_size = (uint64_t)lfs_expected_size;
 	ftpfile.written_size = 0;
-	ftpfile.log_state = &la->log_state;
 
 	/* get a curl handle */
 	info_curl = curl_easy_init();
@@ -1997,7 +1717,6 @@ static void lfs_transfer(git_filter *self, void *payload)
 	CURL_SETOPT(curl_easy_setopt(
 	        info_curl, CURLOPT_ERRORBUFFER, info_error_buffer));
 	CURL_SETOPT(curl_easy_setopt(info_curl, CURLOPT_URL, lfs_info_url.ptr));
-	CURL_SETOPT(configure_hf_token_auth(info_curl));
 	/* Add cURL resiliency */
 	/* unlimited data */
 	CURL_SETOPT(curl_easy_setopt(info_curl, CURLOPT_CONNECTTIMEOUT, 30L));
@@ -2038,12 +1757,10 @@ static void lfs_transfer(git_filter *self, void *payload)
 	        info_curl, CURLOPT_WRITEDATA, (void *)&response));
 	CURL_SETOPT(curl_easy_setopt(info_curl, CURLOPT_CERTINFO, 1L));
 	/* Enable xferinfo callback on info_curl so batch request can be
-	 * cancelled mid-transfer by progress_callback returning non-zero. */
+	 * cancelled mid-transfer by lfs_xferinfo_callback returning non-zero. */
 	CURL_SETOPT(curl_easy_setopt(info_curl, CURLOPT_NOPROGRESS, 0L));
 	CURL_SETOPT(curl_easy_setopt(
-	        info_curl, CURLOPT_XFERINFOFUNCTION, progress_callback));
-	CURL_SETOPT(curl_easy_setopt(
-	        info_curl, CURLOPT_XFERINFODATA, &progress_d));
+	        info_curl, CURLOPT_XFERINFOFUNCTION, lfs_xferinfo_callback));
 
 	if (status != CURLE_OK) {
 		lfs_log_error("\n[ERROR] curl_easy_setopt() failed: %s\n",
@@ -2063,7 +1780,7 @@ static void lfs_transfer(git_filter *self, void *payload)
 	/* Check for errors */
 	if (res != CURLE_OK) {
 		print_curl_error_details(
-		        &la->log_state, info_curl, res, "batch request",
+		        info_curl, res, "batch request",
 		        info_error_buffer);
 		goto cleanup;
 	}
@@ -2084,9 +1801,6 @@ static void lfs_transfer(git_filter *self, void *payload)
 		lfs_log_error("[ERROR] Cannot extract LFS download URL\n");
 		goto cleanup;
 	}
-	/* Progress info */
-	progress_d.started_download = time(NULL);
-	progress_d.last_print_time = time(NULL);
 	/* First set the URL that is about to receive our POST. This URL
 	    can just as well be an https:// URL if that is what should
 	    receive the data. */
@@ -2108,9 +1822,7 @@ static void lfs_transfer(git_filter *self, void *payload)
 	/* progress bar options */
 	CURL_SETOPT(curl_easy_setopt(dl_curl, CURLOPT_NOPROGRESS, 0L));
 	CURL_SETOPT(curl_easy_setopt(
-	        dl_curl, CURLOPT_XFERINFOFUNCTION, progress_callback));
-	CURL_SETOPT(
-	        curl_easy_setopt(dl_curl, CURLOPT_XFERINFODATA, &progress_d));
+	        dl_curl, CURLOPT_XFERINFOFUNCTION, lfs_xferinfo_callback));
 
 	/* Add cURL resiliency */
 	/* unlimited data */
@@ -2139,7 +1851,6 @@ static void lfs_transfer(git_filter *self, void *payload)
 		        dl_curl, &ftpfile, g_lfs_resume_attempts,
 		        g_lfs_resume_interval_secs);
 	} else {
-		print_download_info(la->full_path, lfs_expected_size);
 		/* Perform the request, res gets the return code */
 		if (lfs_shutdown_requested()) {
 			res = CURLE_ABORTED_BY_CALLBACK;
@@ -2164,13 +1875,12 @@ static void lfs_transfer(git_filter *self, void *payload)
 
 	/* Check for errors */
 	if (res != CURLE_OK) {
-		lfs_log_error_with_state(
-		        &la->log_state,
+		lfs_log_error(
 		        "[ERROR] Error downloading object: %s (%s)\n",
 		        la->path ? la->path : "(unknown)",
 		        la->lfs_oid ? la->lfs_oid : "(unknown)");
 		print_curl_error_details(
-		        &la->log_state, dl_curl, res, "object download",
+		        dl_curl, res, "object download",
 		        download_error_buffer);
 		/* Very important to close the file to write any bytes
 		 * downloaded */
@@ -2189,8 +1899,7 @@ static void lfs_transfer(git_filter *self, void *payload)
 
 	if (p_rename(tmp_out_file, la->full_path) < 0) {
 		int rename_errno = errno;
-		lfs_log_error_with_state(
-		        &la->log_state,
+		lfs_log_error(
 		        "\n[ERROR] failed to rename '%s' -> '%s' (errno=%d: %s)\n",
 		        tmp_out_file ? tmp_out_file : "(null)", la->full_path,
 		        rename_errno, strerror(rename_errno));
@@ -2205,15 +1914,13 @@ static void lfs_transfer(git_filter *self, void *payload)
 			int dst_parent_exists =
 			        lfs_parent_dir_exists(la->full_path);
 
-			lfs_log_error_with_state(
-			        &la->log_state,
+			lfs_log_error(
 			        "[ERROR] rename ENOENT diagnostics: src_exists=%d src_parent_exists=%d dst_exists=%d dst_parent_exists=%d cancel_requested=%d\n",
 			        src_exists, src_parent_exists, dst_exists,
 			        dst_parent_exists, lfs_shutdown_requested());
 		}
 #ifdef _WIN32
-		lfs_log_error_with_state(
-		        &la->log_state,
+		lfs_log_error(
 		        "[ERROR] Win32 rename GetLastError=%lu\n",
 		        (unsigned long)GetLastError());
 #endif
@@ -2231,8 +1938,7 @@ static void lfs_transfer(git_filter *self, void *payload)
 	 * ----------------------------------------------------
 	 */
 cleanup:
-	lfs_log_error_with_state(
-	        la ? &la->log_state : NULL,
+	lfs_log_error(
 	        "[ERROR] LFS download failed for %s\n",
 	        la ? la->full_path : "(null)");
 done:

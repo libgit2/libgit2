@@ -58,6 +58,28 @@ GIT_EXTERN(git_filter *) git_filter_lookup(const char *name);
 #define GIT_FILTER_DRIVER_PRIORITY 200
 
 /**
+ * Request cancellation of any in-progress or future Git LFS batch
+ * requests, object transfers, and retry waits performed by the built-in
+ * "lfs" filter, for the lifetime of the process (or until reset with a
+ * non-zero `value` of 0).
+ *
+ * Only available when libgit2 is built with the LFS feature (`USE_LFS`).
+ *
+ * @param value non-zero to request cancellation, 0 to clear it
+ */
+GIT_EXTERN(void) git_lfs_cancel_set(int value);
+
+/**
+ * Query whether cancellation of Git LFS operations has been requested
+ * via `git_lfs_cancel_set`.
+ *
+ * Only available when libgit2 is built with the LFS feature (`USE_LFS`).
+ *
+ * @return non-zero if cancellation has been requested, 0 otherwise
+ */
+GIT_EXTERN(int) git_lfs_cancel_get(void);
+
+/**
  * Create a new empty filter list
  *
  * Normally you won't use this because `git_filter_list_load` will create
