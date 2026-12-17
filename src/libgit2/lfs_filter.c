@@ -1016,14 +1016,16 @@ static int lfs_check(
 	git_attr_get(&value, repo, GIT_ATTR_CHECK_NO_SYSTEM, path, "filter");
 
 	if (value && *value) {
-		if (strcmp(value, "lfs") == 0) {
+		if (strcmp(value, "lfs") == 0)
 			return 0;
-		}
-	} else {
+
+		/* "filter" attribute set to something other than "lfs"
+		 * (e.g. "crlf" or "ident"): not our file, let that other
+		 * filter driver handle it. */
 		return GIT_PASSTHROUGH;
 	}
 
-	return 0;
+	return GIT_PASSTHROUGH;
 }
 
 /*
