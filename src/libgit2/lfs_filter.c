@@ -731,6 +731,9 @@ static int lfs_remove_id(
 	if (git_oid_sha256_from_git_str_blob(
 	            &lfs_oid, from, line, sizeof(line)) < 0) {
 		lfs_log_error("\n[ERROR] failure, cannot calculate sha256\n");
+		git_error_set(GIT_ERROR_FILTER,
+		        "lfs: failed to calculate sha256 for '%s'",
+		        path ? path : "(unknown)");
 		return -1;
 	}
 
@@ -855,6 +858,9 @@ static int lfs_insert_id(
 		lfs_log_error(
 		        "\n[ERROR] failure, cannot find lfs oid in: %s\n",
 		        lfs_oid.ptr);
+		git_error_set(GIT_ERROR_FILTER,
+		        "lfs: invalid pointer file for '%s': missing oid",
+		        path ? path : "(unknown)");
 		goto on_error;
 	}
 
@@ -864,6 +870,9 @@ static int lfs_insert_id(
 		lfs_log_error(
 		        "\n[ERROR] failure, cannot find lfs size in: %s\n",
 		        lfs_size.ptr);
+		git_error_set(GIT_ERROR_FILTER,
+		        "lfs: invalid pointer file for '%s': missing size",
+		        path ? path : "(unknown)");
 		goto on_error;
 	}
 
@@ -1616,6 +1625,10 @@ cleanup:
 	lfs_log_error(
 	        "[ERROR] LFS upload failed for %s\n",
 	        la->full_path ? la->full_path : "(null)");
+	git_error_set(GIT_ERROR_FILTER,
+	        "lfs: upload failed for '%s' (oid=%s)",
+	        la->path ? la->path : "(unknown)",
+	        la->lfs_oid ? la->lfs_oid : "(unknown)");
 done:
 	if (upload_file)
 		fclose(upload_file);
@@ -1941,6 +1954,10 @@ cleanup:
 	lfs_log_error(
 	        "[ERROR] LFS download failed for %s\n",
 	        la ? la->full_path : "(null)");
+	git_error_set(GIT_ERROR_FILTER,
+	        "lfs: download failed for '%s' (oid=%s)",
+	        la && la->path ? la->path : "(unknown)",
+	        la && la->lfs_oid ? la->lfs_oid : "(unknown)");
 done:
 	/* Close stream if open */
 	if (ftpfile.stream) {
