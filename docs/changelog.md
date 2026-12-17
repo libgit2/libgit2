@@ -1,14 +1,3 @@
-Unreleased
-----------
-
-## Breaking changes
-
-* **Checkout cancellation**: `git_checkout_progress_cb` now returns an
-  `int`. Return zero to continue or a non-zero value to stop checkout.
-  The callback also runs while computing the diff and planning updates,
-  including during dry runs. Both step counts are zero until the total
-  is known.
-
 v1.9.0
 ------
 
