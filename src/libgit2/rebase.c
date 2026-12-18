@@ -687,7 +687,7 @@ static int rebase_init_merge(
 		(error = git_commit_lookup(
 			&onto_commit, repo, git_annotated_commit_id(onto))) < 0 ||
 		(error = git_checkout_tree(repo,
-			(git_object *)onto_commit, &rebase->options.checkout_options)) < 0 ||
+			(git_object *)onto_commit, &rebase->options.checkout_options)) != 0 ||
 		(error = git_reference_create(&head_ref, repo, GIT_HEAD_REF,
 			git_annotated_commit_id(onto), 1, reflog.ptr)) < 0)
 		goto done;
@@ -777,7 +777,7 @@ done:
 	git_reference_free(head_ref);
 	git_annotated_commit_free(head_branch);
 
-	if (error < 0) {
+	if (error != 0) {
 		rebase_cleanup(rebase);
 		git_rebase_free(rebase);
 	}
@@ -862,7 +862,7 @@ static int rebase_next_merge(
 		(error = rebase_setupfile(rebase, CURRENT_FILE, 0, "%s\n", current_idstr)) < 0 ||
 		(error = git_merge_trees(&index, rebase->repo, parent_tree, head_tree, current_tree, &rebase->options.merge_options)) < 0 ||
 		(error = git_merge__check_result(rebase->repo, index)) < 0 ||
-		(error = git_checkout_index(rebase->repo, index, &checkout_opts)) < 0 ||
+		(error = git_checkout_index(rebase->repo, index, &checkout_opts)) != 0 ||
 		(error = git_indexwriter_commit(&indexwriter)) < 0)
 		goto done;
 
@@ -1232,7 +1232,7 @@ int git_rebase_abort(git_rebase *rebase)
 	if ((error = git_commit_lookup(
 			&orig_head_commit, rebase->repo, &rebase->orig_head_id)) < 0 ||
 		(error = git_reset(rebase->repo, (git_object *)orig_head_commit,
-			GIT_RESET_HARD, &rebase->options.checkout_options)) < 0)
+			GIT_RESET_HARD, &rebase->options.checkout_options)) != 0)
 		goto done;
 
 	error = rebase_cleanup(rebase);

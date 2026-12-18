@@ -35,7 +35,7 @@ struct update_submodule_cb_payload {
 	int checkout_notify_called;
 };
 
-static void checkout_progress_cb(
+static int checkout_progress_cb(
 	const char *path,
 	size_t completed_steps,
 	size_t total_steps,
@@ -48,6 +48,7 @@ static void checkout_progress_cb(
 	GIT_UNUSED(total_steps);
 
 	update_payload->checkout_progress_called = 1;
+	return 0;
 }
 
 static int checkout_notify_cb(

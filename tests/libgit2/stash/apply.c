@@ -414,6 +414,27 @@ void test_stash_apply__progress_cb_can_abort(void)
 	cl_git_fail_with(-44, git_stash_apply(repo, 0, &opts));
 }
 
+static int cancel_checkout(
+	const char *path, size_t completed, size_t total, void *payload)
+{
+	GIT_UNUSED(path); GIT_UNUSED(completed); GIT_UNUSED(total); GIT_UNUSED(payload);
+	return 42;
+}
+
+void test_stash_apply__cancel_checkout_does_not_drop_stash(void)
+{
+	git_stash_apply_options opts = GIT_STASH_APPLY_OPTIONS_INIT;
+	git_oid before, after;
+	int error;
+
+	opts.checkout_options.progress_cb = cancel_checkout;
+	cl_git_pass(git_reference_name_to_id(&before, repo, "refs/stash"));
+	error = git_stash_pop(repo, 0, &opts);
+	cl_git_pass(git_reference_name_to_id(&after, repo, "refs/stash"));
+	cl_assert_equal_oid(&before, &after);
+	cl_assert_equal_i(42, error);
+}
+
 void test_stash_apply__uses_reflog_like_indices_1(void)
 {
 	git_oid oid;

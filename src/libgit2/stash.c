@@ -1136,7 +1136,7 @@ int git_stash_apply(
 
 		NOTIFY_PROGRESS(opts, GIT_STASH_APPLY_PROGRESS_CHECKOUT_UNTRACKED);
 
-		if ((error = git_checkout_index(repo, untracked_index, &opts.checkout_options)) < 0)
+		if ((error = git_checkout_index(repo, untracked_index, &opts.checkout_options)) != 0)
 			goto cleanup;
 
 		opts.checkout_options.checkout_strategy = checkout_strategy;
@@ -1159,7 +1159,7 @@ int git_stash_apply(
 
 	NOTIFY_PROGRESS(opts, GIT_STASH_APPLY_PROGRESS_CHECKOUT_MODIFIED);
 
-	if ((error = git_checkout_index(repo, modified_index, &opts.checkout_options)) < 0)
+	if ((error = git_checkout_index(repo, modified_index, &opts.checkout_options)) != 0)
 		goto cleanup;
 
 	if (unstashed_index && !git_index_has_conflicts(modified_index)) {
@@ -1292,7 +1292,7 @@ int git_stash_pop(
 {
 	int error;
 
-	if ((error = git_stash_apply(repo, index, options)) < 0)
+	if ((error = git_stash_apply(repo, index, options)) != 0)
 		return error;
 
 	return git_stash_drop(repo, index);

@@ -343,7 +343,7 @@ int cli_progress_indexer(
 	return error;
 }
 
-void cli_progress_checkout(
+int cli_progress_checkout(
 	const char *path,
 	size_t completed_steps,
 	size_t total_steps,
@@ -354,12 +354,17 @@ void cli_progress_checkout(
 
 	GIT_UNUSED(path);
 
+	if (!total_steps)
+		return 0;
+
 	if (progress->action != CLI_PROGRESS_CHECKING_OUT) {
-		progress_complete(progress);
+		if (progress_complete(progress) < 0)
+			return -1;
+
 		progress->action = CLI_PROGRESS_CHECKING_OUT;
 	}
 
-	progress_printf(progress, false,
+	return progress_printf(progress, false,
 		"Checking out files: %3d%% (%" PRIuZ "/%" PRIuZ ")%s\r",
 		percent(completed_steps, total_steps),
 		completed_steps, total_steps,
