@@ -257,3 +257,66 @@ void test_worktree_refs__creating_refs_uses_commondir(void)
 	   git_commit_free(commit);
 	   git_str_dispose(&refpath);
 }
+
+void test_worktree_refs__deleting_worktree_specific_keeps_the_one_of_main_repo(void)
+{
+	git_reference *ref, *wtref, *lookup;
+	git_oid oid;
+
+	cl_git_pass(git_reference_name_to_id(&oid, fixture.repo, "refs/heads/dir"));
+	cl_git_pass(git_reference_create(
+		&ref, fixture.repo, "refs/bisect/a-bisect-ref", &oid, 0, "test"));
+	cl_git_pass(git_reference_create(
+		&wtref, fixture.worktree, "refs/bisect/a-bisect-ref", &oid, 0, "test"));
+
+	cl_git_pass(git_reference_delete(wtref));
+
+	cl_git_fail_with(GIT_ENOTFOUND, git_reference_lookup(
+		&lookup, fixture.worktree, "refs/bisect/a-bisect-ref"));
+	cl_git_pass(git_reference_lookup(
+		&lookup, fixture.repo, "refs/bisect/a-bisect-ref"));
+
+	git_reference_free(lookup);
+	git_reference_free(ref);
+	git_reference_free(wtref);
+}
+
+void test_worktree_refs__deleting_in_main_repo_keeps_worktree_specific(void)
+{
+	git_reference *ref, *wtref, *lookup;
+	git_oid oid;
+
+	cl_git_pass(git_reference_name_to_id(&oid, fixture.repo, "refs/heads/dir"));
+	cl_git_pass(git_reference_create(
+		&ref, fixture.repo, "refs/bisect/a-bisect-ref", &oid, 0, "test"));
+	cl_git_pass(git_reference_create(
+		&wtref, fixture.worktree, "refs/bisect/a-bisect-ref", &oid, 0, "test"));
+
+	cl_git_pass(git_reference_delete(ref));
+
+	cl_git_fail_with(GIT_ENOTFOUND, git_reference_lookup(
+		&lookup, fixture.repo, "refs/bisect/a-bisect-ref"));
+	cl_git_pass(git_reference_lookup(
+		&lookup, fixture.worktree, "refs/bisect/a-bisect-ref"));
+
+	git_reference_free(lookup);
+	git_reference_free(ref);
+	git_reference_free(wtref);
+}
+
+void test_worktree_refs__removing_worktree_specific_by_name(void)
+{
+	git_reference *wtref, *lookup;
+	git_oid oid;
+
+	cl_git_pass(git_reference_name_to_id(&oid, fixture.repo, "refs/heads/dir"));
+	cl_git_pass(git_reference_create(
+		&wtref, fixture.worktree, "refs/bisect/a-bisect-ref", &oid, 0, "test"));
+
+	cl_git_pass(git_reference_remove(fixture.worktree, "refs/bisect/a-bisect-ref"));
+
+	cl_git_fail_with(GIT_ENOTFOUND, git_reference_lookup(
+		&lookup, fixture.worktree, "refs/bisect/a-bisect-ref"));
+
+	git_reference_free(wtref);
+}
