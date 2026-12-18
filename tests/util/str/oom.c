@@ -38,11 +38,13 @@ void test_str_oom__grow(void)
 {
 	git_str buf = GIT_STR_INIT;
 
-	cl_git_pass(git_str_grow(&buf, 42));
+	cl_git_pass(git_str_puts(&buf, "hello"));
 	cl_assert(!git_str_oom(&buf));
 
 	cl_assert(git_str_grow(&buf, 101) == -1);
 	cl_assert(git_str_oom(&buf));
+	cl_assert_equal_sz(0, buf.size);
+	cl_assert_equal_sz(0, buf.asize);
 
 	git_str_dispose(&buf);
 }
@@ -56,6 +58,24 @@ void test_str_oom__grow_by(void)
 
 	cl_assert(git_str_grow_by(&buf, 101) == -1);
 	cl_assert(git_str_oom(&buf));
+	cl_assert_equal_sz(0, buf.size);
+	cl_assert_equal_sz(0, buf.asize);
+}
+
+void test_str_oom__grow_by_overflow(void)
+{
+	git_str buf = GIT_STR_INIT;
+
+	cl_git_pass(git_str_puts(&buf, "allocated"));
+	cl_assert(buf.asize > 0);
+
+	cl_assert_equal_i(-1, git_str_grow_by(&buf, SIZE_MAX));
+	cl_assert(git_str_oom(&buf));
+	cl_assert_equal_sz(0, buf.size);
+	cl_assert_equal_sz(0, buf.asize);
+	cl_assert_equal_i(GIT_ERROR_NOMEMORY, git_error_last()->klass);
+
+	git_str_dispose(&buf);
 }
 
 void test_str_oom__allocation_failure(void)

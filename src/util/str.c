@@ -33,6 +33,16 @@ int git_str_init(git_str *buf, size_t initial_size)
 	return 0;
 }
 
+static void git_str_mark_oom(git_str *buf)
+{
+	if (buf->asize > 0 && buf->ptr != NULL && buf->ptr != git_str__oom)
+		git__free(buf->ptr);
+
+	buf->ptr = git_str__oom;
+	buf->size = 0;
+	buf->asize = 0;
+}
+
 int git_str_try_grow(
 	git_str *buf, size_t target_size, bool mark_oom)
 {
@@ -73,11 +83,8 @@ int git_str_try_grow(
 	new_size = (new_size + 7) & ~7;
 
 	if (new_size < buf->size) {
-		if (mark_oom) {
-			if (buf->ptr && buf->ptr != git_str__initstr)
-				git__free(buf->ptr);
-			buf->ptr = git_str__oom;
-		}
+		if (mark_oom)
+			git_str_mark_oom(buf);
 
 		git_error_set_oom();
 		return -1;
@@ -86,11 +93,8 @@ int git_str_try_grow(
 	new_ptr = git__realloc(new_ptr, new_size);
 
 	if (!new_ptr) {
-		if (mark_oom) {
-			if (buf->ptr && (buf->ptr != git_str__initstr))
-				git__free(buf->ptr);
-			buf->ptr = git_str__oom;
-		}
+		if (mark_oom)
+			git_str_mark_oom(buf);
 		return -1;
 	}
 
@@ -115,7 +119,8 @@ int git_str_grow_by(git_str *buffer, size_t additional_size)
 	size_t newsize;
 
 	if (GIT_ADD_SIZET_OVERFLOW(&newsize, buffer->size, additional_size)) {
-		buffer->ptr = git_str__oom;
+		git_str_mark_oom(buffer);
+		git_error_set_oom();
 		return -1;
 	}
 
