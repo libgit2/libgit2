@@ -1286,9 +1286,12 @@ int git_str_common_prefix(git_str *buf, char *const *const strings, size_t count
 
 int git_str_is_binary(const git_str *buf)
 {
-	const char *scan = buf->ptr, *end = buf->ptr + buf->size;
+	const char *scan = git_str_cstr(buf), *end = git_str_end(buf);
 	git_str_bom_t bom;
 	int printable = 0, nonprintable = 0;
+
+	if (!buf->size)
+		return 0;
 
 	scan += git_str_detect_bom(&bom, buf);
 
