@@ -180,3 +180,39 @@ void test_core_hashsig__similarity_metric_whitespace(void)
 
 	git_str_dispose(&buf);
 }
+
+void test_core_hashsig__whitespace_run_at_end_of_buffer(void)
+{
+	const char *content[] = {
+		" ",			/* nothing but a whitespace run */
+		"000\n001\n002\n ",	/* whitespace run starting the last line */
+		"000\r\n001\r\n002\r"	/* a bare CR as the final byte */
+	};
+	git_hashsig_option_t opt[] = {
+		GIT_HASHSIG_IGNORE_WHITESPACE,
+		GIT_HASHSIG_SMART_WHITESPACE
+	};
+	size_t i, j;
+
+	/*
+	 * The scanner peeks at the byte following the whitespace run that it
+	 * skips; hash a buffer of the exact size so that reading past the end
+	 * of it is visible to a sanitizer.
+	 */
+	for (i = 0; i < ARRAY_SIZE(content); i++) {
+		for (j = 0; j < ARRAY_SIZE(opt); j++) {
+			size_t len = strlen(content[i]);
+			char *buf = git__malloc(len);
+			git_hashsig *sig;
+
+			cl_assert(buf);
+			memcpy(buf, content[i], len);
+
+			cl_git_pass(git_hashsig_create(&sig, buf, len,
+				opt[j] | GIT_HASHSIG_ALLOW_SMALL_FILES));
+
+			git_hashsig_free(sig);
+			git__free(buf);
+		}
+	}
+}
