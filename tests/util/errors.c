@@ -216,3 +216,12 @@ void test_errors__integer_overflow_sets_oom(void)
 	cl_assert_equal_i(GIT_ERROR_NOMEMORY, git_error_last()->klass);
 	cl_assert_equal_s("Out of memory", git_error_last()->message);
 }
+
+void test_errors__oom_helper(void)
+{
+	git_error_clear();
+	cl_assert_equal_i(-1, git_error_oom());
+	cl_assert_equal_i(GIT_ERROR_NOMEMORY, git_error_last()->klass);
+	cl_assert_equal_s("Out of memory", git_error_last()->message);
+	git_error_clear();
+}
