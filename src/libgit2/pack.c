@@ -508,6 +508,7 @@ int git_packfile_resolve_header(
 	size_t size;
 	git_object_t type;
 	off64_t base_offset;
+	size_t depth = 0;
 	int error;
 
 	error = git_mutex_lock(&p->lock);
@@ -556,6 +557,10 @@ int git_packfile_resolve_header(
 	}
 
 	while (type == GIT_PACKFILE_OFS_DELTA || type == GIT_PACKFILE_REF_DELTA) {
+		/* a chain longer than the number of objects must loop */
+		if (!p->has_cache && ++depth > p->num_objects)
+			return packfile_error("delta chain is circular");
+
 		curpos = base_offset;
 		error = git_packfile_unpack_header(&size, &type, p, &w_curs, &curpos);
 		if (error < 0)
@@ -604,6 +609,12 @@ static int pack_dependency_chain(git_dependency_chain *chain_out,
 			*cached_out = cached;
 			*cached_off = obj_offset;
 			break;
+		}
+
+		/* a chain longer than the number of objects must loop */
+		if (!p->has_cache && elem_pos >= p->num_objects) {
+			error = packfile_error("delta chain is circular");
+			goto on_error;
 		}
 
 		/* if we run out of space on the small stack, use the array */
