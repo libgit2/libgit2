@@ -48,11 +48,11 @@ int git_refspec__parse(git_refspec *refspec, const char *input, bool is_fetch)
 	if (!is_fetch && rhs == lhs && rhs[1] == '\0') {
 		refspec->matching = 1;
 		refspec->string = git__strdup(input);
-		GIT_ERROR_CHECK_ALLOC(refspec->string);
+		GIT_ERROR_CHECK_ALLOC_GOTO(refspec->string, on_error);
 		refspec->src = git__strdup("");
-		GIT_ERROR_CHECK_ALLOC(refspec->src);
+		GIT_ERROR_CHECK_ALLOC_GOTO(refspec->src, on_error);
 		refspec->dst = git__strdup("");
-		GIT_ERROR_CHECK_ALLOC(refspec->dst);
+		GIT_ERROR_CHECK_ALLOC_GOTO(refspec->dst, on_error);
 		return 0;
 	}
 
@@ -61,6 +61,7 @@ int git_refspec__parse(git_refspec *refspec, const char *input, bool is_fetch)
 		if (rlen || !is_fetch) {
 			is_glob = (1 <= rlen && strchr(rhs, '*'));
 			refspec->dst = git__strndup(rhs, rlen);
+			GIT_ERROR_CHECK_ALLOC_GOTO(refspec->dst, on_error);
 		}
 	}
 
@@ -81,6 +82,7 @@ int git_refspec__parse(git_refspec *refspec, const char *input, bool is_fetch)
 
 	refspec->pattern = is_glob;
 	refspec->src = git__strndup(lhs, llen);
+	GIT_ERROR_CHECK_ALLOC_GOTO(refspec->src, on_error);
 	flags = GIT_REFERENCE_FORMAT_ALLOW_ONELEVEL |
 		GIT_REFERENCE_FORMAT_REFSPEC_SHORTHAND |
 		(is_glob ? GIT_REFERENCE_FORMAT_REFSPEC_PATTERN : 0);
@@ -156,12 +158,12 @@ int git_refspec__parse(git_refspec *refspec, const char *input, bool is_fetch)
 		/* if the RHS is empty, then it's a copy of the LHS */
 		if (!refspec->dst) {
 			refspec->dst = git__strdup(refspec->src);
-			GIT_ERROR_CHECK_ALLOC(refspec->dst);
+			GIT_ERROR_CHECK_ALLOC_GOTO(refspec->dst, on_error);
 		}
 	}
 
 	refspec->string = git__strdup(input);
-	GIT_ERROR_CHECK_ALLOC(refspec->string);
+	GIT_ERROR_CHECK_ALLOC_GOTO(refspec->string, on_error);
 
 	return 0;
 

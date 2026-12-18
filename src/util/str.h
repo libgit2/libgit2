@@ -104,7 +104,7 @@ extern int git_str_try_grow(
 	git_str *str, size_t target_size, bool mark_oom);
 
 extern void git_str_swap(git_str *str_a, git_str *str_b);
-extern char *git_str_detach(git_str *str);
+GIT_WARN_UNUSED_RESULT extern char *git_str_detach(git_str *str);
 extern int git_str_attach(git_str *str, char *ptr, size_t asize);
 
 /* Populates a `git_str` where the contents are not "owned" by the string
