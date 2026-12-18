@@ -257,6 +257,8 @@ Build options:
 * `ENABLE_WERROR=ON`: build with `-Werror` or the equivalent, which turns
   compiler warnings into errors in the libgit2 codebase (but not its
   dependencies)
+* `ENABLE_RELRO=OFF`: disable libgit2's default full RELRO linker flags for
+  Linux shared builds. Use this if your toolchain requires different flags.
 
 Dependency options:
 
