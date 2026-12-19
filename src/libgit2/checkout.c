@@ -94,13 +94,20 @@ typedef struct {
 static int report_progress(checkout_data *data, const char *path)
 {
 	int error;
+	void *payload;
 
 	if (!data->opts.progress_cb)
 		return 0;
 
+	payload =
+#ifndef GIT_DEPRECATE_HARD
+		data->opts.progress_payload ? data->opts.progress_payload :
+#endif
+		data->opts.payload;
+
 	error = data->opts.progress_cb(
 		path, data->completed_steps, data->total_steps,
-		data->opts.progress_payload);
+		payload);
 
 	return git_error_set_after_callback_function(error, "git_checkout progress");
 }
@@ -124,6 +131,8 @@ static int checkout_notify(
 	git_diff_file wdfile;
 	const git_diff_file *baseline = NULL, *target = NULL, *workdir = NULL;
 	const char *path = NULL;
+	void *payload;
+	int error;
 
 	if (!data->opts.notify_cb ||
 		(why & data->opts.notify_flags) == 0)
@@ -166,13 +175,17 @@ static int checkout_notify(
 		path = delta->old_file.path;
 	}
 
-	{
-		int error = data->opts.notify_cb(
-			why, path, baseline, target, workdir, data->opts.notify_payload);
+	payload =
+#ifndef GIT_DEPRECATE_HARD
+		data->opts.notify_payload ? data->opts.notify_payload :
+#endif
+		data->opts.payload;
 
-		return git_error_set_after_callback_function(
-			error, "git_checkout notification");
-	}
+	error = data->opts.notify_cb(
+		why, path, baseline, target, workdir, payload);
+
+	return git_error_set_after_callback_function(
+		error, "git_checkout notification");
 }
 
 GIT_INLINE(bool) is_workdir_base_or_new(
@@ -2929,6 +2942,7 @@ int git_checkout_iterator(
 	git_diff_options diff_opts = GIT_DIFF_OPTIONS_INIT;
 	uint32_t *actions = NULL;
 	size_t *counts = NULL;
+	void *payload;
 
 	/* initialize structures and options */
 	error = checkout_data_init(&data, target, opts);
@@ -3047,8 +3061,14 @@ int git_checkout_iterator(
 
 	GIT_ASSERT(data.completed_steps == data.total_steps);
 
+	payload =
+#ifndef GIT_DEPRECATE_HARD
+		data.opts.perfdata_payload ? data.opts.perfdata_payload :
+#endif
+		data.opts.payload;
+
 	if (data.opts.perfdata_cb)
-		data.opts.perfdata_cb(&data.perfdata, data.opts.perfdata_payload);
+		data.opts.perfdata_cb(&data.perfdata, payload);
 
 cleanup:
 	if (!error && data.index != NULL &&

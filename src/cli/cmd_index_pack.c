@@ -67,7 +67,7 @@ int cmd_index_pack(int argc, char **argv)
 
 	if (verbose) {
 		idx_opts.progress_cb = cli_progress_indexer;
-		idx_opts.progress_cb_payload = &progress;
+		idx_opts.payload = &progress;
 	}
 
 	if (read_stdin) {

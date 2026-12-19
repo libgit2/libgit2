@@ -492,14 +492,14 @@ GIT_EXTERN(int) git_odb_open_rstream(
  * @param progress_cb function to call with progress information.
  * Be aware that this is called inline with network and indexing operations,
  * so performance may be affected.
- * @param progress_payload payload for the progress callback
+ * @param payload payload for the progress callback
  * @return 0 or an error code.
  */
 GIT_EXTERN(int) git_odb_write_pack(
 	git_odb_writepack **out,
 	git_odb *db,
 	git_indexer_progress_cb progress_cb,
-	void *progress_payload);
+	void *payload);
 
 /**
  * Write a `multi-pack-index` file from all the `.pack` files in the ODB.

@@ -159,7 +159,7 @@ GIT_EXTERN(int) git_packbuilder_write_buf(git_buf *buf, git_packbuilder *pb);
  * @param path Path to the directory where the packfile and index should be stored, or NULL for default location
  * @param mode permissions to use creating a packfile or 0 for defaults
  * @param progress_cb function to call with progress information from the indexer (optional)
- * @param progress_cb_payload payload for the progress callback (optional)
+ * @param payload payload for the progress callback (optional)
  *
  * @return 0 or an error code
  */
@@ -168,7 +168,7 @@ GIT_EXTERN(int) git_packbuilder_write(
 	const char *path,
 	unsigned int mode,
 	git_indexer_progress_cb progress_cb,
-	void *progress_cb_payload);
+	void *payload);
 
 #ifndef GIT_DEPRECATE_HARD
 /**
@@ -258,13 +258,13 @@ typedef int GIT_CALLBACK(git_packbuilder_progress)(
  * When progress_cb returns an error, the pack building process will be
  * aborted and the error will be returned from the invoked function.
  * `pb` must then be freed.
- * @param progress_cb_payload Payload for progress callback.
+ * @param payload Payload for progress callback.
  * @return 0 or an error code
  */
 GIT_EXTERN(int) git_packbuilder_set_callbacks(
 	git_packbuilder *pb,
 	git_packbuilder_progress progress_cb,
-	void *progress_cb_payload);
+	void *payload);
 
 /**
  * Free the packbuilder and all associated data

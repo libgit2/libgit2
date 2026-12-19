@@ -738,7 +738,7 @@ static int pack_backend__writepack(struct git_odb_writepack **out,
 	*out = NULL;
 
 	opts.progress_cb = progress_cb;
-	opts.progress_cb_payload = progress_payload;
+	opts.payload = progress_payload;
 
 	backend = (struct pack_backend *)_backend;
 

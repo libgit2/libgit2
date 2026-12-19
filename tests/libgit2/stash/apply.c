@@ -350,7 +350,7 @@ void test_stash_apply__executes_notify_cb(void)
 
 	opts.checkout_options.notify_cb = checkout_notify;
 	opts.checkout_options.notify_flags = GIT_CHECKOUT_NOTIFY_ALL;
-	opts.checkout_options.notify_payload = &seen_paths;
+	opts.checkout_options.payload = &seen_paths;
 
 	cl_git_pass(git_stash_apply(repo, 0, &opts));
 
@@ -387,7 +387,7 @@ void test_stash_apply__calls_progress_cb(void)
 	git_stash_apply_progress_t progress = GIT_STASH_APPLY_PROGRESS_NONE;
 
 	opts.progress_cb = progress_cb;
-	opts.progress_payload = &progress;
+	opts.payload = &progress;
 
 	cl_git_pass(git_stash_apply(repo, 0, &opts));
 	cl_assert_equal_i(progress, GIT_STASH_APPLY_PROGRESS_DONE);

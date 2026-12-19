@@ -353,14 +353,8 @@ typedef struct git_checkout_options {
 	 */
 	git_checkout_notify_cb notify_cb;
 
-	/** Payload passed to notify_cb */
-	void *notify_payload;
-
 	/** Optional callback to notify the consumer of checkout progress. */
 	git_checkout_progress_cb progress_cb;
-
-	/** Payload passed to progress_cb */
-	void *progress_payload;
 
 	/**
 	 * A list of wildmatch patterns or paths.
@@ -396,8 +390,8 @@ typedef struct git_checkout_options {
 	/** Optional callback to notify the consumer of performance data. */
 	git_checkout_perfdata_cb perfdata_cb;
 
-	/** Payload passed to perfdata_cb */
-	void *perfdata_payload;
+	/** Payload passed to all callback functions. */
+	void *payload;
 } git_checkout_options;
 
 

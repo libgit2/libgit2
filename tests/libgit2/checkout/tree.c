@@ -123,7 +123,7 @@ void test_checkout_tree__calls_progress_callback(void)
 	bool was_called = 0;
 
 	g_opts.progress_cb = progress;
-	g_opts.progress_payload = &was_called;
+	g_opts.payload = &was_called;
 
 	cl_git_pass(git_revparse_single(&g_object, g_repo, "master"));
 
@@ -606,7 +606,7 @@ void test_checkout_tree__donot_update_deleted_file_by_default(void)
 	memset(&ct, 0, sizeof(ct));
 	opts.notify_flags = GIT_CHECKOUT_NOTIFY_ALL;
 	opts.notify_cb = checkout_count_callback;
-	opts.notify_payload = &ct;
+	opts.payload = &ct;
 
 	cl_git_pass(git_repository_index(&index, g_repo));
 
@@ -655,7 +655,7 @@ void test_checkout_tree__can_cancel_during_diff_and_planning(void)
 	g_opts.paths.strings = paths;
 	g_opts.paths.count = 1;
 	g_opts.progress_cb = cancel_during_scan;
-	g_opts.progress_payload = &skip;
+	g_opts.payload = &skip;
 	g_opts.checkout_strategy |= GIT_CHECKOUT_DRY_RUN;
 
 	/* The single path is visited once by the diff and once by the planner. */
@@ -675,7 +675,7 @@ void test_checkout_tree__can_cancel_while_planning_workdir_removals(void)
 	g_opts.paths.strings = paths;
 	g_opts.paths.count = 1;
 	g_opts.progress_cb = cancel_during_scan;
-	g_opts.progress_payload = &skip;
+	g_opts.payload = &skip;
 	g_opts.checkout_strategy |= GIT_CHECKOUT_REMOVE_UNTRACKED | GIT_CHECKOUT_DRY_RUN;
 
 	cl_git_fail_with(123, git_checkout_head(g_repo, &g_opts));
@@ -709,7 +709,7 @@ void test_checkout_tree__can_cancel_before_and_between_updates(void)
 	g_opts.paths.strings = paths;
 	g_opts.paths.count = 1;
 	g_opts.progress_cb = cancel_update;
-	g_opts.progress_payload = &stop_after;
+	g_opts.payload = &stop_after;
 
 	cl_git_fail_with(GIT_EUSER, git_checkout_tree(g_repo, g_object, &g_opts));
 	cl_assert(!git_fs_path_exists("testrepo/ab"));
@@ -771,7 +771,7 @@ void test_checkout_tree__can_cancel_checkout_from_notify(void)
 
 	opts.notify_flags = GIT_CHECKOUT_NOTIFY_UPDATED;
 	opts.notify_cb = checkout_cancel_cb;
-	opts.notify_payload = &ca;
+	opts.payload = &ca;
 	opts.checkout_strategy = GIT_CHECKOUT_FORCE;
 
 	cl_assert(!git_fs_path_exists("testrepo/new.txt"));
@@ -975,7 +975,7 @@ void test_checkout_tree__target_directory_from_bare(void)
 
 	opts.notify_flags = GIT_CHECKOUT_NOTIFY_ALL;
 	opts.notify_cb = checkout_count_callback;
-	opts.notify_payload = &cts;
+	opts.payload = &cts;
 
 	cl_git_pass(git_reference_name_to_id(&oid, g_repo, "HEAD"));
 	cl_git_pass(git_object_lookup(&g_object, g_repo, &oid, GIT_OBJECT_ANY));
@@ -1367,7 +1367,7 @@ void test_checkout_tree__can_collect_perfdata(void)
 	git_checkout_perfdata perfdata = {0};
 
 	opts.perfdata_cb = perfdata_cb;
-	opts.perfdata_payload = &perfdata;
+	opts.payload = &perfdata;
 
 	assert_on_branch(g_repo, "master");
 	opts.checkout_strategy = GIT_CHECKOUT_FORCE;
@@ -1599,7 +1599,7 @@ void test_checkout_tree__baseline_is_empty_when_no_index(void)
 	opts.checkout_strategy &= ~GIT_CHECKOUT_FORCE;
 	opts.notify_flags = GIT_CHECKOUT_NOTIFY_CONFLICT;
 	opts.notify_cb = checkout_conflict_count_cb;
-	opts.notify_payload = &conflicts;
+	opts.payload = &conflicts;
 
 	cl_git_fail_with(GIT_ECONFLICT, git_checkout_tree(g_repo, obj, &opts));
 	cl_assert_equal_i(4, conflicts);
@@ -1746,7 +1746,7 @@ void test_checkout_tree__dry_run(void)
 	opts.checkout_strategy = GIT_CHECKOUT_DRY_RUN;
 	opts.notify_flags = GIT_CHECKOUT_NOTIFY_ALL;
 	opts.notify_cb = checkout_count_callback;
-	opts.notify_payload = &ct;
+	opts.payload = &ct;
 
 	cl_git_pass(git_reference_name_to_id(&oid, g_repo, "refs/heads/dir"));
 	cl_git_pass(git_object_lookup(&obj, g_repo, &oid, GIT_OBJECT_ANY));

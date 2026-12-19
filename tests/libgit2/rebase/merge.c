@@ -758,15 +758,11 @@ void test_rebase_merge__custom_checkout_options(void)
 	git_reference *branch_ref, *upstream_ref;
 	git_annotated_commit *branch_head, *upstream_head;
 	git_rebase_options rebase_options = GIT_REBASE_OPTIONS_INIT;
-	git_checkout_options checkout_options = GIT_CHECKOUT_OPTIONS_INIT;
 	git_rebase_operation *rebase_operation;
 	int called = 0;
 
-	checkout_options.progress_cb = rebase_checkout_progress_cb;
-	checkout_options.progress_payload = &called;
-
-	memcpy(&rebase_options.checkout_options, &checkout_options,
-		sizeof(git_checkout_options));
+	rebase_options.checkout_options.progress_cb = rebase_checkout_progress_cb;
+	rebase_options.checkout_options.payload = &called;
 
 	cl_git_pass(git_reference_lookup(&branch_ref, repo, "refs/heads/beef"));
 	cl_git_pass(git_reference_lookup(&upstream_ref, repo, "refs/heads/master"));
