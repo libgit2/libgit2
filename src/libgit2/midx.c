@@ -386,6 +386,7 @@ int git_midx_entry_find(
 	int pos, found = 0;
 	size_t pack_index, oid_size, oid_hexsize;
 	uint32_t hi, lo;
+	unsigned char first;
 	unsigned char *current = NULL;
 	const unsigned char *object_offset;
 	off64_t offset;
@@ -395,8 +396,10 @@ int git_midx_entry_find(
 	oid_size = git_oid_size(idx->oid_type);
 	oid_hexsize = git_oid_hexsize(idx->oid_type);
 
-	hi = git__get_be32(idx->oid_fanout + 4 * (int)short_oid->id[0]);
-	lo = ((short_oid->id[0] == 0x0) ? 0 : git__get_be32(idx->oid_fanout + 4 * ((int)short_oid->id[0] - 1)));
+	first = short_oid->id[0];
+	hi = git__get_be32(idx->oid_fanout + 4 * first);
+	lo = (first == 0x0) ? 0 :
+		git__get_be32(idx->oid_fanout + 4 * (first - 1));
 
 	pos = git_pack__lookup_id(idx->oid_lookup, oid_size, lo, hi, short_oid->id, idx->oid_type);
 

@@ -640,6 +640,7 @@ int git_commit_graph_entry_find(
 {
 	int pos, found = 0;
 	uint32_t hi, lo;
+	unsigned char first;
 	const unsigned char *current = NULL;
 	size_t oid_size, oid_hexsize;
 
@@ -650,8 +651,10 @@ int git_commit_graph_entry_find(
 	oid_size = git_oid_size(file->oid_type);
 	oid_hexsize = git_oid_hexsize(file->oid_type);
 
-	hi = git__get_be32(file->oid_fanout + 4 * (int)short_oid->id[0]);
-	lo = ((short_oid->id[0] == 0x0) ? 0 : git__get_be32(file->oid_fanout + 4 * ((int)short_oid->id[0] - 1)));
+	first = short_oid->id[0];
+	hi = git__get_be32(file->oid_fanout + 4 * first);
+	lo = (first == 0x0) ? 0 :
+		git__get_be32(file->oid_fanout + 4 * (first - 1));
 
 	pos = git_pack__lookup_id(file->oid_lookup, oid_size, lo, hi,
 		short_oid->id, file->oid_type);

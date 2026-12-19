@@ -1510,6 +1510,7 @@ static int pack_entry_find_offset(
 	size_t ofs_delta = 0;
 	const unsigned char *index;
 	unsigned hi, lo, stride;
+	unsigned char first;
 	int pos, found = 0;
 	off64_t offset;
 	const unsigned char *current = 0;
@@ -1543,8 +1544,10 @@ static int pack_entry_find_offset(
 	}
 
 	index += 4 * 256;
-	hi = git__get_be32(level1_ofs + 4 * (int)short_oid->id[0]);
-	lo = ((short_oid->id[0] == 0x0) ? 0 : git__get_be32(level1_ofs + 4 * ((int)short_oid->id[0] - 1)));
+	first = short_oid->id[0];
+	hi = git__get_be32(level1_ofs + 4 * first);
+	lo = (first == 0x0) ? 0 :
+		git__get_be32(level1_ofs + 4 * (first - 1));
 
 	if (p->index_version > 1) {
 		stride = p->oid_size;
