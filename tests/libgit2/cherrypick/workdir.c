@@ -773,3 +773,47 @@ void test_cherrypick_workdir__side_file_skips_case_insensitive_path(void)
 	cl_assert(path_lexists(TEST_REPO_PATH "/B~HEAD_0"));
 	cl_assert_equal_file("evil\n", 0, TEST_REPO_PATH "/b~HEAD");
 }
+
+/*
+ * Conflicts are written in the (case-sensitive) order of the merged
+ * index: `A`, then `C~HEAD_0`, then `c`. Naming the side file for
+ * `A` collects the tracked names, writing the content conflict at
+ * `C~HEAD_0` updates the repository's index, and naming the side
+ * file for `c` then compares `c~HEAD` against every tracked name
+ * with that prefix, ignoring case. Any `C~HEAD_0` entry that the
+ * index held when the names were collected must still be valid by
+ * then. (Checkout currently removes it before writing conflicts;
+ * under a sanitizer this catches a change to that ordering.)
+ */
+void test_cherrypick_workdir__side_file_names_survive_index_update(void)
+{
+	git_config *cfg;
+
+	struct merge_commit_entry base[] = {
+		{ "C~HEAD_0", "base\n", GIT_FILEMODE_BLOB },
+		{ "s", "s\n", GIT_FILEMODE_BLOB },
+	};
+	struct merge_commit_entry ours[] = {
+		{ "A", "ours A\n", GIT_FILEMODE_BLOB },
+		{ "C~HEAD_0", "ours\n", GIT_FILEMODE_BLOB },
+		{ "c", "ours c\n", GIT_FILEMODE_BLOB },
+		{ "s", "s\n", GIT_FILEMODE_BLOB },
+	};
+	struct merge_commit_entry theirs[] = {
+		{ "A/f", "theirs A\n", GIT_FILEMODE_BLOB },
+		{ "C~HEAD_0", "theirs\n", GIT_FILEMODE_BLOB },
+		{ "c/f", "theirs c\n", GIT_FILEMODE_BLOB },
+		{ "s", "s\n", GIT_FILEMODE_BLOB },
+	};
+
+	cl_git_pass(git_repository_config(&cfg, repo));
+	cl_git_pass(git_config_set_bool(cfg, "core.ignorecase", true));
+	git_config_free(cfg);
+
+	cherrypick_entries(base, 2, ours, 4, theirs, 4);
+
+	cl_assert_equal_file("ours A\n", 0, TEST_REPO_PATH "/A~HEAD");
+	cl_assert_equal_file("theirs A\n", 0, TEST_REPO_PATH "/A/f");
+	cl_assert_equal_file("ours c\n", 0, TEST_REPO_PATH "/c~HEAD");
+	cl_assert_equal_file("theirs c\n", 0, TEST_REPO_PATH "/c/f");
+}
