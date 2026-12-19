@@ -1161,6 +1161,11 @@ GIT_EXTERN(int) git_remote_prune(
  * the existing remote connection options will be discarded and the
  * remote will now use the new options.
  *
+ * To push a local branch to a differently named remote branch, pass a
+ * refspec such as `refs/heads/topic:refs/heads/review` in `refspecs`.
+ * This updates `refs/heads/review` on the remote using the local
+ * `refs/heads/topic`. The local branch does not need to be checked out.
+ *
  * @param remote the remote to push to
  * @param refspecs the refspecs to use for pushing. If NULL or an empty
  *                 array, the configured refspecs will be used
