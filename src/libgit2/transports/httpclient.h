@@ -12,6 +12,7 @@
 #include "net.h"
 
 #define GIT_HTTP_STATUS_CONTINUE                      100
+#define GIT_HTTP_STATUS_SWITCHING_PROTOCOLS           101
 #define GIT_HTTP_STATUS_OK                            200
 #define GIT_HTTP_MOVED_PERMANENTLY                    301
 #define GIT_HTTP_FOUND                                302
