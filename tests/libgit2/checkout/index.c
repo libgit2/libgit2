@@ -534,11 +534,12 @@ void test_checkout_index__wont_notify_of_expected_line_ending_changes(void)
 	cl_git_pass(git_checkout_index(g_repo, NULL, &opts));
 }
 
-static void checkout_progress_counter(
+static int checkout_progress_counter(
 	const char *path, size_t cur, size_t tot, void *payload)
 {
 	GIT_UNUSED(path); GIT_UNUSED(cur); GIT_UNUSED(tot);
 	(*(int *)payload)++;
+	return 0;
 }
 
 void test_checkout_index__calls_progress_callback(void)

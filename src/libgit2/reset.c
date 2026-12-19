@@ -151,7 +151,7 @@ static int reset(
 		/* overwrite working directory with the new tree */
 		opts.checkout_strategy = GIT_CHECKOUT_FORCE;
 
-		if ((error = git_checkout_tree(repo, (git_object *)tree, &opts)) < 0)
+		if ((error = git_checkout_tree(repo, (git_object *)tree, &opts)) != 0)
 			goto cleanup;
 	}
 

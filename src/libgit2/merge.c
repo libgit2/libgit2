@@ -3554,13 +3554,13 @@ int git_merge(
 	if ((error = merge_normalize_checkout_opts(&checkout_opts, repo,
 			given_checkout_opts, checkout_strategy,
 			base, our_head, their_heads, their_heads_len)) < 0 ||
-		(error = git_checkout_index(repo, index, &checkout_opts)) < 0)
+		(error = git_checkout_index(repo, index, &checkout_opts)) != 0)
 		goto done;
 
 	error = git_indexwriter_commit(&indexwriter);
 
 done:
-	if (error < 0)
+	if (error != 0)
 		merge_state_cleanup(repo);
 
 	git_indexwriter_cleanup(&indexwriter);

@@ -352,6 +352,34 @@ void test_transports_smart_packet__ref_pkt(void)
 		"0000000000000000000000000000000000000000", "HEAD HEAD", NULL);
 }
 
+void test_transports_smart_packet__object_format_before_lf(void)
+{
+	assert_ref_parses(
+		"005E0000000000000000000000000000000000000000 refs/heads/main\0"
+		"report-status object-format=sha1\n",
+		"0000000000000000000000000000000000000000", "refs/heads/main",
+		"report-status object-format=sha1");
+}
+
+void test_transports_smart_packet__object_format_at_packet_boundary(void)
+{
+	const char line[] =
+		"00690000000000000000000000000000000000000000000000000000000000000000"
+		" refs/heads/main\0object-format=sha256"
+		"0000";
+	const char *endptr;
+	git_pkt *pkt;
+	git_pkt_parse_data pkt_parse_data = { 0 };
+
+	cl_git_pass(git_pkt_parse_line(
+		&pkt, &endptr, line, sizeof(line) - 1, &pkt_parse_data));
+	cl_assert_equal_i(GIT_PKT_REF, pkt->type);
+	cl_assert_equal_i(GIT_OID_SHA256, pkt_parse_data.oid_type);
+	cl_assert_equal_s("0000", endptr);
+
+	git_pkt_free(pkt);
+}
+
 void test_transports_smart_packet__rejects_unknown_object_format(void)
 {
 	const char line[] =

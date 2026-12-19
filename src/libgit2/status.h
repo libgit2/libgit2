@@ -13,12 +13,12 @@
 #include "git2/status.h"
 #include "git2/diff.h"
 
-/*
- * Invoke the callback for each entry in the status, with the entry's
- * current path; for renames and copies, this is the target path.
- * (Unlike `git_status_foreach`, which reports the source path.)
- */
-extern int git_status_workdir_foreach(
+int git_status__list_new(
+	git_status **out,
+	git_repository *repo,
+	const git_status_options *opts);
+
+int git_status__foreach_ext(
 	git_repository *repo,
 	const git_status_options *opts,
 	git_status_cb callback,

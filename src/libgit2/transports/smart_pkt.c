@@ -244,12 +244,13 @@ static int set_data(
 	}
 
 	if (format_str) {
-		if ((eos = memchr(format_str, ' ', len - (format_str - line))) == NULL)
-			eos = memchr(format_str, '\0', len - (format_str - line));
+		format_len = len - (format_str - line);
 
-		GIT_ASSERT(eos);
-
-		format_len = eos - format_str;
+		if ((eos = memchr(format_str, ' ', format_len)) != NULL ||
+		    (eos = memchr(format_str, '\0', format_len)) != NULL)
+			format_len = eos - format_str;
+		else if (format_len && format_str[format_len - 1] == '\n')
+			format_len--;
 
 		if ((remote_oid_type = git_oid_type_fromstrn(format_str, format_len)) == 0) {
 			git_error_set(GIT_ERROR_INVALID, "unknown remote object format '%.*s'", (int)format_len, format_str);

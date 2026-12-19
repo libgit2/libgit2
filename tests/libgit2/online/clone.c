@@ -239,11 +239,12 @@ void test_online_clone__empty_repository(void)
 	git_reference_free(head);
 }
 
-static void checkout_progress(const char *path, size_t cur, size_t tot, void *payload)
+static int checkout_progress(const char *path, size_t cur, size_t tot, void *payload)
 {
 	bool *was_called = (bool*)payload;
 	GIT_UNUSED(path); GIT_UNUSED(cur); GIT_UNUSED(tot);
 	(*was_called) = true;
+	return 0;
 }
 
 static int fetch_progress(const git_indexer_progress *stats, void *payload)

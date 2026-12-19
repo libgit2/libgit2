@@ -64,8 +64,8 @@ typedef struct git_commit_graph_file {
 	 * The ith entry stores the number of bytes from commit 0 to i.
 	 * The filter for the ith element are the bytes indexes[i-1] to indexes[i] in
 	 * the bloom filter data. indexes[-1] is defined as 0.
-	 * 
-	 * NOTE: The implication of the above is that the bloom filter fields are 
+	 *
+	 * NOTE: The implication of the above is that the bloom filter fields are
 	 * only valid if both indexes and data pointers are non-NULL
 	 */
 	const uint32_t *bloom_filter_indexes;
@@ -73,7 +73,7 @@ typedef struct git_commit_graph_file {
 	/* Concatenated computed bloom filters */
 	const unsigned char *bloom_filter_data;
 
-	/* 
+	/*
 	 * Hash version used in the bloom filter
 	 * Valid values are 1 and 2, both corresponding to murmur3
 	 */

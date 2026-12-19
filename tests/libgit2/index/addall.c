@@ -78,10 +78,15 @@ static void check_status_at_line(
 	size_t conflicts, const char *file, const char *func, int line)
 {
 	index_status_counts vals;
+	git_status_options status_opts = GIT_STATUS_OPTIONS_INIT;
+
+	status_opts.flags |= GIT_STATUS_INCLUDE_IGNORED |
+	                     GIT_STATUS_INCLUDE_UNTRACKED |
+	                     GIT_STATUS_RECURSE_UNTRACKED_DIRS;
 
 	memset(&vals, 0, sizeof(vals));
 
-	cl_git_pass(git_status_foreach(repo, index_status_cb, &vals));
+	cl_git_pass(git_status_workdir_foreach(repo, &status_opts, index_status_cb, &vals));
 
 	clar__assert_equal(
 		file,func,line,"wrong index adds", 1, "%"PRIuZ, index_adds, vals.index_adds);
