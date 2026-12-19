@@ -55,6 +55,8 @@ void test_pack_midx__parse_unaligned(void)
 	cl_git_pass(git_oid_from_string(&id, "5001298e0c09ad9c34e4249bc5801c75e9754fa5", GIT_OID_SHA1));
 	cl_git_pass(git_midx_entry_find(&e, &idx, &id, GIT_OID_SHA1_HEXSIZE));
 	cl_assert_equal_oid(&e.sha1, &id);
+	/* offset in the pack, as printed by `git verify-pack -v` */
+	cl_assert_equal_i(169, (int)e.offset);
 	cl_assert_equal_s(
 			(const char *)git_vector_get(&idx.packfile_names, e.pack_index),
 			"pack-d7c6adf9f61318f041845b01440d09aa7a91e1b5.idx");
