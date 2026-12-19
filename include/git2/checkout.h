@@ -390,6 +390,21 @@ typedef struct git_checkout_options {
 	/** Optional callback to notify the consumer of performance data. */
 	git_checkout_perfdata_cb perfdata_cb;
 
+#ifndef GIT_DEPRECATE_HARD
+	/** @deprecated use `payload` */
+	void *notify_payload;
+
+	/** @deprecated use `payload` */
+	void *progress_payload;
+
+	/** @deprecated use `payload` */
+	void *perfdata_payload;
+#else
+	void *reserved1;
+	void *reserved2;
+	void *reserved3;
+#endif
+
 	/** Payload passed to all callback functions. */
 	void *payload;
 } git_checkout_options;
