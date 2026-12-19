@@ -354,7 +354,8 @@ GIT_INLINE(uint64_t) git_time_monotonic(void)
 /*
  * Read a big-endian (network order) integer from a byte buffer.  Unlike
  * `ntohl(*(uint32_t *)p)`, these make no assumption about the alignment
- * of `p`, so they are safe to use on file data at arbitrary offsets.
+ * of `p`.  They do not check the length: the caller must ensure that 4
+ * (git__get_be32) or 8 (git__get_be64) bytes are readable at `ptr`.
  */
 GIT_INLINE(uint32_t) git__get_be32(const void *ptr)
 {
