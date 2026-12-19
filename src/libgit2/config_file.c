@@ -369,7 +369,7 @@ static int config_file_set_multivar(
 	config_file_backend *b = GIT_CONTAINER_OF(cfg, config_file_backend, parent);
 	git_regexp preg;
 	int result;
-	char *key;
+	char *key, *esc_value = NULL;
 
 	GIT_ASSERT_ARG(regexp);
 
@@ -379,11 +379,17 @@ static int config_file_set_multivar(
 	if ((result = git_regexp_compile(&preg, regexp, 0)) < 0)
 		goto out;
 
+	if (value && (esc_value = escape_value(value)) == NULL) {
+		result = -1;
+		goto out;
+	}
+
 	/* If we do have it, set call config_file_write() and reload */
-	if ((result = config_file_write(b, name, key, &preg, value)) < 0)
+	if ((result = config_file_write(b, name, key, &preg, esc_value)) < 0)
 		goto out;
 
 out:
+	git__free(esc_value);
 	git__free(key);
 	git_regexp_dispose(&preg);
 
