@@ -21,7 +21,7 @@ GIT_BEGIN_DECL
  * The version string for libgit2.  This string follows semantic
  * versioning (v2) guidelines.
  */
-#define LIBGIT2_VERSION           "2.0.0-rc.1"
+#define LIBGIT2_VERSION           "2.0.0"
 
 /** The major version number for this version of libgit2. */
 #define LIBGIT2_VERSION_MAJOR      2
@@ -41,7 +41,7 @@ GIT_BEGIN_DECL
  * a prerelease name like "beta" or "rc1".  For final releases, this will
  * be `NULL`.
  */
-#define LIBGIT2_VERSION_PRERELEASE "rc.1"
+#define LIBGIT2_VERSION_PRERELEASE NULL
 
 /**
  * The library ABI soversion for this version of libgit2. This should
