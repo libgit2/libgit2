@@ -28,7 +28,7 @@ of libgit2.
   libgit2 now supports repositories that use the
   [reftable](https://git-scm.com/docs/reftable) reference storage
   format, in addition to the traditional "files" format (loose and
-  packed references). Reftables may improve performace for large
+  packed references). Reftables may improve performance for large
   repositories with many references.
 
   To create a new repository using reftables, set the new
@@ -40,7 +40,7 @@ of libgit2.
   status of the working directory. It has an option structure and
   behavior flags that are consistent with libgit2. The existing
   status APIs (`git_status_list_new` and `git_status_foreach`) are
-  deprecated but remain available for backward compatibility..
+  deprecated but remain available for backward compatibility.
 
 * **Updated commit API**
   There are now simpler commit APIs that use smart defaults to support
