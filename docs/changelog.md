@@ -1,3 +1,529 @@
+v2.0.0
+------
+
+This is release v2.0.0, "Schnapsidee". This is the second major release
+of libgit2.
+
+## Major changes
+
+* **SHA256 support**
+  SHA256 repositories are now supported and not enabled as an
+  optional "experimental" build-time capability. This is an ABI
+  breaking change, and many options structures now include a
+  `git_oid_t` (see, for example, `git_repository_init_options`).
+  When unspecified, the default is `GIT_OID_SHA1`.
+
+  We have tried to add new APIs whenever possible to avoid
+  breaking API compatibility. This means that the SHA1-specific
+  APIs remain but are deprecated. For example, `git_oid_fromstr`
+  is deprecated, and forwards to `git_oid_from_string` which
+  takes a `gid_oid_t` type argument.
+
+  *Note*: if you create `git_oid`s yourself, the object ID data
+  _must be zero-padded_. Meaning that when you put a SHA1 OID into
+  a `git_oid`, the first 20 bytes represent the object ID, and the
+  remaining 12 bytes must be zeroed.
+
+* **Reftables support**
+  libgit2 now supports repositories that use the
+  [reftable](https://git-scm.com/docs/reftable) reference storage
+  format, in addition to the traditional "files" format (loose and
+  packed references). Reftables may improve performace for large
+  repositories with many references.
+
+  To create a new repository using reftables, set the new
+  `refdb_type` field in `git_repository_init_options` to
+  `GIT_REFDB_REFTABLE`; the default remains `GIT_REFDB_FILES`.
+
+* **Update status API**
+  The `git_status_workdir` is now a straightforward way to get the
+  status of the working directory. It has an option structure and
+  behavior flags that are consistent with libgit2. The existing
+  status APIs (`git_status_list_new` and `git_status_foreach`) are
+  deprecated but remain available for backward compatibility..
+
+* **Updated commit API**
+  There are now simpler commit APIs that use smart defaults to support
+  workflows more like git's `commit` or `amend` command-line tools;
+  `git_commit_create_from_stage` will simply commit the index and
+  take (optional) options arguments.
+
+  In addition, `git_commit_create_ext` exists as the full API,
+  with an options structure that supports expanded capabilities.
+
+## Breaking changes
+
+* Checkout progress callbacks (`git_checkout_progress_cb`) now return
+  an int. Like other callbacks, return zero to continue, or a non-zero
+  value to stop checkout. For backward compatibility, simply
+  `return 0`. Note that the callback also runs during the planning
+  stages; step counts are zero until the planning is complete and the
+  total is known.
+
+* Multiple `payload` options have been collapsed in the options
+  structures. A single options structure now has a single callback
+  `payload`. Callers should set up an indirection to support multiple
+  callback values, where necessary.
+
+* `git_oid` structures are now larger to support SHA256. When they
+  contain SHA1 data, they must be zero-padded.
+
+* Custom remotes must include an `oid_type` callback.
+
+* A fully zeroed `git_oid` structure has no type and is therefore
+  invalid. For a "null" or "zero" OID, use `GIT_OID_SHA1_ZERO` or
+  `GIT_OID_SHA256_ZERO`, and for comparison use `git_oid_is_zero`
+  which takes the type into account.
+
+* Diff and status now attempt to do a best-effort update of the stat
+  data in the index. If the index is unlocked, they will attempt to
+  do an update; if the index is locked, they will not. Callers can
+  change this behavior with the `git_index_update_t` option; the
+  `UPDATE_INDEX` flag is preserved for backward compatibility.
+
+* "Program Data" configuration files (`GIT_CONFIG_LEVEL_PROGRAMDATA`)
+  have been removed. This is for compatibility with git.
+
+* `GIT_REPOSITORY_INIT_NO_DOTGIT_DIR` can no longer be specified; it
+  does not make sense to not specify a separate working directory.
+
+* `GIT_OBJECT_OFS_DELTA` and `GIT_OBJECT_REF_DELTA` have been
+  deprecated as object types. These are not object types, they're
+  packfile entry types, and should not have been treated as such.
+
+* `git_reference_cmp` now considers the name (not just the reference
+  target) in comparison. Two references with different names will
+  compare as different.
+
+## What's Changed
+
+### New features
+
+* cli: add version command by @ethomson in
+  https://github.com/libgit2/libgit2/pull/6995
+* sha256: simplify API changes for sha256 support by @ethomson in
+  https://github.com/libgit2/libgit2/pull/6975
+* Introduce `git_libgit2_buildinfo` by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7007
+* Introduction of the "refFormat" extension by @pks-gitlab in
+  https://github.com/libgit2/libgit2/pull/7102
+* Reftables support by @pks-gitlab in
+  https://github.com/libgit2/libgit2/pull/7117
+* oid: sha1s must now be zero-padded by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7220
+* Introduce a new commit API by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7237
+* CLI: commit command by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7259
+* revwalk: Add option to filter based on pathspec by @AHSauge in
+  https://github.com/libgit2/libgit2/pull/7281
+* Add support for reading bloom filter chunks by @AHSauge in
+  https://github.com/libgit2/libgit2/pull/7279
+* sha256: it's what's for breakfast by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7261
+* Add support for arbitrary index extensions by @dislogical in
+  https://github.com/libgit2/libgit2/pull/7176
+* Add Merge Support for `octopus` Strategy by @jar-of-salt in
+  https://github.com/libgit2/libgit2/pull/7129
+* pack: respect pack.window and core.bigFileThreshold by @xokdvium in
+  https://github.com/libgit2/libgit2/pull/7367
+* Add read-only support for local Git bundle files by @benjaminy in
+  https://github.com/libgit2/libgit2/pull/7338
+* config: expose `git_config_backend_from_string`... by @xokdvium in
+  https://github.com/libgit2/libgit2/pull/7366
+* status: introduce `git_status_workdir` by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7546
+* openssl: verify certificates with Apple SecTrust by @weihanglo in
+  https://github.com/libgit2/libgit2/pull/7584
+* cmake: enable full RELRO for Linux shared builds by @DicksonWu654
+  in https://github.com/libgit2/libgit2/pull/7594
+* checkout: allow cancellation via the progress callback by
+  @vobloeb in https://github.com/libgit2/libgit2/pull/7578
+* Unify on a single payload callback per options structure
+  by @ethomson in https://github.com/libgit2/libgit2/pull/7603
+
+### Bug fixes
+
+* No `.git` for separate workdir by @ethomson in
+  https://github.com/libgit2/libgit2/pull/6982
+* refs: make `git_reference_cmp` consider the name by @ethomson in
+  https://github.com/libgit2/libgit2/pull/6346
+* Object type simplification by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7000
+* ssh: use more compatible git commands over ssh by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7085
+* Fix handling of pseudorefs with different refdb backends by
+  @pks-gitlab in https://github.com/libgit2/libgit2/pull/7111
+* fix(refs): attach refdb owner to loose pseudorefs by @weihanglo in
+  https://github.com/libgit2/libgit2/pull/7227
+* repository: fix operators in `foreach_worktree` by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7231
+* indexer: Initialise all members of `git_indexer_progress` by
+  @lrm29 in https://github.com/libgit2/libgit2/pull/7049
+* remote: don't create empty `FETCH_HEAD` file when update suppressed by
+  @kcsaul in https://github.com/libgit2/libgit2/pull/7244
+* diff: make `git_diff_from_buffer` diffs show binary data when printed
+  by @timonvo in https://github.com/libgit2/libgit2/pull/7051
+* Fix the null reference vulnerability. by @QiuYitai in
+  https://github.com/libgit2/libgit2/pull/7052
+* Fix memory leak in `git_revparse()` by @bakersdozen123 in
+  https://github.com/libgit2/libgit2/pull/7193
+* Update `GIT_DIFF_OPTIONS_INIT` macro by @OlekRaymond in
+  https://github.com/libgit2/libgit2/pull/7157
+* fix: `git_remote_download` assumes oid capability by @DanConwayDev in
+  https://github.com/libgit2/libgit2/pull/7123
+* revwalk: Fix root commits being dropped if expact path is set by
+  @AHSauge in https://github.com/libgit2/libgit2/pull/7291
+* blame: guard against NULL hunk summary when duplicating by @SAY-5 in
+  https://github.com/libgit2/libgit2/pull/7321
+* rebase: make a deep copy of the options by @carlosmn in
+  https://github.com/libgit2/libgit2/pull/7320
+* deps/reftable: update to 0b75ef5168 by @pks-t in
+  https://github.com/libgit2/libgit2/pull/7327
+* patch: accept empty-file diffs with no hunk by @tarann26 in
+  https://github.com/libgit2/libgit2/pull/7331
+* index: improve file/dir conflicts handling by @tarann26 in
+  https://github.com/libgit2/libgit2/pull/7332
+* path: initialize diriter iconv state by @subotac in
+  https://github.com/libgit2/libgit2/pull/7336
+* fix signed-integer overflow in `git_config_parse_int64()` by
+  @yvonnelxxxx in https://github.com/libgit2/libgit2/pull/7344
+* fix(zstream): fail on truncated input instead of looping forever by
+  @weihanglo in https://github.com/libgit2/libgit2/pull/7346
+* diff: report real progress in `git_diff_file_cb` by @atom2ueki in
+  https://github.com/libgit2/libgit2/pull/7340
+* clone: reject unknown URL schemes by @sb123sb123 in
+  https://github.com/libgit2/libgit2/pull/7386
+* transports: free ref packet when capability parsing fails by
+  @junkilee80 in https://github.com/libgit2/libgit2/pull/7382
+* fix: misaligned `uint32_t` load in `SHA1DCUpdate` by @yvonnelxxxx in
+  https://github.com/libgit2/libgit2/pull/7351
+* tests: pass `size_t` to options that read a `size_t` by @msuozzo in
+  https://github.com/libgit2/libgit2/pull/7407
+* delta: fail on truncated packfile instead of looping forever by
+  @kalt2212 in https://github.com/libgit2/libgit2/pull/7402
+* cli: default hash-object validation to the default OID type by
+  @Alb3e3 in https://github.com/libgit2/libgit2/pull/7370
+* Fix cached memory retrieval in settings.c by @pwoosam in
+  https://github.com/libgit2/libgit2/pull/7379
+* pool: fix the build with `DEBUG_POOL` by @msuozzo in
+  https://github.com/libgit2/libgit2/pull/7408
+* tests: don't require nsec files to exist by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7415
+* checkout: honor core.symlinks in the dirtiness check (#7363) by
+  @AetherAI3 in https://github.com/libgit2/libgit2/pull/7368
+* http: Move call to `git_http_client_free` from `http_free` to
+  `http_close`. by @civodul in
+  https://github.com/libgit2/libgit2/pull/7372
+* fix: correct operator precedence in error handling checks by @kapankov
+  in https://github.com/libgit2/libgit2/pull/7426
+* submodule: don't read before the path buffer in lookup by
+  @akshat-lakhera in https://github.com/libgit2/libgit2/pull/7470
+* worktree: return not found for an ODB-only repository by @omrzk in 
+  https://github.com/libgit2/libgit2/pull/7468
+* hashmap: correctly size the maximum bucket count by @ethomson
+* apply: avoid content_len underflow when reapplying a patch by @insaf021
+  in https://github.com/libgit2/libgit2/pull/7450
+* submodule: reject repositories without a working directory by @Artyx71
+  in https://github.com/libgit2/libgit2/pull/7474
+* net: bracket IPv6 hosts when formatting URLs by @astunm in
+  https://github.com/libgit2/libgit2/pull/7478
+* config: require a variable name to begin with a letter by @arpitjain099
+  in https://github.com/libgit2/libgit2/pull/7504
+* revwalk: treat a match-all pathspec as a wildcard by @Amorth in
+  https://github.com/libgit2/libgit2/pull/7505
+* array: don't malloc(0) by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7510
+* transports: parse object-format at the end of a ref packet by
+  @fajtaiandris in https://github.com/libgit2/libgit2/pull/7591
+* index: use consistent case-insensitive path comparisons by @yss25
+  in https://github.com/libgit2/libgit2/pull/7524
+* transports: parse object-format at the end of a ref packet by
+  @fajtaiandris in https://github.com/libgit2/libgit2/pull/7591
+* hashsig: don't read past the end when skipping whitespace by
+  @insaf021 in https://github.com/libgit2/libgit2/pull/7597
+* Fix value of GIT_STATUS_OPT_UPDATE_INDEX by @csware in
+  https://github.com/libgit2/libgit2/pull/7601
+* commit-graph: use the repository hash for the header and checksum
+  by @tetsuo in https://github.com/libgit2/libgit2/pull/7566
+* Fix 32-bit overflow in commit-graph and midx chunk length checks
+  by @mr-hrydarie in https://github.com/libgit2/libgit2/pull/7587
+* checkout: simplify the tracked name lookup by @ethomson in
+  https://github.com/libgit2/libgit2/7607
+* SHA-256 fixes: push object-format, commit-graph, pack index
+  and multi-pack-index by @velo in
+  https://github.com/libgit2/libgit2/pull/7568
+* Revert "test" commit causing FTBFS by @carlosmn in
+  https://github.com/libgit2/libgit2/pull/7609
+
+### Security fixes
+
+* ssl: enforce TLS v1.2 (or better) by @ethomson in
+  https://github.com/libgit2/libgit2/pull/6966
+* Update zlib to version 1.4 by @csware in
+  https://github.com/libgit2/libgit2/pull/7481
+* Update xdiff by @csware in
+  https://github.com/libgit2/libgit2/pull/7482
+* Fix for GHSA-9346-3g96-rxw8 and GHSA-7jgv-6j49-7xhr
+  (reported by @HughLewis20 and @euriconicacio)
+* Fix for GHSA-mg45-xxh9-48x3, GHSA-v33w-7x44-624p, and
+  GHSA-9v9r-jc77-4qjm (reported by @CuB3y0nd,
+  @seslo82, @Sissy0022, and @jalal-82)
+* Fix for GHSA-7pgc-27cg-m868 (reported by @izzysec)
+* Fix for GHSA-45q8-xj86-49x5 and GHSA-3cr3-9gx4-948m
+  (reported by @4n86rakam1 and @alepacheco)
+* Fix for GHSA-cfj8-gwwr-ghw4 and GHSA-fhx3-hc36-hr6m
+  (reported by @kitknox and @AploSec)
+* Fix for GHSA-vvqg-227f-7j3w (reported by
+  @thomas-chauchefoin-tob)
+* Fix for GHSA-983m-x2hp-5mfj (reported by @AploSec)
+* Fix for GHSA-j8hq-x7pm-v8fm and GHSA-2g7x-qmw2-g6cg
+  (reported by @booxter and @IanHollow)
+* net: reject control characters in relative redirects
+  by @insaf021 in https://github.com/libgit2/libgit2/pull/7588
+* process: fix backslash escaping in win32 git_process__cmdline
+  by @insaf021 in https://github.com/libgit2/libgit2/pull/7494
+* ntlmclient: bound target-info string reads in read_string
+  by @insaf021 in https://github.com/libgit2/libgit2/pull/7447
+
+### Code cleanups
+
+* Introduce `git_object_id_from...` APIs by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7001
+* fs: remove unused variable by @ethomson in
+  44c05e5d12f2b8b86b9730bb50f27daf74143782
+* Properly deprecate old status APIs by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7592
+
+### Benchmarks
+
+* Add profiling data to benchmarks  by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7010
+* benchmarks: report commit of build by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7008
+* cli: fix benchmark commit interrogation by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7042
+* Benchmarks: refactoring by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7043
+* Benchmark the OID code by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7207
+
+### Build and CI improvements
+
+* Update cmake `USE_` options for consistency by @ethomson in
+  https://github.com/libgit2/libgit2/pull/6994
+* Remove strange bundled libssh2 and chromium by @ethomson in
+  https://github.com/libgit2/libgit2/pull/6999
+* clar: update to latest by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7189
+* ab tests: enable sha256 by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7208
+* main: revert a/b test debugging changes by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7209
+* Test fixes to prepare for the reftable backend by @pks-gitlab in
+  https://github.com/libgit2/libgit2/pull/7113
+* docs: update README to remove Coverity Scan badge by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7251
+* Adding missing includes in public header files by @yonathan-ashebir in
+  https://github.com/libgit2/libgit2/pull/7121
+* cmake: fix creation of static lib in xcode by @dyfer in
+  https://github.com/libgit2/libgit2/pull/7139
+* Fixing install of headers when using an experimental feature by
+  @Honeybunch in https://github.com/libgit2/libgit2/pull/7202
+* ci: local build options by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7197
+* ci updates by @ethomson in https://github.com/libgit2/libgit2/pull/7256
+* cmake: correct private/public include split by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7257
+* tests: Fix stat tests on 32bit systems by @yelninei in
+  https://github.com/libgit2/libgit2/pull/7170
+* ci: drop coverity, add sonarqube by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7276
+* Add build flag for disable http transport by @mrdimidium in
+  https://github.com/libgit2/libgit2/pull/7245
+* Docs updates by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7292
+* cmake: mark system libraries are private link libraries by @rossburton
+  in https://github.com/libgit2/libgit2/pull/7324
+* Update Windows static builds by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7333
+* Don't export API symbols on static build by @HenriquedoVal in
+  https://github.com/libgit2/libgit2/pull/7112
+* build(msvc): don't compile a static libgit2 with /GL by @bugale in
+  https://github.com/libgit2/libgit2/pull/7295
+* ci: update old linux to use new git by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7334
+* cmake: include DefaultCFlags before Check* / Find* modules by
+  @michael-g-matthews in https://github.com/libgit2/libgit2/pull/7362
+* ci: drop SHA256 builds, add reftable builds to nightlies by @ethomson
+  in 1e6aef73fd7f0a93656850babe33772196af621b
+* ci: only publish documentation on the main repo by @ethomson in
+  74e9a78d43cc5f6518b54e375f23adfe9b24efb0
+* ci: install unzip on win32 by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7567
+* ci: update to macos-15 by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7495
+
+### Documentation improvements
+
+* flamegraph: theme for libgit2 benchmarks site by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7014
+* Update licenses by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7086
+* Add SwiftGitX to README bindings list by @ibrahimcetin in
+  https://github.com/libgit2/libgit2/pull/7161
+* Add swift-libgit2 language binding to README by @bakersdozen123 in
+  https://github.com/libgit2/libgit2/pull/7166
+* clar: update with const correct iterator by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7230
+* docs: proceed when version folder doesn't exist by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7252
+* feat: Add an example for the rebase API by @ambv in
+  https://github.com/libgit2/libgit2/pull/7150
+* examples: don't system() anything by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7274
+* commit.h: remove stray `*` in `git_commit_amend()` docs by
+  @DanielEScherzer in https://github.com/libgit2/libgit2/pull/7269
+* Fix a small documentation error by @yonathan-ashebir in
+  https://github.com/libgit2/libgit2/pull/7277
+* Add Git2Dart to README.md by @501st-alpha1 in
+  https://github.com/libgit2/libgit2/pull/7308
+* docs: specify filter flags by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7325
+* docs: fix six @param names that do not match the signatures by
+  @karpovantonme in https://github.com/libgit2/libgit2/pull/7341
+* Update Guile-Git URL. by @civodul in
+  https://github.com/libgit2/libgit2/pull/7374
+* remote: document branch mapping in push refspecs by
+  @Alind1007 in https://github.com/libgit2/libgit2/pull/7606
+
+### Git compatibility fixes
+
+* Add support for `/*` wildcard in safe.directory by @csware in
+  https://github.com/libgit2/libgit2/pull/7265
+* Add support for reading newer commit graphs by skip reading GDA2/GDO2
+  by @AHSauge in https://github.com/libgit2/libgit2/pull/7271
+* repository: use commondir for is_shallow by @roberth in
+  https://github.com/libgit2/libgit2/pull/7322
+* mmap: use private mappings for read-only files by @0xferrous in
+  https://github.com/libgit2/libgit2/pull/7315
+* cli: Set remote_cb clone option when branch and depth are specified by
+  @Grimpper in https://github.com/libgit2/libgit2/pull/7323
+* Remove program data usage by @ethomson in
+  https://github.com/libgit2/libgit2/pull/7329
+* Don't guess/search PROGRAMDATA\Git config any more by @csware in
+  https://github.com/libgit2/libgit2/pull/6152
+* safe.directory: on Windows, treat non-elevated members of the
+  Administrators group as owners of Administrators-owned repositories
+  by @csware and Tyrie Vella in f9f36a6fce8cef6fc912b3c2c219e1d8ab847115
+   and cc477ee897bac9af697d642430130be6f912fab8
+
+### Dependency updates
+
+* Update reftable to b8242b093d  by @KarthikNayak in
+  https://github.com/libgit2/libgit2/pull/7371
+
+## New Contributors
+
+* @ibrahimcetin made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7161
+* @timonvo made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7051
+* @yonathan-ashebir made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7121
+* @dyfer made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7139
+* @QiuYitai made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7052
+* @Honeybunch made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7202
+* @yelninei made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7170
+* @OlekRaymond made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7157
+* @mrdimidium made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7245
+* @DanConwayDev made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7123
+* @0xferrous made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7315
+* @SAY-5 made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7321
+* @Grimpper made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7323
+* @rossburton made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7324
+* @HenriquedoVal made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7112
+* @bugale made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7295
+* @tarann26 made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7331
+* @subotac made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7336
+* @dislogical made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7176
+* @yvonnelxxxx made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7344
+* @karpovantonme made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7341
+* @KarthikNayak made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7371
+* @atom2ueki made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7340
+* @sb123sb123 made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7386
+* @junkilee80 made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7382
+* @msuozzo made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7407
+* @kalt2212 made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7402
+* @Alb3e3 made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7370
+* @pwoosam made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7379
+* @michael-g-matthews made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7362
+* @benjaminy made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7338
+* @AetherAI3 made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7368
+* @kapankov made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7426
+* @akshat-lakhera made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7470
+* @omrzk made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7468
+* @insaf021 made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7450
+* @Artyx71 made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7474
+* @astunm made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7478
+* @arpitjain099 made their first contribution
+  in https://github.com/libgit2/libgit2/pull/7504
+* @Amorth made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7505
+* @yss25 made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7524
+* @fajtaiandris made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7591
+* @Alind1007 made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7606
+* @DicksonWu654 made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7594
+* @vobloeb made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7578
+* @mr-hrydarie made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7587
+* @tetsuo made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7566
+* @velo made their first contribution in
+  https://github.com/libgit2/libgit2/pull/7568
+
+**Full Changelog**: https://github.com/libgit2/libgit2/compare/v1.9.0...v2.0.0
+
 v1.9.7
 ------
 
