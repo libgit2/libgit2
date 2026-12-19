@@ -1058,3 +1058,13 @@ void test_gitstr__avoid_printing_into_oom_buffer(void)
 	 */
 	cl_git_fail(git_str_puts(&buf, "foobar"));
 }
+
+void test_gitstr__zero_initialized_accessors(void)
+{
+	git_str zero = { NULL, 0, 0 };
+
+	cl_assert_equal_s("", git_str_cstr(&zero));
+	cl_assert_equal_p(git_str_cstr(&zero), git_str_end(&zero));
+	cl_assert_equal_i(-1, (int)git_str_find(&zero, 'a'));
+	cl_assert_equal_i(0, git_str_is_binary(&zero));
+}
