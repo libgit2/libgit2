@@ -653,9 +653,9 @@ int git_pkt_parse_line(
 		error = ng_pkt(pkt, line, len);
 	else if (!git__prefixncmp(line, len, "unpack"))
 		error = unpack_pkt(pkt, line, len);
-	else if (!git__prefixcmp(line, "shallow"))
+	else if (!git__prefixncmp(line, len, "shallow"))
 		error = shallow_pkt(pkt, line, len, data);
-	else if (!git__prefixcmp(line, "unshallow"))
+	else if (!git__prefixncmp(line, len, "unshallow"))
 		error = unshallow_pkt(pkt, line, len, data);
 	else
 		error = ref_pkt(pkt, line, len, data);

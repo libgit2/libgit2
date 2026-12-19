@@ -89,7 +89,7 @@ int lg2_clone(git_repository *repo, int argc, char **argv)
 	/* Set up options */
 	checkout_opts.checkout_strategy = GIT_CHECKOUT_SAFE;
 	checkout_opts.progress_cb = checkout_progress;
-	checkout_opts.progress_payload = &pd;
+	checkout_opts.payload = &pd;
 	clone_opts.checkout_opts = checkout_opts;
 	clone_opts.fetch_opts.callbacks.sideband_progress = sideband_progress;
 	clone_opts.fetch_opts.callbacks.transfer_progress = &fetch_progress;

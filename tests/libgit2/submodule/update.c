@@ -96,7 +96,7 @@ void test_submodule_update__update_submodule(void)
 	g_repo = setup_fixture_submodule_simple();
 
 	update_options.checkout_opts.progress_cb = checkout_progress_cb;
-	update_options.checkout_opts.progress_payload = &update_payload;
+	update_options.checkout_opts.payload = &update_payload;
 
 	update_options.fetch_opts.callbacks.update_refs = update_refs;
 	update_options.fetch_opts.callbacks.payload = &update_payload;
@@ -143,7 +143,7 @@ void test_submodule_update__update_submodule_with_path(void)
 	g_repo = setup_fixture_submodule_with_path();
 
 	update_options.checkout_opts.progress_cb = checkout_progress_cb;
-	update_options.checkout_opts.progress_payload = &update_payload;
+	update_options.checkout_opts.payload = &update_payload;
 
 	update_options.fetch_opts.callbacks.update_refs = update_refs;
 	update_options.fetch_opts.callbacks.payload = &update_payload;
@@ -241,7 +241,7 @@ void test_submodule_update__update_already_checked_out_submodule(void)
 	g_repo = setup_fixture_submodule_simple();
 
 	update_options.checkout_opts.progress_cb = checkout_progress_cb;
-	update_options.checkout_opts.progress_payload = &update_payload;
+	update_options.checkout_opts.payload = &update_payload;
 
 	/* Initialize and update the sub repository */
 	cl_git_pass(git_submodule_lookup(&sm, g_repo, "testrepo"));
@@ -319,7 +319,7 @@ void test_submodule_update__update_blocks_on_dirty_wd(void)
 
 	update_options.checkout_opts.notify_flags = GIT_CHECKOUT_NOTIFY_CONFLICT;
 	update_options.checkout_opts.notify_cb = checkout_notify_cb;
-	update_options.checkout_opts.notify_payload = &update_payload;
+	update_options.checkout_opts.payload = &update_payload;
 
 	/* Initialize and update the sub repository */
 	cl_git_pass(git_submodule_lookup(&sm, g_repo, "testrepo"));

@@ -170,7 +170,7 @@ int cmd_clone(int argc, char **argv)
 
 	if (depth && branch) {
 		clone_opts.remote_cb = create_remote_cb;
-		clone_opts.remote_cb_payload = branch;
+		clone_opts.payload = branch;
 	}
 
 	if (!checkout)
@@ -195,7 +195,7 @@ int cmd_clone(int argc, char **argv)
 		clone_opts.fetch_opts.callbacks.payload = &progress;
 
 		clone_opts.checkout_opts.progress_cb = cli_progress_checkout;
-		clone_opts.checkout_opts.progress_payload = &progress;
+		clone_opts.checkout_opts.payload = &progress;
 
 		printf("Cloning into '%s'...\n", local_path);
 	}

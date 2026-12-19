@@ -99,7 +99,7 @@ struct git_packbuilder {
 	unsigned int nr_threads; /* nr of threads to use */
 
 	git_packbuilder_progress progress_cb;
-	void *progress_cb_payload;
+	void *payload;
 
 	/* the time progress was last reported, in millisecond ticks */
 	uint64_t last_progress_report_time;

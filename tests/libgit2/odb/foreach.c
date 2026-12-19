@@ -46,6 +46,27 @@ void test_odb_foreach__foreach(void)
 	cl_assert_equal_i(61 + 1640, nobj); /* count + in-pack */
 }
 
+static int foreach_exists_cb(const git_oid *oid, void *data)
+{
+	int *nobj = data;
+	(*nobj)++;
+
+	cl_assert(git_odb_exists(_odb, oid));
+
+	return 0;
+}
+
+void test_odb_foreach__foreach_sha256(void)
+{
+	int nobj = 0;
+
+	cl_git_pass(git_repository_open(&_repo, cl_fixture("testrepo_256.git")));
+	cl_git_pass(git_repository_odb(&_odb, _repo));
+
+	cl_git_pass(git_odb_foreach(_odb, foreach_exists_cb, &nobj));
+	cl_assert_equal_i(60 + 1640, nobj); /* count + in-pack */
+}
+
 void test_odb_foreach__one_pack(void)
 {
 	git_odb_backend *backend = NULL;

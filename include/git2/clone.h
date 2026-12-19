@@ -150,12 +150,6 @@ typedef struct git_clone_options {
 	git_repository_create_cb repository_cb;
 
 	/**
-	 * An opaque payload to pass to the git_repository creation callback.
-	 * This parameter is ignored unless repository_cb is non-NULL.
-	 */
-	void *repository_cb_payload;
-
-	/**
 	 * A callback used to create the git_remote, prior to its being
 	 * used to perform the clone operation. See the documentation for
 	 * git_remote_create_cb for details. This parameter may be NULL,
@@ -163,11 +157,19 @@ typedef struct git_clone_options {
 	 */
 	git_remote_create_cb remote_cb;
 
-	/**
-	 * An opaque payload to pass to the git_remote creation callback.
-	 * This parameter is ignored unless remote_cb is non-NULL.
-	 */
+#ifndef GIT_DEPRECATE_HARD
+	/** @deprecated use `payload` */
+	void *repository_cb_payload;
+
+	/** @deprecated use `payload` */
 	void *remote_cb_payload;
+#else
+	void *reserved1;
+	void *reserved2;
+#endif
+
+	/** A payload passed to `repository_cb` and `remote_cb`. */
+	void *payload;
 } git_clone_options;
 
 /** Current version for the `git_clone_options` structure */

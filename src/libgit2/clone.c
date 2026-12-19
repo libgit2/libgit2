@@ -325,16 +325,21 @@ static int default_remote_create(
  */
 
 static int create_and_configure_origin(
-		git_remote **out,
-		git_repository *repo,
-		const char *url,
-		const git_clone_options *options)
+	git_remote **out,
+	git_repository *repo,
+	const char *url,
+	const git_clone_options *options)
 {
 	int error;
 	git_remote *origin = NULL;
 	char buf[GIT_PATH_MAX];
 	git_remote_create_cb remote_create = options->remote_cb;
-	void *payload = options->remote_cb_payload;
+
+	void *payload =
+#ifndef GIT_DEPRECATE_HARD
+		options->remote_cb_payload ? options->remote_cb_payload :
+#endif
+		options->payload;
 
 	/* If the path is local and exists it should be the absolute path. */
 	if (!git_net_str_is_url(url) && git_fs_path_root(url) < 0 &&
@@ -612,6 +617,7 @@ static int clone_repo(
 	git_clone_options options = GIT_CLONE_OPTIONS_INIT;
 	uint32_t rmdir_flags = GIT_RMDIR_REMOVE_FILES;
 	git_repository_create_cb repository_cb;
+	void *payload;
 
 	GIT_ASSERT_ARG(out);
 	GIT_ASSERT_ARG(url);
@@ -644,7 +650,13 @@ static int clone_repo(
 	else
 		repository_cb = default_repository_create;
 
-	if ((error = repository_cb(&repo, local_path, options.bare, options.repository_cb_payload)) < 0)
+	payload =
+#ifndef GIT_DEPRECATE_HARD
+		options.repository_cb_payload ? options.repository_cb_payload :
+#endif
+		options.payload;
+
+	if ((error = repository_cb(&repo, local_path, options.bare, payload)) < 0)
 		return error;
 
 	if (!(error = create_and_configure_origin(&origin, repo, url, &options))) {

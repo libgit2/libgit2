@@ -140,7 +140,7 @@ static int commit_graph_parse_oid_lookup(
 {
 	uint32_t i;
 	unsigned char *oid, *prev_oid, zero_oid[GIT_OID_MAX_SIZE] = {0};
-	size_t oid_size;
+	size_t oid_size, expected_length;
 
 	oid_size = git_oid_size(file->oid_type);
 
@@ -148,7 +148,10 @@ static int commit_graph_parse_oid_lookup(
 		return commit_graph_error("missing OID Lookup chunk");
 	if (chunk_oid_lookup->length == 0)
 		return commit_graph_error("empty OID Lookup chunk");
-	if (chunk_oid_lookup->length != file->num_commits * oid_size)
+	if (git__multiply_sizet_overflow(&expected_length,
+				(size_t)file->num_commits, oid_size))
+		return commit_graph_error("OID Lookup chunk length overflows");
+	if (chunk_oid_lookup->length != expected_length)
 		return commit_graph_error("OID Lookup chunk has wrong length");
 
 	file->oid_lookup = oid = (unsigned char *)(data + chunk_oid_lookup->offset);
@@ -168,12 +171,16 @@ static int commit_graph_parse_commit_data(
 		struct git_commit_graph_chunk *chunk_commit_data)
 {
 	size_t oid_size = git_oid_size(file->oid_type);
+	size_t expected_length;
 
 	if (chunk_commit_data->offset == 0)
 		return commit_graph_error("missing Commit Data chunk");
 	if (chunk_commit_data->length == 0)
 		return commit_graph_error("empty Commit Data chunk");
-	if (chunk_commit_data->length != file->num_commits * (oid_size + 16))
+	if (git__multiply_sizet_overflow(&expected_length,
+				(size_t)file->num_commits, oid_size + 16))
+		return commit_graph_error("Commit Data chunk length overflows");
+	if (chunk_commit_data->length != expected_length)
 		return commit_graph_error("Commit Data chunk has wrong length");
 
 	file->commit_data = data + chunk_commit_data->offset;
@@ -205,6 +212,7 @@ static int commit_graph_parse_bloom_filter(
 {
 	const unsigned char *data_header = data + bloom_filter_data->offset;
 	uint32_t hash_version;
+	size_t expected_length;
 
 	/*
 	 * Both index and data need to be present to have a valid bloom filter
@@ -215,7 +223,10 @@ static int commit_graph_parse_bloom_filter(
 		bloom_filter_data->length < 12)
 		return 0;
 
-	if (bloom_filter_index->length != file->num_commits * sizeof(uint32_t))
+	if (git__multiply_sizet_overflow(&expected_length,
+				(size_t)file->num_commits, sizeof(uint32_t)))
+		return commit_graph_error("Bloom Filter Index chunk length overflows");
+	if (bloom_filter_index->length != expected_length)
 		return commit_graph_error("malformed Bloom Filter Index chunk");
 
 	hash_version = git__get_be32(data_header);
@@ -947,6 +958,7 @@ static int compute_generation_numbers(git_vector *commits)
 		size_t parent_i, *parent_idx_ptr;
 		struct packed_commit *parent_packed_commit;
 		git_oid *parent_id;
+		git_array_clear(child_packed_commit->parent_indices);
 		git_array_init_to_size(
 				child_packed_commit->parent_indices,
 				git_array_size(child_packed_commit->parents));

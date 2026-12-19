@@ -1463,8 +1463,7 @@ void test_checkout_conflict__report_progress(void)
 	};
 
 	opts.progress_cb = collect_progress;
-	opts.progress_payload = &paths;
-
+	opts.payload = &paths;
 
 	create_index(checkout_index_entries, 12);
 	cl_git_pass(git_index_write(g_index));
