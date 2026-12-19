@@ -74,6 +74,7 @@ typedef struct {
 	git_checkout_perfdata perfdata;
 	git_hashset_str mkdir_pathcache;
 	git_attr_session attr_session;
+	git_vector index_snapshot;
 	git_vector tracked_names;
 	bool tracked_names_loaded;
 	bool tracked_names_icase;
@@ -2139,33 +2140,16 @@ GIT_INLINE(bool) checkout_label_char_is_flattened(char c)
 	return false;
 }
 
-static int checkout_tracked_cmp(const void *a, const void *b)
-{
-	return strcmp(a, b);
-}
-
-static int checkout_tracked_add_index(
-	checkout_data *data, git_index *index)
+static int checkout_tracked_add_entries(
+	checkout_data *data, git_vector *entries)
 {
 	const git_index_entry *entry;
-	size_t i, j, len;
-	char *name;
+	size_t i;
 
-	for (i = 0; (entry = git_index_get_byindex(index, i)) != NULL; i++) {
-		len = strlen(entry->path);
-
-		if ((name = git__malloc(len + 1)) == NULL)
+	git_vector_foreach(entries, i, entry) {
+		if (git_vector_insert(&data->tracked_names,
+				(char *)entry->path) < 0)
 			return -1;
-
-		for (j = 0; j < len; j++)
-			name[j] = data->tracked_names_icase ?
-				(char)git__tolower(entry->path[j]) : entry->path[j];
-		name[len] = '\0';
-
-		if (git_vector_insert(&data->tracked_names, name) < 0) {
-			git__free(name);
-			return -1;
-		}
 	}
 
 	return 0;
@@ -2173,10 +2157,18 @@ static int checkout_tracked_add_index(
 
 /*
  * Collect the paths that this checkout knows about, in every index
- * and at every stage. Case is folded once for the whole checkout,
- * if any of the indexes or the configuration ignore case, instead of
- * trusting the flag on each index: the in-memory index that a merge
- * checks out doesn't carry core.ignorecase.
+ * and at every stage, sorted with a single comparison for the whole
+ * checkout: case-insensitive if the configuration or any of the
+ * indexes ignores case, instead of trusting the flag on each index.
+ * The in-memory index that a merge checks out doesn't carry
+ * core.ignorecase, and the repository's index only reads it when it
+ * is loaded.
+ *
+ * The names point into the index entries rather than being copied.
+ * Checkout updates the repository's index as it writes conflicts, so
+ * hold a snapshot of it: that defers freeing any entry that is
+ * removed until the checkout is done. The target's entries are held
+ * by its iterator's own snapshot, and checkout doesn't change them.
  */
 static int checkout_tracked_names_load(checkout_data *data)
 {
@@ -2195,18 +2187,21 @@ static int checkout_tracked_names_load(checkout_data *data)
 	data->tracked_names_icase = ignorecase ||
 		git_iterator_ignore_case(data->target) ||
 		(target && target->ignore_case) ||
-		(data->index && data->index->ignore_case);
+		data->index->ignore_case;
 
-	if (git_vector_init(&data->tracked_names, 0, checkout_tracked_cmp) < 0)
+	if (git_vector_init(&data->tracked_names, 0,
+			data->tracked_names_icase ?
+			git__strcasecmp_cb : git__strcmp_cb) < 0)
+		return -1;
+
+	if (git_index_snapshot_new(&data->index_snapshot, data->index) < 0)
 		return -1;
 
 	data->tracked_names_loaded = true;
 
-	if (target && checkout_tracked_add_index(data, target) < 0)
-		return -1;
-
-	if (data->index && data->index != target &&
-	    checkout_tracked_add_index(data, data->index) < 0)
+	if ((target && target != data->index &&
+	     checkout_tracked_add_entries(data, &target->entries) < 0) ||
+	    checkout_tracked_add_entries(data, &data->index_snapshot) < 0)
 		return -1;
 
 	git_vector_sort(&data->tracked_names);
@@ -2216,9 +2211,9 @@ static int checkout_tracked_names_load(checkout_data *data)
 static int checkout_path_is_tracked(
 	bool *tracked, checkout_data *data, const char *path)
 {
-	size_t path_len = strlen(path), pos, i;
+	size_t path_len = strlen(path), pos;
+	int (*cmp)(const char *, const char *, size_t);
 	const char *name;
-	char *key;
 	int error;
 
 	*tracked = false;
@@ -2226,20 +2221,14 @@ static int checkout_path_is_tracked(
 	if ((error = checkout_tracked_names_load(data)) < 0)
 		return error;
 
-	if ((key = git__malloc(path_len + 1)) == NULL)
-		return -1;
+	cmp = data->tracked_names_icase ? git__strncasecmp : strncmp;
 
-	for (i = 0; i < path_len; i++)
-		key[i] = data->tracked_names_icase ?
-			(char)git__tolower(path[i]) : path[i];
-	key[path_len] = '\0';
-
-	git_vector_bsearch(&pos, &data->tracked_names, key);
+	git_vector_bsearch(&pos, &data->tracked_names, path);
 
 	for (; pos < data->tracked_names.length; pos++) {
 		name = git_vector_get(&data->tracked_names, pos);
 
-		if (strncmp(name, key, path_len) != 0)
+		if (cmp(name, path, path_len) != 0)
 			break;
 
 		if (name[path_len] == '\0' || name[path_len] == '/') {
@@ -2248,7 +2237,6 @@ static int checkout_path_is_tracked(
 		}
 	}
 
-	git__free(key);
 	return 0;
 }
 
@@ -2718,11 +2706,15 @@ static void checkout_data_clear(checkout_data *data)
 	git_str_dispose(&data->target_path);
 	git_str_dispose(&data->tmp);
 
+	if (data->tracked_names_loaded)
+		git_index_snapshot_release(&data->index_snapshot, data->index);
+
+	git_vector_dispose(&data->tracked_names);
+
 	git_index_free(data->index);
 	data->index = NULL;
 
 	git_hashset_str_dispose(&data->mkdir_pathcache);
-	git_vector_dispose_deep(&data->tracked_names);
 
 	git_attr_session__free(&data->attr_session);
 }
