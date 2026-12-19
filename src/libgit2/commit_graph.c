@@ -958,6 +958,7 @@ static int compute_generation_numbers(git_vector *commits)
 		size_t parent_i, *parent_idx_ptr;
 		struct packed_commit *parent_packed_commit;
 		git_oid *parent_id;
+		git_array_clear(child_packed_commit->parent_indices);
 		git_array_init_to_size(
 				child_packed_commit->parent_indices,
 				git_array_size(child_packed_commit->parents));

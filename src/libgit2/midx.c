@@ -20,7 +20,7 @@
 
 #define MIDX_SIGNATURE 0x4d494458 /* "MIDX" */
 #define MIDX_VERSION 1
-#define MIDX_OBJECT_ID_VERSION 1
+
 struct git_midx_header {
 	uint32_t signature;
 	uint8_t version;
@@ -199,10 +199,12 @@ int git_midx_parse(
 	hdr = ((struct git_midx_header *)data);
 
 	if (hdr->signature != htonl(MIDX_SIGNATURE) ||
-	    hdr->version != MIDX_VERSION ||
-	    hdr->object_id_version != MIDX_OBJECT_ID_VERSION) {
+	    hdr->version != MIDX_VERSION)
 		return midx_error("unsupported multi-pack index version");
-	}
+
+	if (hdr->object_id_version != idx->oid_type)
+		return midx_error("unsupported commit-graph object type");
+
 	if (hdr->chunks == 0)
 		return midx_error("no chunks in multi-pack index");
 
@@ -719,7 +721,7 @@ static int midx_write(
 
 	hdr.signature = htonl(MIDX_SIGNATURE);
 	hdr.version = MIDX_VERSION;
-	hdr.object_id_version = MIDX_OBJECT_ID_VERSION;
+	hdr.object_id_version = (uint8_t)w->oid_type;
 	hdr.base_midx_files = 0;
 
 	hash_cb_data.write_cb = write_cb;
