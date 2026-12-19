@@ -17,7 +17,7 @@ of libgit2.
   breaking API compatibility. This means that the SHA1-specific
   APIs remain but are deprecated. For example, `git_oid_fromstr`
   is deprecated, and forwards to `git_oid_from_string` which
-  takes a `gid_oid_t` type argument.
+  takes a `git_oid_t` type argument.
 
   *Note*: if you create `git_oid`s yourself, the object ID data
   _must be zero-padded_. Meaning that when you put a SHA1 OID into
@@ -234,8 +234,6 @@ of libgit2.
   https://github.com/libgit2/libgit2/pull/7505
 * array: don't malloc(0) by @ethomson in
   https://github.com/libgit2/libgit2/pull/7510
-* transports: parse object-format at the end of a ref packet by
-  @fajtaiandris in https://github.com/libgit2/libgit2/pull/7591
 * index: use consistent case-insensitive path comparisons by @yss25
   in https://github.com/libgit2/libgit2/pull/7524
 * transports: parse object-format at the end of a ref packet by
@@ -249,7 +247,7 @@ of libgit2.
 * Fix 32-bit overflow in commit-graph and midx chunk length checks
   by @mr-hrydarie in https://github.com/libgit2/libgit2/pull/7587
 * checkout: simplify the tracked name lookup by @ethomson in
-  https://github.com/libgit2/libgit2/7607
+  https://github.com/libgit2/libgit2/pull/7607
 * SHA-256 fixes: push object-format, commit-graph, pack index
   and multi-pack-index by @velo in
   https://github.com/libgit2/libgit2/pull/7568
