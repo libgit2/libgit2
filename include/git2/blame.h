@@ -236,6 +236,27 @@ typedef struct git_blame_hunk {
 	 * or the commit specified in git_blame_options.oldest_commit)
 	 */
 	char boundary;
+
+	/**
+	 * The commit that `orig_commit_id`'s version of the file was
+	 * compared with: of its parents, the first that has the file (at
+	 * `previous_path`, which differs if it was renamed) and whose
+	 * version is not the same as an earlier parent's.  This is
+	 * `git blame --porcelain`'s "previous", and the commit to blame
+	 * next to see what was there before.
+	 *
+	 * For lines that are not committed (in a blame of a buffer), it is
+	 * the commit the blame started from.  It is zero, and
+	 * `previous_path` is NULL, when there is none: for a boundary
+	 * commit, or a commit that added the file.
+	 */
+	git_oid previous_commit_id;
+
+	/**
+	 * The path of the file in `previous_commit_id`, or NULL if there is
+	 * no previous commit.
+	 */
+	const char *previous_path;
 } git_blame_hunk;
 
 /**

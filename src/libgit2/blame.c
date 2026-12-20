@@ -772,9 +772,11 @@ static int attribute_ranges(
 	const char        *path,
 	const blame_range *ranges,
 	size_t             range_count,
-	bool               boundary)
+	bool               boundary,
+	const git_oid     *previous_id,
+	const char        *previous_path)
 {
-	const char *interned = NULL;
+	const char *interned = NULL, *interned_previous = NULL;
 	size_t ri;
 
 	for (ri = 0; ri < range_count; ri++) {
@@ -794,11 +796,24 @@ static int attribute_ranges(
 				GIT_ERROR_CHECK_ALLOC(interned);
 			}
 
+			if (previous_path && !interned_previous) {
+				interned_previous = git_pool_strdup(
+					&blame->path_pool, previous_path);
+				GIT_ERROR_CHECK_ALLOC(interned_previous);
+			}
+
 			attr = &blame->attribution[fl];
 			git_oid_cpy(&attr->commit_id, commit_id);
 			attr->path      = interned;
 			attr->orig_line = r->suspect_start + j;
 			attr->boundary  = boundary;
+
+			if (previous_path)
+				git_oid_cpy(&attr->previous_id, previous_id);
+			else
+				git_oid_clear(&attr->previous_id, git_oid_type(commit_id));
+
+			attr->previous_path = interned_previous;
 			blame->remaining--;
 		}
 	}
@@ -1590,7 +1605,8 @@ static int process_suspect(git_blame *blame, blame_suspect *suspect)
 	    (!git_oid_is_zero(&blame->options.oldest_commit) &&
 	     git_oid_equal(&suspect->commit_id, &blame->options.oldest_commit))) {
 		error = attribute_ranges(blame, &suspect->commit_id,
-			suspect->path, suspect->ranges, suspect->range_count, true);
+			suspect->path, suspect->ranges, suspect->range_count, true,
+			NULL, NULL);
 		goto done;
 	}
 
@@ -1743,8 +1759,16 @@ static int process_suspect(git_blame *blame, blame_suspect *suspect)
 			suspect->path, parents, nparents)) < 0)
 		goto done;
 
+	/* As git's "previous": the first parent that has the file, if any. */
+	for (pi = 0; pi < nparents; pi++) {
+		if (parents[pi].path)
+			break;
+	}
+
 	error = attribute_ranges(blame, &suspect->commit_id, suspect->path,
-		remaining.ranges, remaining.range_count, false);
+		remaining.ranges, remaining.range_count, false,
+		pi < nparents ? git_commit_id(parents[pi].commit) : NULL,
+		pi < nparents ? parents[pi].path : NULL);
 
 done:
 	git__free(mapping);
@@ -1870,6 +1894,9 @@ static int collect_hunks(git_blame *blame)
 		hunk->orig_start_line_number  = attr->orig_line + 1; /* 1-based */
 		hunk->boundary                = attr->boundary;
 		hunk->orig_path               = attr->path ? attr->path : "";
+		hunk->previous_path           = attr->previous_path;
+
+		git_oid_cpy(&hunk->previous_commit_id, &attr->previous_id);
 
 		git_oid_cpy(&hunk->final_commit_id, &attr->commit_id);
 		git_oid_cpy(&hunk->orig_commit_id,  &attr->commit_id);
@@ -1988,6 +2015,8 @@ int git_blame_file(
 	else if ((error = git_reference_name_to_id(&start_id, repo, "HEAD")) < 0)
 		goto done;
 
+	git_oid_cpy(&blame->start_commit, &start_id);
+
 	if ((error = git_commit_lookup(&start_commit, repo, &start_id)) < 0 ||
 	    (error = commit_blob_bypath(&blame->final_blob, start_commit, path)) < 0)
 		goto done;
@@ -2087,7 +2116,8 @@ int git_blame_buffer(
 	git_blame            *blame = NULL;
 	mapping_state         st = {0};
 	const git_blame_hunk *hunk = NULL;
-	const char           *hunk_path = NULL;
+	const char           *hunk_path = NULL, *hunk_previous = NULL;
+	const char           *base_path = NULL;
 	size_t                base_line_count, i;
 	int error = 0;
 
@@ -2098,6 +2128,8 @@ int git_blame_buffer(
 	blame = git_blame__alloc(base->repo, base->options,
 		base->path ? base->path : "");
 	GIT_ERROR_CHECK_ALLOC(blame);
+
+	git_oid_cpy(&blame->start_commit, &base->start_commit);
 
 	if ((error = split_into_lines(&blame->line_ptrs, &blame->line_lens,
 	                              &blame->line_count, buffer, buffer_len)) < 0)
@@ -2145,7 +2177,12 @@ int git_blame_buffer(
 					/* `base` may be freed before this blame is. */
 					hunk_path = git_pool_strdup(&blame->path_pool,
 						hunk->orig_path ? hunk->orig_path : "");
-					if (!hunk_path) {
+					hunk_previous = hunk->previous_path ?
+						git_pool_strdup(&blame->path_pool,
+							hunk->previous_path) : NULL;
+
+					if (!hunk_path ||
+					    (hunk->previous_path && !hunk_previous)) {
 						error = -1;
 						goto done;
 					}
@@ -2158,15 +2195,31 @@ int git_blame_buffer(
 				attr->orig_line = (uint32_t)(hunk->orig_start_line_number - 1 +
 					(lineno - hunk->final_start_line_number));
 				attr->boundary  = hunk->boundary;
+				attr->previous_path = hunk_previous;
+				git_oid_cpy(&attr->previous_id, &hunk->previous_commit_id);
 				continue;
 			}
 		}
 
-		/* New in buffer (or beyond base): uncommitted */
+		/*
+		 * New in buffer (or beyond base): uncommitted.  As in git, it
+		 * was compared with the file in the commit the blame started at.
+		 */
+		if (!base_path) {
+			base_path = git_pool_strdup(&blame->path_pool,
+				base->path ? base->path : "");
+			if (!base_path) {
+				error = -1;
+				goto done;
+			}
+		}
+
 		git_oid_clear(&attr->commit_id, GIT_OID_SHA1);
 		attr->path      = blame->path;
 		attr->orig_line = (uint32_t)i; /* buffer index */
 		attr->boundary  = false;
+		attr->previous_path = base_path;
+		git_oid_cpy(&attr->previous_id, &base->start_commit);
 	}
 
 finish:

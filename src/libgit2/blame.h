@@ -65,6 +65,15 @@ typedef struct {
 	const char  *path;       /* interned in git_blame.path_pool */
 	uint32_t     orig_line;  /* 0-based line in the originating blob */
 	bool         boundary;
+
+	/*
+	 * The parent the commit's file was compared with, as git's
+	 * "previous": the first parent (in order) that has the file and
+	 * whose version is not the same as an earlier parent's.  A zero id
+	 * and NULL path when there is none.
+	 */
+	git_oid      previous_id;
+	const char  *previous_path;  /* interned in git_blame.path_pool */
 } blame_line_attr;
 
 /* OID → blame_suspect *: suspects currently in the priority queue */
@@ -86,6 +95,9 @@ struct git_blame {
 
 	/* Path of the file being blamed (interned in path_pool) */
 	const char        *path;
+
+	/* The commit the blame starts from: the newest commit */
+	git_oid            start_commit;
 
 	/* Content of the final file, split into lines */
 	git_blob      *final_blob;
