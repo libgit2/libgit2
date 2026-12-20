@@ -372,7 +372,7 @@ GIT_INLINE(const cli_opt_spec *) spec_for_sort(
 		*needs_value = !has_value;
 	}
 
-	else if (strncmp(arg, "-", 1) == 0) {
+	else if (strncmp(arg, "-", 1) == 0 && arg[1] != '\0') {
 		spec = spec_for_short(&value, parser, &arg[1]);
 
 		/*
@@ -475,9 +475,13 @@ cli_opt_status_t cli_opt_parser_next(cli_opt *opt, cli_opt_parser *parser)
 	    !parser->in_literal)
 		return parse_long(opt, parser);
 
-	/* Handle options in short form, those beginning with "-" */
+	/*
+	 * Handle options in short form, those beginning with "-"; a "-"
+	 * alone is an argument (often meaning stdin), not an option.
+	 */
 	else if (parser->in_short ||
 	         (strncmp(parser->args[parser->idx], "-", 1) == 0 &&
+		  parser->args[parser->idx][1] != '\0' &&
 		  !parser->in_literal))
 		return parse_short(opt, parser);
 
