@@ -21,6 +21,7 @@
 #include "common.h"
 #include "diff.h"
 #include "diff_tform.h"
+#include "diff_xdiff.h"
 #include "futils.h"
 #include "odb.h"
 #include "pool.h"
@@ -458,57 +459,33 @@ typedef struct {
 } mapping_state;
 
 /*
- * Line callback for blame diffs.  Handles additions and deletions.
+ * Hunk callback for blame diffs, given xdiff's 0-based line numbers.
  *
- * Context lines between hunks are never emitted (context_lines = 0),
- * but their mapping is implicit: they're a 1:1 run from wherever we
- * left off.  We derive the gap from the absolute line numbers the diff
- * provides: a deletion at old_lineno = M means everything between the
- * current parent_pos and M-1 is context; an addition at new_lineno = N
- * means everything between the current suspect_pos and N-1 is context.
- * No separate hunk callback is needed.
+ * There is no context (context_lines = 0), so each hunk is one run of
+ * changes.  The lines between the previous hunk and this one are a 1:1
+ * run of unchanged lines, from wherever we left off; the added lines
+ * keep their -1.  As git does, xdiff reports only where the hunks are,
+ * without formatting each line: for a few lines diffed against a large
+ * file, that is most of the work.
  */
-static int mapping_line_cb(
-	const git_diff_delta *delta,
-	const git_diff_hunk  *hunk,
-	const git_diff_line  *line,
+static int mapping_hunk_cb(
+	long start_a, long count_a,
+	long start_b, long count_b,
 	void *payload)
 {
 	mapping_state *st = payload;
 
-	GIT_UNUSED(delta);
-	GIT_UNUSED(hunk);
-
-	switch (line->origin) {
-	case GIT_DIFF_LINE_DELETION: {
-		uint32_t ol = (uint32_t)(line->old_lineno - 1); /* 0-based */
-		/* Fill context between current position and this deletion. */
-		while (st->parent_pos < ol) {
-			if (st->suspect_pos < (uint32_t)st->suspect_lines)
-				st->mapping[st->suspect_pos] = (int32_t)st->parent_pos;
-			st->suspect_pos++;
-			st->parent_pos++;
-		}
-		st->parent_pos++;
-		break;
-	}
-	case GIT_DIFF_LINE_ADDITION: {
-		uint32_t nl = (uint32_t)(line->new_lineno - 1); /* 0-based */
-		/* Fill context between current position and this addition. */
-		while (st->suspect_pos < nl) {
-			if (st->suspect_pos < (uint32_t)st->suspect_lines)
-				st->mapping[st->suspect_pos] = (int32_t)st->parent_pos;
-			st->suspect_pos++;
-			st->parent_pos++;
-		}
+	while (st->suspect_pos < (uint32_t)start_b) {
 		if (st->suspect_pos < (uint32_t)st->suspect_lines)
-			st->mapping[st->suspect_pos] = -1;
+			st->mapping[st->suspect_pos] = (int32_t)st->parent_pos;
 		st->suspect_pos++;
-		break;
+		st->parent_pos++;
 	}
-	default:
-		break;
-	}
+
+	GIT_ASSERT((long)st->parent_pos == start_a);
+
+	st->suspect_pos += (uint32_t)count_b;
+	st->parent_pos  += (uint32_t)count_a;
 	return 0;
 }
 
@@ -594,20 +571,41 @@ static int diff_into_mapping(
 	uint32_t       blame_flags)
 {
 	git_diff_options diff_opts = GIT_DIFF_OPTIONS_INIT;
-	int error;
+	git_xdiff_output xo;
+	mmfile_t parent_file, suspect_file;
 
 	blame_diff_options(&diff_opts, blame_flags);
 	diff_opts.context_lines = 0;
 
+	/* As the diff machinery does: too large for xdiff is all changed. */
+	if ((int64_t)parent_len > GIT_XDIFF_MAX_SIZE ||
+	    (int64_t)suspect_len > GIT_XDIFF_MAX_SIZE) {
+		st->suspect_pos = (uint32_t)st->suspect_lines;
+		return 0;
+	}
+
 	trim_common_tail(parent, &parent_len, suspect, &suspect_len);
 
-	if ((error = git_diff_buffers(
-		parent,  parent_len,  NULL,
-		suspect, suspect_len, NULL,
-		&diff_opts,
-		NULL, NULL, NULL,  /* file_cb, binary_cb, hunk_cb */
-		mapping_line_cb, st)) < 0)
-		return error;
+	/*
+	 * Only where the lines changed matters: let xdiff report the hunks
+	 * alone, with the parameters the diff machinery would give it.
+	 */
+	memset(&xo, 0, sizeof(xo));
+	git_xdiff_init(&xo, &diff_opts);
+
+	xo.config.hunk_func = mapping_hunk_cb;
+	xo.callback.priv = st;
+
+	parent_file.ptr = (char *)parent;
+	parent_file.size = (long)parent_len;
+	suspect_file.ptr = (char *)suspect;
+	suspect_file.size = (long)suspect_len;
+
+	if (xdl_diff(&parent_file, &suspect_file,
+			&xo.params, &xo.config, &xo.callback) < 0) {
+		git_error_set(GIT_ERROR_NOMEMORY, "failed to diff for blame");
+		return -1;
+	}
 
 	mapping_finish(st);
 	return 0;
