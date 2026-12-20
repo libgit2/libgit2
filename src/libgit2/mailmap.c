@@ -48,7 +48,7 @@ static int mailmap_entry_cmp(const void *a_raw, const void *b_raw)
 	GIT_ASSERT_ARG(a && a->replace_email);
 	GIT_ASSERT_ARG(b && b->replace_email);
 
-	cmp = git__strcmp(a->replace_email, b->replace_email);
+	cmp = git__strcasecmp(a->replace_email, b->replace_email);
 	if (cmp)
 		return cmp;
 
@@ -56,7 +56,7 @@ static int mailmap_entry_cmp(const void *a_raw, const void *b_raw)
 	if (a->replace_name == NULL || b->replace_name == NULL)
 		return (int)(a->replace_name != NULL) - (int)(b->replace_name != NULL);
 
-	return git__strcmp(a->replace_name, b->replace_name);
+	return git__strcasecmp(a->replace_name, b->replace_name);
 }
 
 /* Replace the old entry with the new on duplicate. */
@@ -440,12 +440,12 @@ const git_mailmap_entry *git_mailmap_entry_lookup(
 	for (; idx < git_vector_length(&mm->entries); ++idx) {
 		entry = git_vector_get(&mm->entries, idx);
 
-		if (git__strcmp(entry->replace_email, email))
+		if (git__strcasecmp(entry->replace_email, email))
 			break; /* it's a different email, so we're done looking */
 
 		 /* should be specific */
 		GIT_ASSERT_WITH_RETVAL(entry->replace_name, NULL);
-		if (!name || !git__strcmp(entry->replace_name, name))
+		if (!name || !git__strcasecmp(entry->replace_name, name))
 			return entry;
 	}
 
