@@ -778,7 +778,7 @@ static int find_rename_in_parent(
 	find_opts.flags = GIT_DIFF_FIND_RENAMES;
 
 	error = git_diff__find_similar_source(&src_idx, &similarity,
-		diff, new_path, &find_opts, 0);
+		diff, new_path, &find_opts, GIT_DIFF_FIND_SOURCE_BASENAME);
 
 	if (error == GIT_ENOTFOUND) {
 		git_error_clear();
@@ -853,6 +853,7 @@ static int parent_file_bypath(
 	return error;
 }
 
+/* Find the file at the same path in a parent: unchanged or modified. */
 static int resolve_parent(
 	blame_parent         *out,
 	git_commit           *commit,
@@ -865,24 +866,28 @@ static int resolve_parent(
 	if ((error = git_commit_parent(&out->commit, commit, idx)) < 0)
 		return error;
 
-	/*
-	 * Usually the file is at the same path in the parent: unchanged or
-	 * modified.  Rename detection could not change that answer (git
-	 * only looks for renames of files that were added), so only diff
-	 * the trees when it is missing.
-	 */
 	error = parent_file_bypath(&out->file, out->commit, path,
 		file->mode, file);
 
 	if (error == 0) {
 		out->path = git__strdup(path);
 		GIT_ERROR_CHECK_ALLOC(out->path);
-		return 0;
-	} else if (error != GIT_ENOTFOUND) {
-		return error;
+	} else if (error == GIT_ENOTFOUND) {
+		error = 0;
 	}
 
-	/* Not at this path in the parent: maybe it was renamed. */
+	return error;
+}
+
+/* The file is not at its path in a parent: maybe it was renamed. */
+static int resolve_parent_rename(
+	blame_parent         *out,
+	git_commit           *commit,
+	const char           *path,
+	const blame_path_ids *file)
+{
+	int error;
+
 	if ((error = find_rename_in_parent(&out->path, out->commit,
 			commit, path)) < 0 || !out->path)
 		return error;
@@ -977,15 +982,38 @@ static int process_suspect(git_blame *blame, blame_suspect *suspect)
 		goto done;
 	}
 
+	/*
+	 * As git does, look for the file at the same path in every parent
+	 * before looking for renames in any: if some parent has it
+	 * unchanged, that parent takes every line, and the (expensive)
+	 * rename searches in the others are never needed.  That is the
+	 * common case at a merge with a parent from before the file moved.
+	 * A rename found in the second pass that left the file unchanged
+	 * also takes every line.
+	 */
 	for (pi = 0; pi < nparents; pi++) {
 		if ((error = resolve_parent(&parents[pi], commit, pi,
 				suspect->path, &suspect->file)) < 0)
 			goto done;
+
+		if (parents[pi].path && git_oid_equal(
+				path_ids_blob(&parents[pi].file),
+				path_ids_blob(&suspect->file))) {
+			error = pass_all_to_parent(blame, suspect, &parents[pi]);
+			goto done;
+		}
 	}
 
 	for (pi = 0; pi < nparents; pi++) {
-		if (parents[pi].path &&
-		    git_oid_equal(path_ids_blob(&parents[pi].file),
+		if (parents[pi].path)
+			continue;
+
+		if ((error = resolve_parent_rename(&parents[pi], commit,
+				suspect->path, &suspect->file)) < 0)
+			goto done;
+
+		if (parents[pi].path && git_oid_equal(
+				path_ids_blob(&parents[pi].file),
 				path_ids_blob(&suspect->file))) {
 			error = pass_all_to_parent(blame, suspect, &parents[pi]);
 			goto done;

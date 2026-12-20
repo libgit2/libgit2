@@ -25,3 +25,14 @@ void blame_commit_file(
 		int64_t time,
 		const git_oid *parent_ids,
 		size_t parent_count);
+
+/* As blame_commit_file, with the one file at `path` instead of "f". */
+void blame_commit_path(
+		git_oid *out,
+		git_repository *repo,
+		const char *path,
+		const char *content,
+		git_filemode_t mode,
+		int64_t time,
+		const git_oid *parent_ids,
+		size_t parent_count);

@@ -192,3 +192,40 @@ void test_blame_merges__first_parent(void)
 	check_line(3, &y);
 	check_line(4, &m);
 }
+
+/*
+ *    P1 (f renamed to g, "new")
+ *   /  \
+ *  A    M (f, "new")
+ *   \  /
+ *    P2 (f, "new")
+ *
+ * Both parents have the file unchanged, P1 only through a rename.  As
+ * in git, every parent is checked at the same path before any rename
+ * is looked for, so the line goes to P2, though P1 is the first parent.
+ */
+void test_blame_merges__unchanged_at_same_path_before_rename(void)
+{
+	git_oid a, p1, p2, m, parents[2];
+	const git_blame_hunk *hunk;
+
+	commit_file(&a, "old\n", 1000000000, NULL, 0);
+	blame_commit_path(&p1, g_repo, "g", "new\n", GIT_FILEMODE_BLOB,
+		1000000002, &a, 1);
+	commit_file(&p2, "new\n", 1000000003, &a, 1);
+	git_oid_cpy(&parents[0], &p1);
+	git_oid_cpy(&parents[1], &p2);
+	commit_file(&m, "new\n", 1000000004, parents, 2);
+
+	blame_at(&m, 0);
+	check_line(1, &p2);
+	git_blame_free(g_blame);
+	g_blame = NULL;
+
+	/* With only the first parent, the rename is followed. */
+	blame_at(&m, GIT_BLAME_FIRST_PARENT);
+	hunk = git_blame_hunk_byline(g_blame, 1);
+	cl_assert(hunk);
+	cl_assert_equal_oid(&p1, &hunk->final_commit_id);
+	cl_assert_equal_s("g", hunk->orig_path);
+}
