@@ -20,6 +20,7 @@
 
 #include "common.h"
 #include "diff.h"
+#include "diff_tform.h"
 #include "futils.h"
 #include "pool.h"
 #include "util.h"
@@ -624,7 +625,8 @@ static int find_rename_in_parent(
 	git_tree *parent_tree = NULL;
 	git_diff *diff        = NULL;
 	git_diff_find_options find_opts = GIT_DIFF_FIND_OPTIONS_INIT;
-	size_t i;
+	size_t src_idx;
+	uint16_t similarity;
 	int error;
 
 	*old_path_out = NULL;
@@ -637,20 +639,26 @@ static int find_rename_in_parent(
 		parent_tree, commit_tree, NULL)) < 0)
 		goto done;
 
+	/*
+	 * Only this file's origin matters, so don't pair up every added
+	 * and deleted file in the diff (as git's blame does, with
+	 * `single_follow`).  At a merge with a parent from before a large
+	 * reorganization that is the difference between comparing one file
+	 * and comparing hundreds by hundreds.
+	 */
 	find_opts.flags = GIT_DIFF_FIND_RENAMES;
-	if ((error = git_diff_find_similar(diff, &find_opts)) < 0)
-		goto done;
 
-	for (i = 0; i < git_diff_num_deltas(diff); i++) {
-		const git_diff_delta *delta = git_diff_get_delta(diff, i);
+	error = git_diff__find_similar_source(&src_idx, &similarity,
+		diff, new_path, &find_opts);
 
-		if (delta->status == GIT_DELTA_RENAMED &&
-		    strcmp(delta->new_file.path, new_path) == 0) {
-			*old_path_out = git__strdup(delta->old_file.path);
-			if (!*old_path_out)
-				error = -1;
-			break;
-		}
+	if (error == GIT_ENOTFOUND) {
+		git_error_clear();
+		error = 0;
+	} else if (error == 0) {
+		*old_path_out = git__strdup(
+			git_diff_get_delta(diff, src_idx)->old_file.path);
+		if (!*old_path_out)
+			error = -1;
 	}
 
 done:
