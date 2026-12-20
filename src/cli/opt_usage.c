@@ -10,6 +10,8 @@
 
 #define is_switch_or_value(spec) \
 	((spec)->type == CLI_OPT_TYPE_SWITCH || \
+	 (spec)->type == CLI_OPT_TYPE_BOOL || \
+	 (spec)->type == CLI_OPT_TYPE_ACCUMULATOR || \
 	 (spec)->type == CLI_OPT_TYPE_VALUE)
 
 static int print_spec_args(git_str *out, const cli_opt_spec *spec)
