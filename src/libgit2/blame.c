@@ -20,6 +20,7 @@
 #include "array.h"
 #include "commit.h"
 #include "diff.h"
+#include "diff_tform.h"
 #include "diff_xdiff.h"
 #include "futils.h"
 #include "hashmap_oid.h"
@@ -558,8 +559,8 @@ static int find_rename_in_parent(
 	git_tree *parent_tree = NULL;
 	git_diff *diff = NULL;
 	git_diff_find_options find_opts = GIT_DIFF_FIND_OPTIONS_INIT;
-	const git_diff_delta *delta;
-	size_t i;
+	size_t source_idx;
+	uint16_t similarity;
 	int error;
 
 	*old_path_out = NULL;
@@ -573,20 +574,18 @@ static int find_rename_in_parent(
 		goto done;
 
 	find_opts.flags = GIT_DIFF_FIND_RENAMES;
-	if ((error = git_diff_find_similar(diff, &find_opts)) < 0)
-		goto done;
 
-	for (i = 0; i < git_diff_num_deltas(diff); i++) {
-		delta = git_diff_get_delta(diff, i);
+	error = git_diff__find_similar_source(&source_idx, &similarity,
+		diff, new_path, &find_opts, 0);
 
-		if (delta->status == GIT_DELTA_RENAMED &&
-		    strcmp(delta->new_file.path, new_path) == 0) {
-			*old_path_out = git_pool_strdup(&blame->path_pool,
-				delta->old_file.path);
-			if (!*old_path_out)
-				error = -1;
-			break;
-		}
+	if (error == GIT_ENOTFOUND) {
+		git_error_clear();
+		error = 0;
+	} else if (error == 0) {
+		*old_path_out = git_pool_strdup(&blame->path_pool,
+			git_diff_get_delta(diff, source_idx)->old_file.path);
+		if (!*old_path_out)
+			error = -1;
 	}
 
 done:
