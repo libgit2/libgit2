@@ -49,7 +49,7 @@ GIT_EXTERN(int) git_commit_lookup(
  *
  * @see git_object_lookup_prefix
  *
- * @param commit pointer to the looked up commit
+ * @param[out] commit pointer to the looked up commit
  * @param repo the repo to use when locating the commit.
  * @param id identity of the commit to locate. If the object is
  *		an annotated tag it will be peeled back to the commit.
@@ -277,7 +277,7 @@ GIT_EXTERN(const git_oid *) git_commit_parent_id(
  * Passing `0` as the generation number returns another instance of the
  * base commit itself.
  *
- * @param ancestor Pointer where to store the ancestor commit
+ * @param[out] ancestor Pointer where to store the ancestor commit
  * @param commit a previously loaded commit.
  * @param n the requested generation
  * @return 0 on success; GIT_ENOTFOUND if no matching ancestor exists
@@ -433,7 +433,7 @@ GIT_EXTERN(int) git_commit_create_options_init(
  *
  * By default, empty commits are not allowed.
  *
- * @param id pointer to store the new commit's object id
+ * @param[out] id pointer to store the new commit's object id
  * @param repo repository to commit changes in
  * @param message the commit message
  * @param opts options for creating the commit
@@ -517,7 +517,7 @@ GIT_EXTERN(int) git_commit_create_ext_options_init(
  * on the command line, then `git_commit_create_from_stage` may be a
  * simpler option.
  *
- * @param id_out pointer to store the new commit's object id
+ * @param[out] id_out pointer to store the new commit's object id
  * @param repo repository to store the commit in
  * @param author The name of the author and time of authorship
  * @param committer The name of the committer and time of commit
@@ -548,7 +548,7 @@ GIT_EXTERN(int) git_commit_create_ext(
  * The message will **not** be cleaned up automatically. You can do that
  * with the `git_message_prettify()` function.
  *
- * @param id Pointer in which to store the OID of the newly created commit
+ * @param[out] id Pointer in which to store the OID of the newly created commit
  *
  * @param repo Repository where to store the commit
  *
@@ -610,7 +610,7 @@ GIT_EXTERN(int) git_commit_create(
  *
  * All other parameters remain the same as `git_commit_create()`.
  *
- * @param id Pointer in which to store the OID of the newly created commit
+ * @param[out] id Pointer in which to store the OID of the newly created commit
  *
  * @param repo Repository where to store the commit
  *
@@ -660,7 +660,7 @@ GIT_EXTERN(int) git_commit_create_v(
  *
  * By default, empty commits are not allowed.
  *
- * @param id pointer to store the new commit's object id
+ * @param[out] id pointer to store the new commit's object id
  * @param repo repository to commit changes in
  * @param tree tree to point the commit to
  * @param message the commit message
@@ -678,7 +678,7 @@ GIT_EXTERN(int) git_commit_create_from_tree(
  * Amends the HEAD commit in the repository using the staged changes;
  * this is a near analog to `git commit --amend -m message`.
  *
- * @param id pointer to store the new commit's object id
+ * @param[out] id pointer to store the new commit's object id
  * @param repo repository to commit changes in
  * @param message the commit message
  * @param opts options for creating the commit
@@ -693,7 +693,7 @@ GIT_EXTERN(int) git_commit_amend_from_stage(
 /**
  * Amends the HEAD commit in the repository using the given tree.
  *
- * @param id pointer to store the new commit's object id
+ * @param[out] id pointer to store the new commit's object id
  * @param repo repository to commit changes in
  * @param tree tree to point the commit to
  * @param message the commit message
@@ -726,7 +726,7 @@ GIT_EXTERN(int) git_commit_amend_from_tree(
  *
  * All parameters have the same meanings as in `git_commit_create()`.
  *
- * @param id Pointer in which to store the OID of the newly created commit
+ * @param[out] id Pointer in which to store the OID of the newly created commit
  *
  * @param commit_to_amend The commit to amend
  *
@@ -820,7 +820,7 @@ GIT_EXTERN(int) git_commit_create_buffer(
  * header field in which to store the signature, attach the signature
  * to the commit and write it into the given repository.
  *
- * @param out the resulting commit id
+ * @param[out] out the resulting commit id
  * @param repo the repository to create the commit in.
  * @param commit_content the content of the unsigned commit object
  * @param signature the signature to add to the commit. Leave `NULL`
@@ -855,7 +855,7 @@ GIT_EXTERN(int) git_commit_dup(git_commit **out, git_commit *source);
  * `git_commit_create_with_signature`.  The resultant commit id
  * should be set in the `out` object id parameter.
  *
- * @param out pointer that this callback will populate with the object
+ * @param[out] out pointer that this callback will populate with the object
  *            id of the commit that is created
  * @param author the author name and time of the commit
  * @param committer the committer name and time of the commit
