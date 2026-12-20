@@ -71,6 +71,10 @@ typedef struct {
 	size_t orig_line;
 	bool boundary;
 	git_blame_hunk_status_t status;
+
+	/* What the commit's version of the file was compared with, if anything */
+	git_oid previous_commit_id;
+	const char *previous_path;
 } blame_line_result;
 
 typedef struct {
@@ -631,7 +635,8 @@ static int record_results(
 	const char *path,
 	const blame_range *ranges,
 	size_t range_count,
-	bool boundary)
+	bool boundary,
+	const blame_parent *previous)
 {
 	const blame_range *range;
 	blame_line_result *result;
@@ -654,6 +659,16 @@ static int record_results(
 			result->boundary = boundary;
 			result->status = git_oid_is_zero(commit_id) ?
 				GIT_BLAME_HUNK_UNCOMMITTED : GIT_BLAME_HUNK_COMMITTED;
+
+			if (previous) {
+				git_oid_cpy(&result->previous_commit_id,
+					git_commit_id(previous->commit));
+				result->previous_path = previous->path;
+			} else {
+				git_oid_clear(&result->previous_commit_id,
+					blame->repo->oid_type);
+			}
+
 			blame->remaining--;
 		}
 	}
@@ -1483,6 +1498,7 @@ static int process_candidate(git_blame *blame, blame_candidate *candidate)
 	git_commit *commit = NULL, *tree_commit;
 	git_blob *parent_blob = NULL;
 	blame_parent *parents = NULL;
+	const blame_parent *previous = NULL;
 	blame_candidate *passed = NULL;
 	blame_candidate remaining = { { 0 } }, next = { { 0 } };
 	const char *contents;
@@ -1507,7 +1523,8 @@ static int process_candidate(git_blame *blame, blame_candidate *candidate)
 	    (!git_oid_is_zero(&blame->options.oldest_commit) &&
 	     git_oid_equal(&candidate->commit_id, &blame->options.oldest_commit))) {
 		error = record_results(blame, &candidate->commit_id,
-			candidate->path, candidate->ranges, candidate->range_count, true);
+			candidate->path, candidate->ranges, candidate->range_count,
+			true, NULL);
 		goto done;
 	}
 
@@ -1654,8 +1671,14 @@ static int process_candidate(git_blame *blame, blame_candidate *candidate)
 			candidate->path, parents, parent_count)) < 0)
 		goto done;
 
+	/* As in git, the previous commit is the first parent with the file. */
+	for (i = 0; i < parent_count && !previous; i++) {
+		if (parents[i].path)
+			previous = &parents[i];
+	}
+
 	error = record_results(blame, &candidate->commit_id, candidate->path,
-		remaining.ranges, remaining.range_count, false);
+		remaining.ranges, remaining.range_count, false, previous);
 
 done:
 	git__free(parent_lines);
@@ -1775,9 +1798,11 @@ static int collect_hunks(git_blame *blame)
 		hunk->boundary = result->boundary;
 		hunk->status = result->status;
 		hunk->orig_path = result->path ? result->path : "";
+		hunk->previous_path = result->previous_path;
 
 		git_oid_cpy(&hunk->final_commit_id, &result->commit_id);
 		git_oid_cpy(&hunk->orig_commit_id, &result->commit_id);
+		git_oid_cpy(&hunk->previous_commit_id, &result->previous_commit_id);
 
 		/* git_blame_buffer does not describe uncommitted changes */
 		if (result->status != GIT_BLAME_HUNK_COMMITTED &&
@@ -2009,6 +2034,7 @@ static int blame_update(
 	blame_line_result *result;
 	const blame_line_result *base_result;
 	const char *base_path = NULL, *path = NULL;
+	const char *base_previous_path = NULL, *previous_path = NULL;
 	size_t i;
 	int error;
 
@@ -2043,6 +2069,13 @@ static int blame_update(
 			result->orig_line = i;
 			result->status = base_result ?
 				base_result->status : GIT_BLAME_HUNK_UNCOMMITTED;
+
+			if (result->status == GIT_BLAME_HUNK_UNCOMMITTED) {
+				git_oid_cpy(&result->previous_commit_id,
+					git_commit_id(blame->start_commit));
+				result->previous_path = blame->path;
+			}
+
 			continue;
 		}
 
@@ -2057,8 +2090,21 @@ static int blame_update(
 			}
 		}
 
+		if (base_result->previous_path != base_previous_path) {
+			base_previous_path = base_result->previous_path;
+			previous_path = base_previous_path ?
+				git_pool_strdup(&blame->path_pool, base_previous_path) :
+				NULL;
+
+			if (base_previous_path && !previous_path) {
+				error = -1;
+				goto done;
+			}
+		}
+
 		*result = *base_result;
 		result->path = path;
+		result->previous_path = previous_path;
 	}
 
 	if ((error = collect_hunks(blame)) < 0)

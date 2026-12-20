@@ -254,6 +254,19 @@ typedef struct git_blame_hunk {
 
 	/** Whether the hunk was found in a commit. */
 	git_blame_hunk_status_t status;
+
+	/**
+	 * The parent of `orig_commit_id` that has the previous version of the
+	 * file; for uncommitted lines, this is the commit that the blame
+	 * started from. Zero if there is none.
+	 */
+	git_oid previous_commit_id;
+
+	/**
+	 * The path of the file in `previous_commit_id`, or NULL if there is
+	 * no previous commit.
+	 */
+	const char *previous_path;
 } git_blame_hunk;
 
 /**
