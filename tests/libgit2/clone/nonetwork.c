@@ -227,7 +227,7 @@ void test_clone_nonetwork__can_cancel_clone_in_checkout(void)
 
 	g_options.checkout_opts.notify_flags = GIT_CHECKOUT_NOTIFY_UPDATED;
 	g_options.checkout_opts.notify_cb = clone_cancel_checkout_cb;
-	g_options.checkout_opts.notify_payload = "readme.txt";
+	g_options.checkout_opts.payload = "readme.txt";
 
 	cl_git_fail_with(git_clone(
 		&g_repo, cl_git_fixture_url("testrepo.git"), "./foo", &g_options),

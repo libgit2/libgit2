@@ -264,7 +264,7 @@ int git_packbuilder_insert(git_packbuilder *pb, const git_oid *oid,
 
 			ret = pb->progress_cb(
 				GIT_PACKBUILDER_ADDING_OBJECTS,
-				pb->nr_objects, 0, pb->progress_cb_payload);
+				pb->nr_objects, 0, pb->payload);
 
 			if (ret)
 				return git_error_set_after_callback(ret);
@@ -948,7 +948,7 @@ static int report_delta_progress(
 
 			ret = pb->progress_cb(
 				GIT_PACKBUILDER_DELTAFICATION,
-				count, pb->nr_objects, pb->progress_cb_payload);
+				count, pb->nr_objects, pb->payload);
 
 			if (ret) {
 				pb->failure = ret;
@@ -1350,7 +1350,7 @@ int git_packbuilder__prepare(git_packbuilder *pb)
 	 * at least report that we are in the deltafication stage
 	 */
 	if (pb->progress_cb) {
-		if ((error = pb->progress_cb(GIT_PACKBUILDER_DELTAFICATION, 0, pb->nr_objects, pb->progress_cb_payload)) < 0)
+		if ((error = pb->progress_cb(GIT_PACKBUILDER_DELTAFICATION, 0, pb->nr_objects, pb->payload)) < 0)
 			return git_error_set_after_callback(error);
 	}
 
@@ -1417,7 +1417,7 @@ int git_packbuilder_write(
 	const char *path,
 	unsigned int mode,
 	git_indexer_progress_cb progress_cb,
-	void *progress_cb_payload)
+	void *payload)
 {
 	int error = -1;
 	git_str object_path = GIT_STR_INIT;
@@ -1438,7 +1438,7 @@ int git_packbuilder_write(
 	}
 
 	opts.progress_cb = progress_cb;
-	opts.progress_cb_payload = progress_cb_payload;
+	opts.payload = payload;
 
 	opts.mode = mode;
 	opts.odb = pb->odb;
@@ -1819,13 +1819,13 @@ int git_packbuilder_insert_walk(git_packbuilder *pb, git_revwalk *walk)
 	return error;
 }
 
-int git_packbuilder_set_callbacks(git_packbuilder *pb, git_packbuilder_progress progress_cb, void *progress_cb_payload)
+int git_packbuilder_set_callbacks(git_packbuilder *pb, git_packbuilder_progress progress_cb, void *payload)
 {
 	if (!pb)
 		return -1;
 
 	pb->progress_cb = progress_cb;
-	pb->progress_cb_payload = progress_cb_payload;
+	pb->payload = payload;
 
 	return 0;
 }

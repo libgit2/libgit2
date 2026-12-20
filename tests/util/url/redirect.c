@@ -144,3 +144,12 @@ void test_url_redirect__service_query_with_query_params_in_location(void)
 		"/baz/info/refs?service=git-upload-pack", true, "/info/refs?service=git-upload-pack"));
 	cl_assert_equal_s(conndata.path, "/baz");
 }
+
+void test_url_redirect__control_characters_in_relative_location(void)
+{
+	cl_git_pass(git_net_url_parse(&conndata,
+		"https://foo.com/bar/info/refs?service=git-upload-pack"));
+	cl_git_fail_with(GIT_EINVALIDSPEC, git_net_url_apply_redirect(&conndata,
+		"/baz/info/refs\r\nX-Injected: 1", true, "/info/refs?service=git-upload-pack"));
+	cl_assert_equal_s(conndata.path, "/bar/info/refs");
+}

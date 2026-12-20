@@ -62,6 +62,7 @@
 #cmakedefine GIT_HTTPS_MBEDTLS 1
 #cmakedefine GIT_HTTPS_SCHANNEL 1
 #cmakedefine GIT_HTTPS_WINHTTP 1
+#cmakedefine GIT_HTTPS_APPLE_SECTRUST 1
 
 #cmakedefine GIT_HTTPPARSER_HTTPPARSER 1
 #cmakedefine GIT_HTTPPARSER_LLHTTP 1

@@ -91,14 +91,21 @@ typedef struct git_indexer_options {
 	 */
 	git_odb *odb;
 
-	/** progress_cb function to call with progress information */
+	/** function to call with progress information */
 	git_indexer_progress_cb progress_cb;
-
-	/** progress_cb_payload payload for the progress callback */
-	void *progress_cb_payload;
 
 	/** Do connectivity checks for the received pack */
 	unsigned char verify;
+
+#ifndef GIT_DEPRECATE_HARD
+	/** @deprecated use `payload` */
+	void *progress_cb_payload;
+#else
+	void *reserved1;
+#endif
+
+	/** payload for the progress callback */
+	void *payload;
 } git_indexer_options;
 
 /** Current version for the `git_indexer_options` structure */

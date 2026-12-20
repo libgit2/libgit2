@@ -377,6 +377,10 @@ typedef enum {
  *		> data in `path`.
  *		>
  * 		> Either parameter may be `NULL`, but not both.
+ *		>
+ *		> When libgit2 is built to verify certificates with the
+ *		> Apple system trust store, setting these locations
+ *		> stops it from consulting that store.
  *
  *  * opts(GIT_OPT_ADD_SSL_X509_CERT, const X509 *cert)
  *

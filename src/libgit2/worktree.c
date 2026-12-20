@@ -433,7 +433,7 @@ int git_worktree_add(git_worktree **out, git_repository *repo,
 		goto out;
 
 	/* Checkout worktree's HEAD */
-	if ((err = git_checkout_head(wt, &coopts)) < 0)
+	if ((err = git_checkout_head(wt, &coopts)) != 0)
 		goto out;
 
 	/* Load result */

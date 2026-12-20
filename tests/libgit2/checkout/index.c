@@ -490,7 +490,7 @@ void test_checkout_index__can_notify_of_skipped_files(void)
 		GIT_CHECKOUT_ALLOW_CONFLICTS;
 	opts.notify_flags = GIT_CHECKOUT_NOTIFY_CONFLICT;
 	opts.notify_cb = test_checkout_notify_cb;
-	opts.notify_payload = &data;
+	opts.payload = &data;
 
 	cl_git_pass(git_checkout_index(g_repo, NULL, &opts));
 }
@@ -529,16 +529,17 @@ void test_checkout_index__wont_notify_of_expected_line_ending_changes(void)
 		GIT_CHECKOUT_ALLOW_CONFLICTS;
 	opts.notify_flags = GIT_CHECKOUT_NOTIFY_CONFLICT;
 	opts.notify_cb = dont_notify_cb;
-	opts.notify_payload = NULL;
+	opts.payload = NULL;
 
 	cl_git_pass(git_checkout_index(g_repo, NULL, &opts));
 }
 
-static void checkout_progress_counter(
+static int checkout_progress_counter(
 	const char *path, size_t cur, size_t tot, void *payload)
 {
 	GIT_UNUSED(path); GIT_UNUSED(cur); GIT_UNUSED(tot);
 	(*(int *)payload)++;
+	return 0;
 }
 
 void test_checkout_index__calls_progress_callback(void)
@@ -548,7 +549,7 @@ void test_checkout_index__calls_progress_callback(void)
 
 	opts.checkout_strategy = GIT_CHECKOUT_RECREATE_MISSING;
 	opts.progress_cb = checkout_progress_counter;
-	opts.progress_payload = &calls;
+	opts.payload = &calls;
 
 	cl_git_pass(git_checkout_index(g_repo, NULL, &opts));
 	cl_assert(calls > 0);
@@ -689,7 +690,7 @@ void test_checkout_index__target_directory(void)
 
 	opts.notify_flags = GIT_CHECKOUT_NOTIFY_ALL;
 	opts.notify_cb = checkout_count_callback;
-	opts.notify_payload = &cts;
+	opts.payload = &cts;
 
 	/* create some files that *would* conflict if we were using the wd */
 	cl_git_mkfile("testrepo/README", "I'm in the way!\n");
@@ -732,7 +733,7 @@ void test_checkout_index__target_directory_from_bare(void)
 
 	opts.notify_flags = GIT_CHECKOUT_NOTIFY_ALL;
 	opts.notify_cb = checkout_count_callback;
-	opts.notify_payload = &cts;
+	opts.payload = &cts;
 
 	/* fail to checkout a bare repo */
 	cl_git_fail(git_checkout_index(g_repo, NULL, &opts));

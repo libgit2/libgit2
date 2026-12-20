@@ -283,12 +283,22 @@ typedef int GIT_CALLBACK(git_checkout_notify_cb)(
 /**
  * Checkout progress notification function.
  *
- * @param path the path to the file being checked out
+ * While generating the diff and planning the checkout, both step counts
+ * are zero. These callbacks also occur during a dry run. A path reported
+ * during planning need not be updated.
+ *
+ * Before applying updates, checkout reports the total with a NULL path
+ * and zero completed steps, then reports each completed step. Canceling
+ * checkout does not roll back updates already made.
+ *
+ * @param path the path being examined or updated, or NULL
  * @param completed_steps number of checkout steps completed
- * @param total_steps number of total steps in the checkout process
+ * @param total_steps total number of steps, or zero if not yet known
  * @param payload the user-supplied callback payload
+ * @return 0 to continue, or a non-zero value to stop checkout and
+ *         return that value to the caller
  */
-typedef void GIT_CALLBACK(git_checkout_progress_cb)(
+typedef int GIT_CALLBACK(git_checkout_progress_cb)(
 	const char *path,
 	size_t completed_steps,
 	size_t total_steps,
@@ -343,14 +353,8 @@ typedef struct git_checkout_options {
 	 */
 	git_checkout_notify_cb notify_cb;
 
-	/** Payload passed to notify_cb */
-	void *notify_payload;
-
 	/** Optional callback to notify the consumer of checkout progress. */
 	git_checkout_progress_cb progress_cb;
-
-	/** Payload passed to progress_cb */
-	void *progress_payload;
 
 	/**
 	 * A list of wildmatch patterns or paths.
@@ -386,8 +390,23 @@ typedef struct git_checkout_options {
 	/** Optional callback to notify the consumer of performance data. */
 	git_checkout_perfdata_cb perfdata_cb;
 
-	/** Payload passed to perfdata_cb */
+#ifndef GIT_DEPRECATE_HARD
+	/** @deprecated use `payload` */
+	void *notify_payload;
+
+	/** @deprecated use `payload` */
+	void *progress_payload;
+
+	/** @deprecated use `payload` */
 	void *perfdata_payload;
+#else
+	void *reserved1;
+	void *reserved2;
+	void *reserved3;
+#endif
+
+	/** Payload passed to all callback functions. */
+	void *payload;
 } git_checkout_options;
 
 
@@ -425,7 +444,7 @@ GIT_EXTERN(int) git_checkout_options_init(
  * @param repo repository to check out (must be non-bare)
  * @param opts specifies checkout options (may be NULL)
  * @return 0 on success, GIT_EUNBORNBRANCH if HEAD points to a non
- *         existing branch, non-zero value returned by `notify_cb`, or
+ *         existing branch, non-zero value from `notify_cb` or `progress_cb`, or
  *         other error code < 0 (use git_error_last for error details)
  */
 GIT_EXTERN(int) git_checkout_head(
@@ -438,8 +457,8 @@ GIT_EXTERN(int) git_checkout_head(
  * @param repo repository into which to check out (must be non-bare)
  * @param index index to be checked out (or NULL to use repository index)
  * @param opts specifies checkout options (may be NULL)
- * @return 0 on success, non-zero return value from `notify_cb`, or error
- *         code < 0 (use git_error_last for error details)
+ * @return 0 on success, non-zero value from `notify_cb` or `progress_cb`,
+ *         or error code < 0 (use git_error_last for error details)
  */
 GIT_EXTERN(int) git_checkout_index(
 	git_repository *repo,
@@ -454,8 +473,8 @@ GIT_EXTERN(int) git_checkout_index(
  * @param treeish a commit, tag or tree which content will be used to update
  * the working directory (or NULL to use HEAD)
  * @param opts specifies checkout options (may be NULL)
- * @return 0 on success, non-zero return value from `notify_cb`, or error
- *         code < 0 (use git_error_last for error details)
+ * @return 0 on success, non-zero value from `notify_cb` or `progress_cb`,
+ *         or error code < 0 (use git_error_last for error details)
  */
 GIT_EXTERN(int) git_checkout_tree(
 	git_repository *repo,

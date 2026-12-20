@@ -971,14 +971,21 @@ int git_stash_apply_init_options(git_stash_apply_options *opts, unsigned int ver
 }
 #endif
 
-#define NOTIFY_PROGRESS(opts, progress_type)				\
-	do {								\
-		if ((opts).progress_cb &&				\
-		    (error = (opts).progress_cb((progress_type), (opts).progress_payload))) { \
-			error = (error < 0) ? error : -1;		\
-			goto cleanup;					\
-		}							\
-	} while(false);
+static int notify_progress(const git_stash_apply_options *opts, int progress_type)
+{
+	void *payload;
+
+	if (!opts->progress_cb)
+		return 0;
+
+	payload =
+#ifndef GIT_DEPRECATE_HARD
+		opts->progress_payload ? opts->progress_payload :
+#endif
+		opts->payload;
+
+	return opts->progress_cb(progress_type, payload);
+}
 
 static int ensure_clean_index(git_repository *repo, git_index *index)
 {
@@ -1071,7 +1078,8 @@ int git_stash_apply(
 	normalize_apply_options(&opts, given_opts);
 	checkout_strategy = opts.checkout_options.checkout_strategy;
 
-	NOTIFY_PROGRESS(opts, GIT_STASH_APPLY_PROGRESS_LOADING_STASH);
+	if ((error = notify_progress(&opts, GIT_STASH_APPLY_PROGRESS_LOADING_STASH)) < 0)
+		goto cleanup;
 
 	/* Retrieve commit corresponding to the given stash */
 	if ((error = retrieve_stash_commit(&stash_commit, repo, index)) < 0)
@@ -1087,7 +1095,8 @@ int git_stash_apply(
 	if ((error = git_repository_index(&repo_index, repo)) < 0)
 		goto cleanup;
 
-	NOTIFY_PROGRESS(opts, GIT_STASH_APPLY_PROGRESS_ANALYZE_INDEX);
+	if ((error = notify_progress(&opts, GIT_STASH_APPLY_PROGRESS_ANALYZE_INDEX)) < 0)
+		goto cleanup;
 
 	if ((error = ensure_clean_index(repo, repo_index)) < 0)
 		goto cleanup;
@@ -1116,7 +1125,8 @@ int git_stash_apply(
 			goto cleanup;
 	}
 
-	NOTIFY_PROGRESS(opts, GIT_STASH_APPLY_PROGRESS_ANALYZE_MODIFIED);
+	if ((error = notify_progress(&opts, GIT_STASH_APPLY_PROGRESS_ANALYZE_MODIFIED)) < 0)
+		goto cleanup;
 
 	/* Restore modified files in workdir */
 	if ((error = merge_index_and_tree(
@@ -1125,7 +1135,8 @@ int git_stash_apply(
 
 	/* If applicable, restore untracked / ignored files in workdir */
 	if (untracked_tree) {
-		NOTIFY_PROGRESS(opts, GIT_STASH_APPLY_PROGRESS_ANALYZE_UNTRACKED);
+		if ((error = notify_progress(&opts, GIT_STASH_APPLY_PROGRESS_ANALYZE_UNTRACKED)) < 0)
+			goto cleanup;
 
 		if ((error = merge_index_and_tree(&untracked_index, repo, NULL, repo_index, untracked_tree)) < 0)
 			goto cleanup;
@@ -1134,9 +1145,10 @@ int git_stash_apply(
 	if (untracked_index) {
 		opts.checkout_options.checkout_strategy |= GIT_CHECKOUT_DONT_UPDATE_INDEX;
 
-		NOTIFY_PROGRESS(opts, GIT_STASH_APPLY_PROGRESS_CHECKOUT_UNTRACKED);
+		if ((error = notify_progress(&opts, GIT_STASH_APPLY_PROGRESS_CHECKOUT_UNTRACKED)) < 0)
+			goto cleanup;
 
-		if ((error = git_checkout_index(repo, untracked_index, &opts.checkout_options)) < 0)
+		if ((error = git_checkout_index(repo, untracked_index, &opts.checkout_options)) != 0)
 			goto cleanup;
 
 		opts.checkout_options.checkout_strategy = checkout_strategy;
@@ -1157,9 +1169,10 @@ int git_stash_apply(
 	 */
 	opts.checkout_options.baseline_index = repo_index;
 
-	NOTIFY_PROGRESS(opts, GIT_STASH_APPLY_PROGRESS_CHECKOUT_MODIFIED);
+	if ((error = notify_progress(&opts, GIT_STASH_APPLY_PROGRESS_CHECKOUT_MODIFIED)) < 0)
+		goto cleanup;
 
-	if ((error = git_checkout_index(repo, modified_index, &opts.checkout_options)) < 0)
+	if ((error = git_checkout_index(repo, modified_index, &opts.checkout_options)) != 0)
 		goto cleanup;
 
 	if (unstashed_index && !git_index_has_conflicts(modified_index)) {
@@ -1167,7 +1180,8 @@ int git_stash_apply(
 			goto cleanup;
 	}
 
-	NOTIFY_PROGRESS(opts, GIT_STASH_APPLY_PROGRESS_DONE);
+	if ((error = notify_progress(&opts, GIT_STASH_APPLY_PROGRESS_DONE)) < 0)
+		goto cleanup;
 
 	error = git_index_write(repo_index);
 
@@ -1292,7 +1306,7 @@ int git_stash_pop(
 {
 	int error;
 
-	if ((error = git_stash_apply(repo, index, options)) < 0)
+	if ((error = git_stash_apply(repo, index, options)) != 0)
 		return error;
 
 	return git_stash_drop(repo, index);

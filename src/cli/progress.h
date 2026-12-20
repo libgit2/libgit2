@@ -90,12 +90,13 @@ extern int cli_progress_indexer(
  * Prints checkout progress to the console.  Suitable for a
  * `progress_cb` callback for `git_checkout_options`.
  *
- * @param path The path being written
+ * @param path The path being examined or updated, or NULL
  * @param completed_steps The completed checkout steps
  * @param total_steps The total number of checkout steps
  * @param payload A pointer to the cli_progress
+ * @return 0 on success, or an error code
  */
-extern void cli_progress_checkout(
+extern int cli_progress_checkout(
 	const char *path,
 	size_t completed_steps,
 	size_t total_steps,

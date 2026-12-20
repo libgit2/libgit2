@@ -6,7 +6,6 @@ libgit2 - the Git linkable library
 | ------------ | - |
 | **main** branch builds | [![CI Build](https://github.com/libgit2/libgit2/actions/workflows/main.yml/badge.svg?branch=main&event=push)](https://github.com/libgit2/libgit2/actions/workflows/main.yml?query=event%3Apush+branch%3Amain) [![Experimental Features](https://github.com/libgit2/libgit2/actions/workflows/experimental.yml/badge.svg?branch=main)](https://github.com/libgit2/libgit2/actions/workflows/experimental.yml?query=event%3Apush+branch%3Amain) |
 | **v1.9 branch** builds | [![CI Build](https://github.com/libgit2/libgit2/actions/workflows/main.yml/badge.svg?branch=maint%2Fv1.9&event=push)](https://github.com/libgit2/libgit2/actions/workflows/main.yml?query=event%3Apush+branch%3Amaint%2Fv1.9) [![Experimental Features](https://github.com/libgit2/libgit2/actions/workflows/experimental.yml/badge.svg?branch=maint%2Fv1.9)](https://github.com/libgit2/libgit2/actions/workflows/experimental.yml?query=event%3Apush+branch%3Amaint%2Fv1.9) |
-| **v1.8 branch** builds | [![CI Build](https://github.com/libgit2/libgit2/actions/workflows/main.yml/badge.svg?branch=maint%2Fv1.8&event=push)](https://github.com/libgit2/libgit2/actions/workflows/main.yml?query=event%3Apush+branch%3Amaint%2Fv1.8) [![Experimental Features](https://github.com/libgit2/libgit2/actions/workflows/experimental.yml/badge.svg?branch=maint%2Fv1.8)](https://github.com/libgit2/libgit2/actions/workflows/experimental.yml?query=event%3Apush+branch%3Amaint%2Fv1.8) |
 | **Nightly** builds | [![Nightly Build](https://github.com/libgit2/libgit2/actions/workflows/nightly.yml/badge.svg?branch=main&event=schedule)](https://github.com/libgit2/libgit2/actions/workflows/nightly.yml) |
 
 `libgit2` is a portable, pure C implementation of the Git core methods
@@ -257,6 +256,8 @@ Build options:
 * `ENABLE_WERROR=ON`: build with `-Werror` or the equivalent, which turns
   compiler warnings into errors in the libgit2 codebase (but not its
   dependencies)
+* `ENABLE_RELRO=OFF`: disable libgit2's default full RELRO linker flags for
+  Linux shared builds. Use this if your toolchain requires different flags.
 
 Dependency options:
 
@@ -265,7 +266,9 @@ Dependency options:
   OpenSSH command). `ON` implies `libssh2`; defaults to `OFF`.
 * `USE_HTTPS=type`: enables HTTPS support and optionally selects the
   provider; `type` can be set to `OpenSSL`, `OpenSSL-Dynamic` (to not
-  link against OpenSSL, but load it dynamically), `SecureTransport`,
+  link against OpenSSL, but load it dynamically), `OpenSSL-SecTrust`
+  (on Apple platforms, to also verify certificates with the system
+  trust store), `SecureTransport`,
   `Schannel` or `WinHTTP`; the default is `SecureTransport` on macOS,
   `WinHTTP` on Windows, and whichever of `OpenSSL` or `mbedTLS` is
   detected on other platforms. Defaults to `ON`.

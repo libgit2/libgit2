@@ -82,18 +82,23 @@ static void parse_options(const char **repo_path, checkout_options *opts, struct
 }
 
 /**
- * This function is called to report progression, ie. it's called once with
- * a NULL path and the number of total steps, then for each subsequent path,
- * the current completed_step value.
+ * Ignore progress during planning, when the total is not known yet.
+ * Return a non-zero value to cancel checkout.
  */
-static void print_checkout_progress(const char *path, size_t completed_steps, size_t total_steps, void *payload)
+static int print_checkout_progress(const char *path, size_t completed_steps, size_t total_steps, void *payload)
 {
 	(void)payload;
+
+	if (!total_steps)
+		return 0;
+
 	if (path == NULL) {
 		printf("checkout started: %" PRIuZ " steps\n", total_steps);
 	} else {
 		printf("checkout: %s %" PRIuZ "/%" PRIuZ "\n", path, completed_steps, total_steps);
 	}
+
+	return 0;
 }
 
 /**

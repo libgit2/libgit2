@@ -74,6 +74,7 @@ typedef struct {
 	git_checkout_perfdata perfdata;
 	git_hashset_str mkdir_pathcache;
 	git_attr_session attr_session;
+	git_vector index_snapshot;
 	git_vector tracked_names;
 	bool tracked_names_loaded;
 	bool tracked_names_icase;
@@ -91,6 +92,37 @@ typedef struct {
 	             submodule:1;
 } checkout_conflictdata;
 
+static int report_progress(checkout_data *data, const char *path)
+{
+	int error;
+	void *payload;
+
+	if (!data->opts.progress_cb)
+		return 0;
+
+	payload =
+#ifndef GIT_DEPRECATE_HARD
+		data->opts.progress_payload ? data->opts.progress_payload :
+#endif
+		data->opts.payload;
+
+	error = data->opts.progress_cb(
+		path, data->completed_steps, data->total_steps,
+		payload);
+
+	return git_error_set_after_callback_function(error, "git_checkout progress");
+}
+
+static int checkout_diff_progress(
+	const git_diff *diff,
+	const char *old_path,
+	const char *new_path,
+	void *payload)
+{
+	GIT_UNUSED(diff);
+	return report_progress(payload, new_path ? new_path : old_path);
+}
+
 static int checkout_notify(
 	checkout_data *data,
 	git_checkout_notify_t why,
@@ -100,6 +132,8 @@ static int checkout_notify(
 	git_diff_file wdfile;
 	const git_diff_file *baseline = NULL, *target = NULL, *workdir = NULL;
 	const char *path = NULL;
+	void *payload;
+	int error;
 
 	if (!data->opts.notify_cb ||
 		(why & data->opts.notify_flags) == 0)
@@ -142,13 +176,17 @@ static int checkout_notify(
 		path = delta->old_file.path;
 	}
 
-	{
-		int error = data->opts.notify_cb(
-			why, path, baseline, target, workdir, data->opts.notify_payload);
+	payload =
+#ifndef GIT_DEPRECATE_HARD
+		data->opts.notify_payload ? data->opts.notify_payload :
+#endif
+		data->opts.payload;
 
-		return git_error_set_after_callback_function(
-			error, "git_checkout notification");
-	}
+	error = data->opts.notify_cb(
+		why, path, baseline, target, workdir, payload);
+
+	return git_error_set_after_callback_function(
+		error, "git_checkout notification");
 }
 
 GIT_INLINE(bool) is_workdir_base_or_new(
@@ -698,6 +736,9 @@ static int checkout_action(
 	while (1) {
 		const git_index_entry *wd = *wditem;
 
+		if ((error = report_progress(data, wd ? wd->path : delta->new_file.path)) != 0)
+			return error;
+
 		if (!wd)
 			return checkout_action_no_wd(action, data, delta);
 
@@ -797,8 +838,12 @@ static int checkout_remaining_wd_items(
 {
 	int error = 0;
 
-	while (wd && !error)
+	while (wd && !error) {
+		if ((error = report_progress(data, wd->path)) != 0)
+			return error;
+
 		error = checkout_action_wd_only(data, workdir, &wd, spec);
+	}
 
 	if (error == GIT_ITEROVER)
 		error = 0;
@@ -1778,14 +1823,10 @@ static int checkout_submodule(
 	return checkout_submodule_update_index(data, file);
 }
 
-static void report_progress(
-	checkout_data *data,
-	const char *path)
+static int report_completed_step(checkout_data *data, const char *path)
 {
-	if (data->opts.progress_cb)
-		data->opts.progress_cb(
-			path, data->completed_steps, data->total_steps,
-			data->opts.progress_payload);
+	data->completed_steps++;
+	return report_progress(data, path);
 }
 
 static int checkout_safe_for_update_only(
@@ -1964,8 +2005,8 @@ static int checkout_remove_the_old(
 			if (error < 0)
 				return error;
 
-			data->completed_steps++;
-			report_progress(data, delta->old_file.path);
+			if ((error = report_completed_step(data, delta->old_file.path)) != 0)
+				return error;
 
 			if ((actions[i] & CHECKOUT_ACTION__UPDATE_BLOB) == 0 &&
 				(data->strategy & GIT_CHECKOUT_DONT_UPDATE_INDEX) == 0 &&
@@ -1981,8 +2022,8 @@ static int checkout_remove_the_old(
 		if (error < 0)
 			return error;
 
-		data->completed_steps++;
-		report_progress(data, str);
+		if ((error = report_completed_step(data, str)) != 0)
+			return error;
 
 		if ((data->strategy & GIT_CHECKOUT_DONT_UPDATE_INDEX) == 0 &&
 			data->index != NULL)
@@ -2007,19 +2048,17 @@ static int checkout_create_the_new(
 
 	git_vector_foreach(&data->diff->deltas, i, delta) {
 		if (actions[i] & CHECKOUT_ACTION__UPDATE_BLOB && !S_ISLNK(delta->new_file.mode)) {
-			if ((error = checkout_blob(data, &delta->new_file)) < 0)
+			if ((error = checkout_blob(data, &delta->new_file)) < 0 ||
+				(error = report_completed_step(data, delta->new_file.path)) != 0)
 				return error;
-			data->completed_steps++;
-			report_progress(data, delta->new_file.path);
 		}
 	}
 
 	git_vector_foreach(&data->diff->deltas, i, delta) {
 		if (actions[i] & CHECKOUT_ACTION__UPDATE_BLOB && S_ISLNK(delta->new_file.mode)) {
-			if ((error = checkout_blob(data, &delta->new_file)) < 0)
+			if ((error = checkout_blob(data, &delta->new_file)) < 0 ||
+				(error = report_completed_step(data, delta->new_file.path)) != 0)
 				return error;
-			data->completed_steps++;
-			report_progress(data, delta->new_file.path);
 		}
 	}
 
@@ -2039,8 +2078,8 @@ static int checkout_create_submodules(
 			if (error < 0)
 				return error;
 
-			data->completed_steps++;
-			report_progress(data, delta->new_file.path);
+			if ((error = report_completed_step(data, delta->new_file.path)) != 0)
+				return error;
 		}
 	}
 
@@ -2101,33 +2140,16 @@ GIT_INLINE(bool) checkout_label_char_is_flattened(char c)
 	return false;
 }
 
-static int checkout_tracked_cmp(const void *a, const void *b)
-{
-	return strcmp(a, b);
-}
-
-static int checkout_tracked_add_index(
-	checkout_data *data, git_index *index)
+static int checkout_tracked_add_entries(
+	checkout_data *data, git_vector *entries)
 {
 	const git_index_entry *entry;
-	size_t i, j, len;
-	char *name;
+	size_t i;
 
-	for (i = 0; (entry = git_index_get_byindex(index, i)) != NULL; i++) {
-		len = strlen(entry->path);
-
-		if ((name = git__malloc(len + 1)) == NULL)
+	git_vector_foreach(entries, i, entry) {
+		if (git_vector_insert(&data->tracked_names,
+				(char *)entry->path) < 0)
 			return -1;
-
-		for (j = 0; j < len; j++)
-			name[j] = data->tracked_names_icase ?
-				(char)git__tolower(entry->path[j]) : entry->path[j];
-		name[len] = '\0';
-
-		if (git_vector_insert(&data->tracked_names, name) < 0) {
-			git__free(name);
-			return -1;
-		}
 	}
 
 	return 0;
@@ -2135,10 +2157,18 @@ static int checkout_tracked_add_index(
 
 /*
  * Collect the paths that this checkout knows about, in every index
- * and at every stage. Case is folded once for the whole checkout,
- * if any of the indexes or the configuration ignore case, instead of
- * trusting the flag on each index: the in-memory index that a merge
- * checks out doesn't carry core.ignorecase.
+ * and at every stage, sorted with a single comparison for the whole
+ * checkout: case-insensitive if the configuration or any of the
+ * indexes ignores case, instead of trusting the flag on each index.
+ * The in-memory index that a merge checks out doesn't carry
+ * core.ignorecase, and the repository's index only reads it when it
+ * is loaded.
+ *
+ * The names point into the index entries rather than being copied.
+ * Checkout updates the repository's index as it writes conflicts, so
+ * hold a snapshot of it: that defers freeing any entry that is
+ * removed until the checkout is done. The target's entries are held
+ * by its iterator's own snapshot, and checkout doesn't change them.
  */
 static int checkout_tracked_names_load(checkout_data *data)
 {
@@ -2157,18 +2187,21 @@ static int checkout_tracked_names_load(checkout_data *data)
 	data->tracked_names_icase = ignorecase ||
 		git_iterator_ignore_case(data->target) ||
 		(target && target->ignore_case) ||
-		(data->index && data->index->ignore_case);
+		data->index->ignore_case;
 
-	if (git_vector_init(&data->tracked_names, 0, checkout_tracked_cmp) < 0)
+	if (git_vector_init(&data->tracked_names, 0,
+			data->tracked_names_icase ?
+			git__strcasecmp_cb : git__strcmp_cb) < 0)
+		return -1;
+
+	if (git_index_snapshot_new(&data->index_snapshot, data->index) < 0)
 		return -1;
 
 	data->tracked_names_loaded = true;
 
-	if (target && checkout_tracked_add_index(data, target) < 0)
-		return -1;
-
-	if (data->index && data->index != target &&
-	    checkout_tracked_add_index(data, data->index) < 0)
+	if ((target && target != data->index &&
+	     checkout_tracked_add_entries(data, &target->entries) < 0) ||
+	    checkout_tracked_add_entries(data, &data->index_snapshot) < 0)
 		return -1;
 
 	git_vector_sort(&data->tracked_names);
@@ -2178,9 +2211,9 @@ static int checkout_tracked_names_load(checkout_data *data)
 static int checkout_path_is_tracked(
 	bool *tracked, checkout_data *data, const char *path)
 {
-	size_t path_len = strlen(path), pos, i;
+	size_t path_len = strlen(path), pos;
+	int (*cmp)(const char *, const char *, size_t);
 	const char *name;
-	char *key;
 	int error;
 
 	*tracked = false;
@@ -2188,20 +2221,14 @@ static int checkout_path_is_tracked(
 	if ((error = checkout_tracked_names_load(data)) < 0)
 		return error;
 
-	if ((key = git__malloc(path_len + 1)) == NULL)
-		return -1;
+	cmp = data->tracked_names_icase ? git__strncasecmp : strncmp;
 
-	for (i = 0; i < path_len; i++)
-		key[i] = data->tracked_names_icase ?
-			(char)git__tolower(path[i]) : path[i];
-	key[path_len] = '\0';
-
-	git_vector_bsearch(&pos, &data->tracked_names, key);
+	git_vector_bsearch(&pos, &data->tracked_names, path);
 
 	for (; pos < data->tracked_names.length; pos++) {
 		name = git_vector_get(&data->tracked_names, pos);
 
-		if (strncmp(name, key, path_len) != 0)
+		if (cmp(name, path, path_len) != 0)
 			break;
 
 		if (name[path_len] == '\0' || name[path_len] == '/') {
@@ -2210,7 +2237,6 @@ static int checkout_path_is_tracked(
 		}
 	}
 
-	git__free(key);
 	return 0;
 }
 
@@ -2602,10 +2628,11 @@ static int checkout_create_conflicts(checkout_data *data)
 		if (error)
 			break;
 
-		data->completed_steps++;
-		report_progress(data,
+		error = report_completed_step(data,
 			conflict->ours ? conflict->ours->path :
 			(conflict->theirs ? conflict->theirs->path : conflict->ancestor->path));
+		if (error)
+			break;
 	}
 
 	return error;
@@ -2614,13 +2641,15 @@ static int checkout_create_conflicts(checkout_data *data)
 static int checkout_remove_conflicts(checkout_data *data)
 {
 	const char *conflict;
+	int error;
 	size_t i;
 
 	git_vector_foreach(&data->remove_conflicts, i, conflict) {
 		if (git_index_conflict_remove(data->index, conflict) < 0)
 			return -1;
 
-		data->completed_steps++;
+		if ((error = report_completed_step(data, conflict)) != 0)
+			return error;
 	}
 
 	return 0;
@@ -2677,11 +2706,15 @@ static void checkout_data_clear(checkout_data *data)
 	git_str_dispose(&data->target_path);
 	git_str_dispose(&data->tmp);
 
+	if (data->tracked_names_loaded)
+		git_index_snapshot_release(&data->index_snapshot, data->index);
+
+	git_vector_dispose(&data->tracked_names);
+
 	git_index_free(data->index);
 	data->index = NULL;
 
 	git_hashset_str_dispose(&data->mkdir_pathcache);
-	git_vector_dispose_deep(&data->tracked_names);
 
 	git_attr_session__free(&data->attr_session);
 }
@@ -2901,6 +2934,7 @@ int git_checkout_iterator(
 	git_diff_options diff_opts = GIT_DIFF_OPTIONS_INIT;
 	uint32_t *actions = NULL;
 	size_t *counts = NULL;
+	void *payload;
 
 	/* initialize structures and options */
 	error = checkout_data_init(&data, target, opts);
@@ -2921,6 +2955,10 @@ int git_checkout_iterator(
 		diff_opts.flags |= GIT_DIFF_DISABLE_PATHSPEC_MATCH;
 	if (data.opts.paths.count > 0)
 		diff_opts.pathspec = data.opts.paths;
+	if (data.opts.progress_cb) {
+		diff_opts.progress_cb = checkout_diff_progress;
+		diff_opts.payload = &data;
+	}
 
 	/* set up iterators */
 
@@ -2963,7 +3001,7 @@ int git_checkout_iterator(
 	 * every possible update that might need to be made.
 	 */
 	if ((error = git_diff__from_iterators(
-			&data.diff, data.repo, baseline, target, &diff_opts)) < 0)
+			&data.diff, data.repo, baseline, target, &diff_opts)) != 0)
 		goto cleanup;
 
 	/* Loop through diff (and working directory iterator) building a list of
@@ -2982,29 +3020,31 @@ int git_checkout_iterator(
 		counts[CHECKOUT_ACTION__UPDATE_SUBMODULE] +
 		counts[CHECKOUT_ACTION__UPDATE_CONFLICT];
 
-	report_progress(&data, NULL); /* establish 0 baseline */
+	/* Establish a baseline before applying any updates. */
+	if ((error = report_progress(&data, NULL)) != 0)
+		goto cleanup;
 
 	/* To deal with some order dependencies, perform remaining checkout
 	 * in three passes: removes, then update blobs, then update submodules.
 	 */
 	if (counts[CHECKOUT_ACTION__REMOVE] > 0 &&
-		(error = checkout_remove_the_old(actions, &data)) < 0)
+		(error = checkout_remove_the_old(actions, &data)) != 0)
 		goto cleanup;
 
 	if (counts[CHECKOUT_ACTION__REMOVE_CONFLICT] > 0 &&
-		(error = checkout_remove_conflicts(&data)) < 0)
+		(error = checkout_remove_conflicts(&data)) != 0)
 		goto cleanup;
 
 	if (counts[CHECKOUT_ACTION__UPDATE_BLOB] > 0 &&
-		(error = checkout_create_the_new(actions, &data)) < 0)
+		(error = checkout_create_the_new(actions, &data)) != 0)
 		goto cleanup;
 
 	if (counts[CHECKOUT_ACTION__UPDATE_SUBMODULE] > 0 &&
-		(error = checkout_create_submodules(actions, &data)) < 0)
+		(error = checkout_create_submodules(actions, &data)) != 0)
 		goto cleanup;
 
 	if (counts[CHECKOUT_ACTION__UPDATE_CONFLICT] > 0 &&
-		(error = checkout_create_conflicts(&data)) < 0)
+		(error = checkout_create_conflicts(&data)) != 0)
 		goto cleanup;
 
 	if (data.index != git_iterator_index(target) &&
@@ -3013,8 +3053,14 @@ int git_checkout_iterator(
 
 	GIT_ASSERT(data.completed_steps == data.total_steps);
 
+	payload =
+#ifndef GIT_DEPRECATE_HARD
+		data.opts.perfdata_payload ? data.opts.perfdata_payload :
+#endif
+		data.opts.payload;
+
 	if (data.opts.perfdata_cb)
-		data.opts.perfdata_cb(&data.perfdata, data.opts.perfdata_payload);
+		data.opts.perfdata_cb(&data.perfdata, payload);
 
 cleanup:
 	if (!error && data.index != NULL &&

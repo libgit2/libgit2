@@ -133,7 +133,9 @@ const char *git_libgit2_feature_backend(git_feature_t feature)
 		break;
 
 	case GIT_FEATURE_HTTPS:
-#if defined(GIT_HTTPS_OPENSSL)
+#if defined(GIT_HTTPS_APPLE_SECTRUST)
+		return "openssl-sectrust";
+#elif defined(GIT_HTTPS_OPENSSL)
 		return "openssl";
 #elif defined(GIT_HTTPS_OPENSSL_DYNAMIC)
 		return "openssl-dynamic";

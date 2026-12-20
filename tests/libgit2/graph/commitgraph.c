@@ -134,6 +134,43 @@ void test_graph_commitgraph__writer(void)
 	git_repository_free(repo);
 }
 
+void test_graph_commitgraph__writer_sha256(void)
+{
+	git_repository *repo;
+	git_commit_graph_writer *w = NULL;
+	git_revwalk *walk;
+	git_commit_graph_writer_options opts = GIT_COMMIT_GRAPH_WRITER_OPTIONS_INIT;
+	git_commit_graph_open_options open_opts = GIT_COMMIT_GRAPH_OPEN_OPTIONS_INIT;
+	git_commit_graph *cgraph;
+	git_buf dump = GIT_BUF_INIT;
+
+	cl_fixture_sandbox("testrepo_256.git");
+	cl_git_pass(git_repository_open(&repo, "testrepo_256.git"));
+	cl_must_pass(p_mkdir("testrepo_256.git/objects/info", 0777));
+
+	opts.oid_type = GIT_OID_SHA256;
+	cl_git_pass(git_commit_graph_writer_new(&w, "testrepo_256.git/objects/info", &opts));
+
+	cl_git_pass(git_revwalk_new(&walk, repo));
+	cl_git_pass(git_revwalk_push_glob(walk, "refs/*"));
+	cl_git_pass(git_commit_graph_writer_add_revwalk(w, walk));
+	git_revwalk_free(walk);
+
+	cl_git_pass(git_commit_graph_writer_dump(&dump, w));
+	cl_assert_equal_i(2, (unsigned char)dump.ptr[5]);
+
+	cl_git_pass(git_commit_graph_writer_commit(w));
+
+	open_opts.oid_type = GIT_OID_SHA256;
+	cl_git_pass(git_commit_graph_open(&cgraph, "testrepo_256.git/objects", &open_opts));
+
+	git_commit_graph_free(cgraph);
+	git_buf_dispose(&dump);
+	git_commit_graph_writer_free(w);
+	git_repository_free(repo);
+	cl_fixture_cleanup("testrepo_256.git");
+}
+
 void test_graph_commitgraph__validate(void)
 {
 	git_repository *repo;
@@ -336,7 +373,7 @@ static void assert_sha256_parse_fails(
 void test_graph_commitgraph__sha256_parse_truncated(void)
 {
 	unsigned char data[64] = {
-		'C', 'G', 'P', 'H', 1, 1, 1, 0,
+		'C', 'G', 'P', 'H', 1, 2, 1, 0,
 		'O', 'I', 'D', 'F', 0, 0, 0, 0, 0, 0, 0, 32,
 		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 	};
@@ -361,4 +398,63 @@ void test_graph_commitgraph__sha256_parse_truncated(void)
 
 	git_str_dispose(&contents);
 	git_str_dispose(&path);
+}
+
+void test_graph_commitgraph__sha256(void)
+{
+	git_repository *repo;
+	git_revwalk *walk;
+	git_commit_graph_writer *writer;
+	git_commit_graph_writer_options opts = GIT_COMMIT_GRAPH_WRITER_OPTIONS_INIT;
+	git_commit_graph_file file = { { 0 } };
+	git_commit_graph_entry entry;
+	git_buf buf = GIT_BUF_INIT;
+	git_oid head;
+
+	cl_git_pass(git_repository_open(&repo, cl_fixture("testrepo_256.git")));
+	cl_git_pass(git_reference_name_to_id(&head, repo, "HEAD"));
+	cl_git_pass(git_revwalk_new(&walk, repo));
+	cl_git_pass(git_revwalk_push(walk, &head));
+
+	opts.oid_type = GIT_OID_SHA256;
+	cl_git_pass(git_commit_graph_writer_new(&writer, ".", &opts));
+	cl_git_pass(git_commit_graph_writer_add_revwalk(writer, walk));
+	cl_git_pass(git_commit_graph_writer_dump(&buf, writer));
+	git_commit_graph_writer_free(writer);
+	git_revwalk_free(walk);
+	git_repository_free(repo);
+
+	/* The sixth byte identifies the hash algorithm, not the file version. */
+	cl_assert(buf.size > GIT_HASH_SHA256_SIZE);
+	cl_assert_equal_i(2, buf.ptr[5]);
+
+	file.oid_type = GIT_OID_SHA256;
+	cl_git_pass(git_commit_graph_file_parse(&file, (unsigned char *)buf.ptr, buf.size));
+	cl_assert_equal_i(0, memcmp(file.checksum,
+		buf.ptr + buf.size - GIT_HASH_SHA256_SIZE, GIT_HASH_SHA256_SIZE));
+	cl_git_pass(git_commit_graph_entry_find(&entry, &file, &head, GIT_OID_SHA256_HEXSIZE));
+	cl_assert_equal_oid(&head, &entry.sha1);
+
+	git_buf_dispose(&buf);
+}
+
+void test_graph_commitgraph__writer_add_index_file_sha256(void)
+{
+	git_repository *repo;
+	git_commit_graph_writer *w = NULL;
+	git_commit_graph_writer_options opts = GIT_COMMIT_GRAPH_WRITER_OPTIONS_INIT;
+	git_str path = GIT_STR_INIT;
+
+	cl_git_pass(git_repository_open(&repo, cl_fixture("testrepo_256.git")));
+
+	opts.oid_type = GIT_OID_SHA256;
+	cl_git_pass(git_commit_graph_writer_new(&w, "info", &opts));
+
+	cl_git_pass(git_str_joinpath(&path, git_repository_path(repo),
+		"objects/pack/pack-b87f1f214098b19ce092afb9ef6e7643653c03e7f91faa27b767e3eb8225f0f6.idx"));
+	cl_git_pass(git_commit_graph_writer_add_index_file(w, repo, git_str_cstr(&path)));
+
+	git_str_dispose(&path);
+	git_commit_graph_writer_free(w);
+	git_repository_free(repo);
 }
