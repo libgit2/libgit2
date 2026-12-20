@@ -14,6 +14,13 @@
 /* Initialize the error thread-state. */
 int git_error_global_init(void);
 
+/* Record an out-of-memory error and return -1. */
+GIT_INLINE(int) git_error_oom(void)
+{
+	git_error_set_oom();
+	return -1;
+}
+
 /*
  * `vprintf`-style formatting for the error message for this thread.
  */
