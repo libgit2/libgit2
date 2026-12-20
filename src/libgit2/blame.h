@@ -52,6 +52,7 @@ typedef struct {
 	char    *path;
 
 	blame_path_ids file;   /* the file at this commit, if already known */
+	git_blob      *blob;   /* its contents, if already read (by a child) */
 
 	blame_range *ranges;
 	size_t       range_count;

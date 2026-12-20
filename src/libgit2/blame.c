@@ -60,6 +60,7 @@ static void suspect_free(blame_suspect *s)
 		return;
 	git__free(s->path);
 	git__free(s->file.ids);
+	git_blob_free(s->blob);
 	git__free(s->ranges);
 	git__free(s);
 }
@@ -674,6 +675,11 @@ static int push_suspect(git_blame *blame, blame_suspect *s)
 		if (!existing->file.count)
 			path_ids_move(&existing->file, &s->file);
 
+		if (!existing->blob) {
+			existing->blob = s->blob;
+			s->blob = NULL;
+		}
+
 		suspect_free(s);
 		return 0;
 	}
@@ -917,6 +923,10 @@ static int pass_all_to_parent(
 
 	path_ids_move(&passed->file, &parent->file);
 
+	/* The file is unchanged: if we have read it, so has the parent. */
+	passed->blob = suspect->blob;
+	suspect->blob = NULL;
+
 	for (i = 0; i < suspect->range_count; i++) {
 		const blame_range *r = &suspect->ranges[i];
 
@@ -1020,10 +1030,19 @@ static int process_suspect(git_blame *blame, blame_suspect *suspect)
 		}
 	}
 
-	/* Some parent has changes: we need the contents now. */
-	if ((error = git_blob_lookup(&blob, blame->repo,
-			path_ids_blob(&suspect->file))) < 0)
+	/*
+	 * Some parent has changes: we need the contents now.  Usually the
+	 * child that passed us these lines read them already.
+	 */
+	if (suspect->blob &&
+	    git_oid_equal(git_blob_id(suspect->blob),
+			path_ids_blob(&suspect->file))) {
+		blob = suspect->blob;
+		suspect->blob = NULL;
+	} else if ((error = git_blob_lookup(&blob, blame->repo,
+			path_ids_blob(&suspect->file))) < 0) {
 		goto done;
+	}
 
 	line_count = count_lines(git_blob_rawcontent(blob),
 		(size_t)git_blob_rawsize(blob));
@@ -1044,9 +1063,6 @@ static int process_suspect(git_blame *blame, blame_suspect *suspect)
 				line_count, blame->options.flags)) < 0)
 			goto done;
 
-		git_blob_free(parent_blob);
-		parent_blob = NULL;
-
 		passed = suspect_alloc(git_commit_id(parents[pi].commit),
 			git_commit_time(parents[pi].commit), parents[pi].path);
 		if (!passed) {
@@ -1054,7 +1070,10 @@ static int process_suspect(git_blame *blame, blame_suspect *suspect)
 			goto done;
 		}
 
+		/* The parent will need these again when it is processed. */
 		path_ids_move(&passed->file, &parents[pi].file);
+		passed->blob = parent_blob;
+		parent_blob = NULL;
 
 		for (ri = 0; ri < remaining.range_count; ri++) {
 			const blame_range *r = &remaining.ranges[ri];
