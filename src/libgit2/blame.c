@@ -20,6 +20,7 @@
 
 #include "common.h"
 #include "diff.h"
+#include "diff_gitsim.h"
 #include "diff_tform.h"
 #include "diff_xdiff.h"
 #include "futils.h"
@@ -760,6 +761,7 @@ static int find_rename_in_parent(
 	git_tree *parent_tree = NULL;
 	git_diff *diff        = NULL;
 	git_diff_find_options find_opts = GIT_DIFF_FIND_OPTIONS_INIT;
+	git_diff_similarity_metric metric;
 	size_t src_idx;
 	uint16_t similarity;
 	int error;
@@ -782,6 +784,13 @@ static int find_rename_in_parent(
 	 * and comparing hundreds by hundreds.
 	 */
 	find_opts.flags = GIT_DIFF_FIND_RENAMES;
+
+	/*
+	 * Score similarity as git does, and prefer a file of the same name
+	 * as git does, so that we follow the renames `git blame` follows.
+	 */
+	git_diff__gitsim_metric(&metric);
+	find_opts.metric = &metric;
 
 	error = git_diff__find_similar_source(&src_idx, &similarity,
 		diff, new_path, &find_opts, GIT_DIFF_FIND_SOURCE_BASENAME);
