@@ -9,6 +9,7 @@
 #include "git2/blob.h"
 #include "git2/commit.h"
 #include "git2/diff.h"
+#include "git2/index.h"
 #include "git2/mailmap.h"
 #include "git2/object.h"
 #include "git2/patch.h"
@@ -25,6 +26,7 @@
 #include "diff_xdiff.h"
 #include "futils.h"
 #include "hashmap_oid.h"
+#include "index.h"
 #include "odb.h"
 #include "pool.h"
 #include "pqueue.h"
@@ -131,6 +133,12 @@ struct git_blame {
 	/* The newest commit to blame (may be artificial) */
 	git_commit *start_commit;
 	git_commit *fake_commit;
+
+	/* The file in the start commit; NULL if it's only in the index */
+	const char *start_path;
+
+	/* Backcompat for uncommitted line behavior */
+	bool describe_uncommitted;
 
 	/* The commits in oldest..newest, when there is an oldest commit */
 	blame_commit_set commits_in_range;
@@ -683,6 +691,36 @@ static int record_results(
 	return 0;
 }
 
+static int diff_with_parent(
+	git_diff **out,
+	git_blame *blame,
+	git_commit *parent,
+	git_commit *commit,
+	const git_diff_options *diff_opts)
+{
+	git_tree *parent_tree = NULL, *commit_tree = NULL;
+	int error;
+
+	if ((error = git_commit_tree(&parent_tree, parent)) < 0)
+		goto done;
+
+	if (commit == blame->fake_commit) {
+		error = git_diff_tree_to_index(out, blame->repo,
+			parent_tree, NULL, diff_opts);
+	} else {
+		if ((error = git_commit_tree(&commit_tree, commit)) < 0)
+			goto done;
+
+		error = git_diff_tree_to_tree(out, blame->repo,
+			parent_tree, commit_tree, diff_opts);
+	}
+
+done:
+	git_tree_free(commit_tree);
+	git_tree_free(parent_tree);
+	return error;
+}
+
 static int find_rename_in_parent(
 	const char **old_path_out,
 	git_blame *blame,
@@ -690,8 +728,6 @@ static int find_rename_in_parent(
 	git_commit *commit,
 	const char *new_path)
 {
-	git_tree *commit_tree = NULL;
-	git_tree *parent_tree = NULL;
 	git_diff *diff = NULL;
 	git_diff_find_options find_opts = GIT_DIFF_FIND_OPTIONS_INIT;
 	size_t source_idx;
@@ -700,12 +736,7 @@ static int find_rename_in_parent(
 
 	*old_path_out = NULL;
 
-	if ((error = git_commit_tree(&commit_tree, commit)) < 0 ||
-	    (error = git_commit_tree(&parent_tree, parent)) < 0)
-		goto done;
-
-	if ((error = git_diff_tree_to_tree(&diff, git_commit_owner(commit),
-		parent_tree, commit_tree, NULL)) < 0)
+	if ((error = diff_with_parent(&diff, blame, parent, commit, NULL)) < 0)
 		goto done;
 
 	find_opts.flags = GIT_DIFF_FIND_RENAMES;
@@ -725,8 +756,6 @@ static int find_rename_in_parent(
 
 done:
 	git_diff_free(diff);
-	git_tree_free(commit_tree);
-	git_tree_free(parent_tree);
 	return error;
 }
 
@@ -951,6 +980,72 @@ static void drop_duplicate_parent(blame_parent *parents, size_t idx)
 			return;
 		}
 	}
+}
+
+static int resolve_start_commit(blame_parent *out, git_blame *blame)
+{
+	int error;
+
+	if ((error = git_commit_dup(&out->commit, blame->start_commit)) < 0 ||
+	    !blame->start_path)
+		return error;
+
+	out->path = blame->start_path;
+
+	return tree_path_lookup(&out->tree_path, blame->repo,
+		git_commit_tree_id(out->commit), out->path, NULL);
+}
+
+static int resolve_parents(
+	blame_parent **unchanged,
+	blame_parent *parents,
+	size_t parent_count,
+	git_blame *blame,
+	git_commit *commit,
+	blame_candidate *candidate)
+{
+	size_t i;
+	int error;
+
+	/*
+	 * The tree path is already known if a child passed us lines, otherwise
+	 * look it up.
+	 */
+	if (!candidate->tree_path.count &&
+	    (error = tree_path_lookup(&candidate->tree_path, blame->repo,
+			git_commit_tree_id(commit), candidate->path, NULL)) < 0)
+		return error;
+
+	for (i = 0; i < parent_count; i++) {
+		if ((error = resolve_parent(&parents[i], commit, (unsigned int)i,
+				candidate->path, &candidate->tree_path)) < 0)
+			return error;
+
+		if (parent_is_unchanged(&parents[i], candidate)) {
+			*unchanged = &parents[i];
+			return 0;
+		}
+
+		drop_duplicate_parent(parents, i);
+	}
+
+	for (i = 0; i < parent_count; i++) {
+		if (parents[i].path || parents[i].is_duplicate)
+			continue;
+
+		if ((error = resolve_parent_rename(&parents[i], blame, commit,
+				candidate->path, &candidate->tree_path)) < 0)
+			return error;
+
+		if (parent_is_unchanged(&parents[i], candidate)) {
+			*unchanged = &parents[i];
+			return 0;
+		}
+
+		drop_duplicate_parent(parents, i);
+	}
+
+	return 0;
 }
 
 static int assign_all_to_parent(
@@ -1215,7 +1310,6 @@ static int load_copy_sources(
 	bool include_unmodified)
 {
 	git_diff_options diff_opts = GIT_DIFF_OPTIONS_INIT;
-	git_tree *parent_tree = NULL, *commit_tree = NULL;
 	const git_diff_delta *delta;
 	blame_copy_source *sources;
 	size_t delta_count, count = 0, i;
@@ -1224,24 +1318,21 @@ static int load_copy_sources(
 	if (include_unmodified)
 		diff_opts.flags |= GIT_DIFF_INCLUDE_UNMODIFIED;
 
-	if ((error = git_commit_tree(&parent_tree, parent)) < 0 ||
-	    (error = git_commit_tree(&commit_tree, commit)) < 0 ||
-	    (error = git_diff_tree_to_tree(diff_out, blame->repo,
-			parent_tree, commit_tree, &diff_opts)) < 0)
-		goto done;
+	if ((error = diff_with_parent(diff_out, blame, parent, commit,
+			&diff_opts)) < 0)
+		return error;
 
 	delta_count = git_diff_num_deltas(*diff_out);
 
 	if ((sources = git__calloc(delta_count + 1,
-			sizeof(blame_copy_source))) == NULL) {
-		error = -1;
-		goto done;
-	}
+			sizeof(blame_copy_source))) == NULL)
+		return -1;
 
 	for (i = 0; i < delta_count; i++) {
 		delta = git_diff_get_delta(*diff_out, i);
 
 		if (delta->status == GIT_DELTA_ADDED ||
+		    delta->status == GIT_DELTA_CONFLICTED ||
 		    delta->old_file.mode == GIT_FILEMODE_COMMIT ||
 		    (own_path && strcmp(delta->old_file.path, own_path) == 0))
 			continue;
@@ -1253,11 +1344,7 @@ static int load_copy_sources(
 
 	*sources_out = sources;
 	*count_out = count;
-
-done:
-	git_tree_free(parent_tree);
-	git_tree_free(commit_tree);
-	return error;
+	return 0;
 }
 
 /* Find the best match for each range in any of the sources. */
@@ -1513,9 +1600,9 @@ static bool is_out_of_range(git_blame *blame, const git_commit *commit)
  */
 static int process_candidate(git_blame *blame, blame_candidate *candidate)
 {
-	git_commit *commit = NULL, *tree_commit;
+	git_commit *commit = NULL;
 	git_blob *parent_blob = NULL;
-	blame_parent *parents = NULL;
+	blame_parent *parents = NULL, *unchanged = NULL;
 	const blame_parent *previous = NULL;
 	blame_candidate *passed = NULL;
 	blame_candidate remaining = { { 0 } }, next = { { 0 } };
@@ -1544,59 +1631,23 @@ static int process_candidate(git_blame *blame, blame_candidate *candidate)
 		goto done;
 	}
 
-	/* A buffer has no tree, use its parent's. */
-	tree_commit = (commit == blame->fake_commit) ?
-		blame->start_commit : commit;
-
-	/*
-	 * The tree path is already known if a child passed us lines, otherwise
-	 * look it up.
-	 */
-	if (!candidate->tree_path.count &&
-	    (error = tree_path_lookup(&candidate->tree_path, blame->repo,
-			git_commit_tree_id(tree_commit),
-			candidate->path, NULL)) < 0)
-		goto done;
-
 	if ((parents = git__calloc(parent_count, sizeof(blame_parent))) == NULL) {
 		error = -1;
 		goto done;
 	}
 
-	/*
-	 * Look at the same path in every parent before looking for renames
-	 * in any: a parent with the file unchanged takes every line, and
-	 * saves the expensive searches for renames.
-	 */
-	for (i = 0; i < parent_count; i++) {
-		if ((error = resolve_parent(&parents[i], commit, i,
-				candidate->path, &candidate->tree_path)) < 0)
-			goto done;
+	if (commit == blame->fake_commit)
+		error = resolve_start_commit(&parents[0], blame);
+	else
+		error = resolve_parents(&unchanged, parents, parent_count,
+			blame, commit, candidate);
 
-		if (commit != blame->fake_commit &&
-		    parent_is_unchanged(&parents[i], candidate)) {
-			error = assign_all_to_parent(blame, candidate, &parents[i]);
-			goto done;
-		}
+	if (error < 0)
+		goto done;
 
-		drop_duplicate_parent(parents, i);
-	}
-
-	for (i = 0; i < parent_count; i++) {
-		if (parents[i].path || parents[i].is_duplicate)
-			continue;
-
-		if ((error = resolve_parent_rename(&parents[i], blame, commit,
-				candidate->path, &candidate->tree_path)) < 0)
-			goto done;
-
-		if (commit != blame->fake_commit &&
-		    parent_is_unchanged(&parents[i], candidate)) {
-			error = assign_all_to_parent(blame, candidate, &parents[i]);
-			goto done;
-		}
-
-		drop_duplicate_parent(parents, i);
+	if (unchanged) {
+		error = assign_all_to_parent(blame, candidate, unchanged);
+		goto done;
 	}
 
 	/* Some parent has changes: we need the contents now. */
@@ -1683,7 +1734,7 @@ static int process_candidate(git_blame *blame, blame_candidate *candidate)
 
 	if ((blame->options.flags & GIT_BLAME_TRACK_COPIES_SAME_FILE) &&
 	    remaining.range_count > 0 &&
-	    (error = find_moves_and_copies(blame, &remaining, tree_commit,
+	    (error = find_moves_and_copies(blame, &remaining, commit,
 			candidate->path, parents, parent_count)) < 0)
 		goto done;
 
@@ -1822,7 +1873,8 @@ static int collect_hunks(git_blame *blame)
 
 		/* git_blame_buffer does not describe uncommitted changes */
 		if (result->status != GIT_BLAME_HUNK_COMMITTED &&
-		    (result->status != GIT_BLAME_HUNK_UNCOMMITTED || !blame->fake_commit))
+		    (result->status != GIT_BLAME_HUNK_UNCOMMITTED ||
+		     !blame->describe_uncommitted))
 			continue;
 
 		if ((error = lookup_commit(&commit, blame, &result->commit_id)) < 0)
@@ -1916,26 +1968,56 @@ static int setup_contents(git_blame *blame, const char *buf, size_t buf_len)
 	return setup_lines(blame);
 }
 
+static int setup_start_path(git_blame *blame)
+{
+	blame_tree_path tree_path = {0};
+	blame_parent parent = {0};
+	git_index *index = NULL;
+	size_t position;
+	int error;
+
+	error = tree_path_lookup(&tree_path, blame->repo,
+		git_commit_tree_id(blame->start_commit), blame->path, NULL);
+
+	if (error == 0)
+		blame->start_path = blame->path;
+
+	if (error != GIT_ENOTFOUND)
+		goto done;
+
+	if ((error = git_repository_index(&index, blame->repo)) < 0 ||
+	    (error = git_index_read(index, false)) < 0 ||
+	    (error = git_index_find(&position, index, blame->path)) < 0)
+		goto done;
+
+	git_error_clear();
+	tree_path.file_mode = git_index_get_byindex(index, position)->mode;
+	parent.commit = blame->start_commit;
+
+	if ((error = resolve_parent_rename(&parent, blame, blame->fake_commit,
+			blame->path, &tree_path)) == 0)
+		blame->start_path = parent.path;
+
+done:
+	tree_path_dispose(&tree_path);
+	tree_path_dispose(&parent.tree_path);
+	git_index_free(index);
+	return error;
+}
+
 static int setup_blame_from_buffer(
 	git_blame *blame,
 	const char *buf,
 	size_t buf_len)
 {
-	git_object *blob = NULL;
 	int error;
 
-	/* Like git, only blame changes to a file that has been committed. */
 	if ((error = setup_start_commit(blame)) < 0 ||
-	    (error = git_object_lookup_bypath(&blob,
-			(git_object *)blame->start_commit, blame->path, GIT_OBJECT_BLOB)) < 0 ||
-	    (error = setup_fake_commit(blame)) < 0)
-		goto done;
+	    (error = setup_fake_commit(blame)) < 0 ||
+	    (error = setup_start_path(blame)) < 0)
+		return error;
 
-	error = setup_contents(blame, buf, buf_len);
-
-done:
-	git_object_free(blob);
-	return error;
+	return setup_contents(blame, buf, buf_len);
 }
 
 static int setup_blame_from_commit(git_blame *blame)
@@ -1947,6 +2029,7 @@ static int setup_blame_from_commit(git_blame *blame)
 			(git_object *)blame->start_commit, blame->path, GIT_OBJECT_BLOB)) < 0)
 		return error;
 
+	blame->start_path = blame->path;
 	blame->contents = git_blob_rawcontent(blame->contents_blob);
 	blame->contents_len = (size_t)git_blob_rawsize(blame->contents_blob);
 
@@ -1993,22 +2076,14 @@ done:
 	return error;
 }
 
-int git_blame_file(
-	git_blame **out,
-	git_repository *repo,
-	const char *path,
-	git_blame_options *options)
-{
-	return git_blame_file_from_buffer(out, repo, path, NULL, 0, options);
-}
-
-int git_blame_file_from_buffer(
+static int blame_file(
 	git_blame **out,
 	git_repository *repo,
 	const char *path,
 	const char *buffer,
 	size_t buffer_len,
-	git_blame_options *given_opts)
+	const git_blame_options *given_opts,
+	bool describe_uncommitted)
 {
 	git_blame_options opts = GIT_BLAME_OPTIONS_INIT;
 	git_blame *blame = NULL;
@@ -2027,6 +2102,8 @@ int git_blame_file_from_buffer(
 
 	blame = blame_alloc(repo, opts, path);
 	GIT_ERROR_CHECK_ALLOC(blame);
+
+	blame->describe_uncommitted = describe_uncommitted;
 
 	if (opts.flags & GIT_BLAME_USE_MAILMAP &&
 	    (error = git_mailmap_from_repository(&blame->mailmap, repo)) < 0)
@@ -2075,9 +2152,30 @@ done:
 	return error;
 }
 
+int git_blame_file(
+	git_blame **out,
+	git_repository *repo,
+	const char *path,
+	git_blame_options *options)
+{
+	return blame_file(out, repo, path, NULL, 0, options, true);
+}
+
+int git_blame_file_from_buffer(
+	git_blame **out,
+	git_repository *repo,
+	const char *path,
+	const char *buffer,
+	size_t buffer_len,
+	git_blame_options *options)
+{
+	return blame_file(out, repo, path, buffer, buffer_len, options, true);
+}
+
 /*
  * Blame a buffer using the results in `base`, instead of walking the
  * history again: one diff finds the lines that `base` already blamed.
+ * It can't find lines that were moved or copied, those need a new blame.
  */
 static int blame_update(
 	git_blame **out,
@@ -2087,6 +2185,7 @@ static int blame_update(
 	bool describe_uncommitted)
 {
 	git_blame *blame;
+	git_blame_options opts;
 	blame_line_map map = {0};
 	blame_line_result *result;
 	const blame_line_result *base_result;
@@ -2095,8 +2194,25 @@ static int blame_update(
 	size_t i;
 	int error;
 
+	if (base->options.flags & GIT_BLAME_TRACK_COPIES_SAME_FILE) {
+		opts = base->options;
+		git_oid_cpy(&opts.newest_commit, git_commit_id(base->start_commit));
+		opts.min_line = 0;
+		opts.max_line = 0;
+
+		return blame_file(out, base->repo, base->path,
+			buffer, buffer_len, &opts, describe_uncommitted);
+	}
+
 	blame = blame_alloc(base->repo, base->options, base->path);
 	GIT_ERROR_CHECK_ALLOC(blame);
+
+	blame->describe_uncommitted = describe_uncommitted;
+
+	if (base->start_path) {
+		blame->start_path = git_pool_strdup(&blame->path_pool, base->start_path);
+		GIT_ERROR_CHECK_ALLOC(blame->start_path);
+	}
 
 	if ((blame->options.flags & GIT_BLAME_USE_MAILMAP) &&
 	    (error = git_mailmap_from_repository(&blame->mailmap, blame->repo)) < 0)
@@ -2127,10 +2243,11 @@ static int blame_update(
 			result->status = base_result ?
 				base_result->status : GIT_BLAME_HUNK_UNCOMMITTED;
 
-			if (result->status == GIT_BLAME_HUNK_UNCOMMITTED) {
+			if (result->status == GIT_BLAME_HUNK_UNCOMMITTED &&
+			    blame->start_path) {
 				git_oid_cpy(&result->previous_commit_id,
 					git_commit_id(blame->start_commit));
-				result->previous_path = blame->path;
+				result->previous_path = blame->start_path;
 			}
 
 			continue;

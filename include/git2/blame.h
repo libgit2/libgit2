@@ -388,6 +388,9 @@ GIT_EXTERN(int) git_blame_file(
  * `GIT_BLAME_HUNK_UNCOMMITTED`; their signatures and summary are
  * placeholders that describe an uncommitted change.
  *
+ * The file must be in the newest commit or in the index, which is used to
+ * find uncommitted renames and copies.
+ *
  * @param[out] out pointer that will receive the blame object
  * @param repo repository whose history is to be walked
  * @param path path to file to consider
@@ -413,6 +416,9 @@ GIT_EXTERN(int) git_blame_file_from_buffer(
  *
  * Lines that differ between the buffer and `base` are described in the
  * same way as in `git_blame_file_from_buffer`.
+ *
+ * If `base` looked for moved or copied lines, then the whole buffer is
+ * blamed again, since they can only be found by walking the history.
  *
  * If `base` was limited to a range of lines, then the new blame may
  * include unchanged lines from outside that range. These have the status

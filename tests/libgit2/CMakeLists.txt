@@ -23,6 +23,11 @@ add_definitions(-DCLAR_HAS_REALPATH)
 # Ensure that we do not use deprecated functions internally
 add_definitions(-DGIT_DEPRECATE_HARD)
 
+# The library may not have the deprecated functions that we want to test
+if(NOT DEPRECATE_HARD)
+	add_definitions(-DCLAR_DEPRECATED_FUNCTIONS)
+endif()
+
 set(TEST_INCLUDES "${CLAR_PATH}" "${TEST_PATH}" "${CMAKE_CURRENT_BINARY_DIR}")
 file(GLOB_RECURSE SRC_TEST ${TEST_PATH}/*/*.c ${TEST_PATH}/*/*.h)
 file(GLOB_RECURSE SRC_CLAR ${CLAR_PATH}/*.c ${CLAR_PATH}/*.h)
