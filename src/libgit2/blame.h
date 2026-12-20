@@ -83,6 +83,20 @@ GIT_HASHMAP_OID_STRUCT(blame_suspect_map, blame_suspect *)
 GIT_HASHMAP_OID_STRUCT(blame_commit_set, bool)
 
 /*
+ * A file that lines may have been copied from, kept for the whole
+ * blame: most files are the same blob in commit after commit.  With it,
+ * the hash of each of its lines as xdiff computes them, sorted, so that
+ * the lines it cannot match need not be diffed against it.
+ */
+typedef struct {
+	git_blob *blob;
+	uint64_t *hashes;
+	size_t    hash_count;
+} blame_source_blob;
+
+GIT_HASHMAP_OID_STRUCT(blame_blob_cache, blame_source_blob *)
+
+/*
  * The scoreboard and result container.  This is the opaque git_blame
  * returned to callers.
  */
@@ -131,6 +145,14 @@ struct git_blame {
 	uint32_t       move_score;
 	uint32_t       copy_score;
 	uint32_t      *alnum;       /* line_count + 1 entries */
+
+	/*
+	 * The files looked in for copies, by blob id, and their total
+	 * size; and the xdiff flags that their line hashes were made with.
+	 */
+	blame_blob_cache blob_cache;
+	size_t           blob_cache_size;
+	uint64_t         xdl_flags;
 
 	/* Scoreboard: one slot per final-file line (NULL = unattributed) */
 	blame_line_attr  *attribution;

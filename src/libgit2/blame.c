@@ -29,9 +29,17 @@
 #include "pool.h"
 #include "tree.h"
 #include "util.h"
+#include "xtypes.h"
+#include "xutils.h"
 
 GIT_HASHMAP_OID_FUNCTIONS(blame_suspect_map, GIT_HASHMAP_INLINE, blame_suspect *)
 GIT_HASHMAP_OID_FUNCTIONS(blame_commit_set, GIT_HASHMAP_INLINE, bool)
+GIT_HASHMAP_OID_FUNCTIONS(blame_blob_cache, GIT_HASHMAP_INLINE, blame_source_blob *)
+
+typedef git_array_t(uint64_t) blame_hash_array;
+typedef git_array_t(size_t) blame_size_array;
+
+static void blob_cache_clear(git_blame *blame);
 
 /* -------------------------------------------------------------------------
  * Suspects
@@ -248,6 +256,8 @@ void git_blame_free(git_blame *blame)
 	git__free(blame->line_ptrs);
 	git__free(blame->line_lens);
 	git__free(blame->alnum);
+	blob_cache_clear(blame);
+	blame_blob_cache_dispose(&blame->blob_cache);
 	git_blob_free(blame->final_blob);
 	git__free(blame->final_buf);
 
@@ -1096,6 +1106,133 @@ GIT_INLINE(bool) blame_isalnum(unsigned char c)
 	       ((c | 0x20) >= 'a' && (c | 0x20) <= 'z');
 }
 
+/* The flags xdiff is given for blame's diffs, which its hashes use. */
+static uint64_t blame_xdl_flags(uint32_t blame_flags)
+{
+	git_diff_options diff_opts = GIT_DIFF_OPTIONS_INIT;
+	git_xdiff_output xo;
+
+	blame_diff_options(&diff_opts, blame_flags);
+
+	memset(&xo, 0, sizeof(xo));
+	git_xdiff_init(&xo, &diff_opts);
+	return xo.params.flags;
+}
+
+static int hash_cmp(const void *a, const void *b)
+{
+	uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+	return x < y ? -1 : x > y;
+}
+
+/*
+ * The hashes xdiff gives the lines of `buf`, appended to `out`: xdiff
+ * matches two lines only if their hashes are equal.
+ */
+static int hash_lines(
+	blame_hash_array *out,
+	const char *buf,
+	size_t len,
+	uint64_t flags)
+{
+	const uint8_t *p = (const uint8_t *)buf, *top = p + len;
+
+	while (p < top) {
+		uint64_t *h = git_array_alloc(*out);
+		GIT_ERROR_CHECK_ALLOC(h);
+		*h = xdl_hash_record(&p, top, flags);
+	}
+
+	return 0;
+}
+
+GIT_INLINE(bool) has_hash(const blame_source_blob *src, uint64_t hash)
+{
+	size_t lo = 0, hi = src->hash_count;
+
+	while (lo < hi) {
+		size_t mid = lo + (hi - lo) / 2;
+
+		if (src->hashes[mid] == hash)
+			return true;
+		else if (src->hashes[mid] < hash)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+
+	return false;
+}
+
+static void source_blob_free(blame_source_blob *src)
+{
+	if (!src)
+		return;
+
+	git_blob_free(src->blob);
+	git__free(src->hashes);
+	git__free(src);
+}
+
+static void blob_cache_clear(git_blame *blame)
+{
+	git_hashmap_iter_t iter = GIT_HASHMAP_ITER_INIT;
+	blame_source_blob *src;
+
+	while (blame_blob_cache_iterate(&iter, NULL, &src,
+			&blame->blob_cache) == 0)
+		source_blob_free(src);
+
+	blame_blob_cache_clear(&blame->blob_cache);
+	blame->blob_cache_size = 0;
+}
+
+/* Files, by size, kept for the search for copies before starting over. */
+#define BLAME_BLOB_CACHE_MAX (64 * 1024 * 1024)
+
+/* A file to look for copies in, from the cache if it is there. */
+static int source_blob_load(
+	blame_source_blob **out,
+	git_blame          *blame,
+	const git_oid      *id)
+{
+	blame_hash_array hashes = GIT_ARRAY_INIT;
+	blame_source_blob *src = NULL;
+	int error;
+
+	if (blame_blob_cache_get(out, &blame->blob_cache, id) == 0)
+		return 0;
+
+	src = git__calloc(1, sizeof(blame_source_blob));
+	GIT_ERROR_CHECK_ALLOC(src);
+
+	if ((error = git_blob_lookup(&src->blob, blame->repo, id)) < 0 ||
+	    (error = hash_lines(&hashes, git_blob_rawcontent(src->blob),
+			(size_t)git_blob_rawsize(src->blob),
+			blame->xdl_flags)) < 0)
+		goto done;
+
+	if (hashes.size)
+		qsort(hashes.ptr, hashes.size, sizeof(uint64_t), hash_cmp);
+
+	src->hashes = hashes.ptr;
+	src->hash_count = hashes.size;
+	git_array_init(hashes);
+
+	if ((error = blame_blob_cache_put(&blame->blob_cache,
+			git_blob_id(src->blob), src)) < 0)
+		goto done;
+
+	blame->blob_cache_size += (size_t)git_blob_rawsize(src->blob);
+	*out = src;
+	src = NULL;
+
+done:
+	git_array_clear(hashes);
+	source_blob_free(src);
+	return error;
+}
+
 static int copy_detection_init(git_blame *blame)
 {
 	size_t i, j;
@@ -1110,6 +1247,8 @@ static int copy_detection_init(git_blame *blame)
 		blame->options.min_match_characters : BLAME_DEFAULT_MOVE_SCORE;
 	blame->copy_score = blame->options.min_copy_characters ?
 		blame->options.min_copy_characters : BLAME_DEFAULT_COPY_SCORE;
+
+	blame->xdl_flags = blame_xdl_flags(blame->options.flags);
 
 	blame->alnum = git__calloc(blame->line_count + 1, sizeof(uint32_t));
 	GIT_ERROR_CHECK_ALLOC(blame->alnum);
@@ -1160,6 +1299,20 @@ static int filter_small(
 	return error;
 }
 
+/* The text of `r` in the final file, as it is diffed against sources. */
+static void range_text(
+	const char       **text,
+	size_t            *text_len,
+	const git_blame   *blame,
+	const blame_range *r)
+{
+	uint32_t last = r->final_start + r->count - 1;
+
+	*text = blame->line_ptrs[r->final_start];
+	*text_len = (size_t)(blame->line_ptrs[last] +
+		blame->line_lens[last] - *text);
+}
+
 /* The best match for a range in a source: which lines, and from where. */
 typedef struct {
 	uint32_t start;         /* first line matched, within the range */
@@ -1184,12 +1337,12 @@ static int find_match_in_buf(
 	size_t             source)
 {
 	mapping_state st;
-	const char *text = blame->line_ptrs[r->final_start];
-	uint32_t last = r->final_start + r->count - 1;
-	size_t text_len = (size_t)(blame->line_ptrs[last] +
-		blame->line_lens[last] - text);
+	const char *text;
+	size_t text_len;
 	uint32_t i = 0, j;
 	int error;
+
+	range_text(&text, &text_len, blame, r);
 
 	if ((error = mapping_init(&st, r->count)) < 0)
 		return error;
@@ -1339,6 +1492,7 @@ static int diff_tree_to_index(
 typedef struct {
 	const char    *path;     /* in the diff; valid while it is */
 	git_oid        id;
+	blame_source_blob *src;  /* from the blame's cache */
 	blame_suspect *to;       /* lines found there, once there are any */
 } copy_source;
 
@@ -1418,6 +1572,71 @@ done:
 }
 
 /*
+ * The line hashes of every range, one after another in `hashes`; those
+ * of range i end at `ends[i]`.
+ */
+static int range_hashes(
+	blame_hash_array *hashes,
+	blame_size_array      *ends,
+	git_blame             *blame,
+	const blame_suspect   *ranges)
+{
+	size_t i;
+
+	git_array_clear(*hashes);
+	git_array_clear(*ends);
+
+	for (i = 0; i < ranges->range_count; i++) {
+		const char *text;
+		size_t text_len, *end;
+
+		range_text(&text, &text_len, blame, &ranges->ranges[i]);
+
+		if (hash_lines(hashes, text, text_len, blame->xdl_flags) < 0 ||
+		    (end = git_array_alloc(*ends)) == NULL)
+			return -1;
+
+		*end = hashes->size;
+
+		GIT_ASSERT(*end - (i ? ends->ptr[i - 1] : 0) ==
+			ranges->ranges[i].count);
+	}
+
+	return 0;
+}
+
+/*
+ * Whether diffing a range against a source could find a copy: a match
+ * is a run of the range's lines that the source has, and it must score
+ * more than the copy score (one more than its alphanumeric characters).
+ * If even all of the lines the source has would not, the diff cannot
+ * change the result, and it can be skipped.
+ */
+static bool range_may_match(
+	const git_blame         *blame,
+	const blame_range       *r,
+	const blame_source_blob *src,
+	const blame_hash_array  *hashes,
+	size_t                   start,
+	size_t                   end)
+{
+	uint32_t score = 1, line = r->final_start;
+	size_t i;
+
+	for (i = start; i < end; i++, line++) {
+		if (!has_hash(src, hashes->ptr[i]))
+			continue;
+
+		score += blame->alnum[line + 1] - blame->alnum[line];
+
+		if (score > blame->copy_score)
+			return true;
+	}
+
+	return false;
+}
+
+/*
  * Lines copied from other files in the parent: for each range, the
  * best match in any of them (git's find_copy_in_parent).  `own_path`
  * is the file in this parent, if it has it.
@@ -1432,13 +1651,18 @@ static int find_copies_in_parent(
 	const char    *own_path)
 {
 	git_diff *diff = NULL;
-	git_blob *blob = NULL;
 	copy_source *sources = NULL;
 	blame_match *best = NULL;
 	blame_suspect unblamed = {0}, leftover = {0};
+	blame_hash_array hashes = GIT_ARRAY_INIT;
+	blame_size_array hash_ends = GIT_ARRAY_INIT;
 	size_t source_count = 0, i, j;
 	bool harder;
 	int error;
+
+	/* Files from earlier commits are kept, up to a point. */
+	if (blame->blob_cache_size > BLAME_BLOB_CACHE_MAX)
+		blob_cache_clear(blame);
 
 	harder = (blame->copy_opts & BLAME_COPY_HARDEST) ||
 	         ((blame->copy_opts & BLAME_COPY_HARDER) &&
@@ -1459,21 +1683,35 @@ static int find_copies_in_parent(
 			goto done;
 		}
 
+		/* The hashes of each range's lines, as xdiff will see them. */
+		if ((error = range_hashes(&hashes, &hash_ends, blame,
+				&unblamed)) < 0)
+			goto done;
+
 		for (i = 0; i < source_count; i++) {
-			if ((error = git_blob_lookup(&blob, blame->repo,
+			const git_blob *blob;
+
+			if (!sources[i].src &&
+			    (error = source_blob_load(&sources[i].src, blame,
 					&sources[i].id)) < 0)
 				goto done;
 
+			blob = sources[i].src->blob;
+
 			for (j = 0; j < unblamed.range_count; j++) {
+				if (!range_may_match(blame,
+						&unblamed.ranges[j], sources[i].src,
+						&hashes,
+						j ? hash_ends.ptr[j - 1] : 0,
+						hash_ends.ptr[j]))
+					continue;
+
 				if ((error = find_match_in_buf(&best[j], blame,
 						&unblamed.ranges[j],
 						git_blob_rawcontent(blob),
 						(size_t)git_blob_rawsize(blob), i)) < 0)
 					goto done;
 			}
-
-			git_blob_free(blob);
-			blob = NULL;
 		}
 
 		for (j = 0; j < unblamed.range_count && !error; j++) {
@@ -1531,9 +1769,10 @@ done:
 		suspect_free(sources[i].to);
 
 	ranges_clear(&unblamed);
+	git_array_clear(hashes);
+	git_array_clear(hash_ends);
 	git__free(best);
 	git__free(sources);
-	git_blob_free(blob);
 	git_diff_free(diff);
 	return error;
 }
