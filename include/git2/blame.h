@@ -106,14 +106,15 @@ typedef struct git_blame_options {
 	 */
 	uint16_t min_match_characters;
 
-	/** The id of the newest commit to consider. The default is HEAD. */
-	git_oid newest_commit;
-
 	/**
-	 * The id of the oldest commit to consider.
-	 * The default is the first commit encountered with a NULL parent.
+	 * The id of the oldest commit to consider; this commit and its
+	 * ancestors are boundaries, where the search stops. The default
+	 * is to search back to the root.
 	 */
 	git_oid oldest_commit;
+
+	/** The id of the newest commit to consider. The default is HEAD. */
+	git_oid newest_commit;
 
 	/**
 	 * The first line in the file to blame.
@@ -248,7 +249,7 @@ typedef struct git_blame_hunk {
 
 	/**
 	 * The 1 iff the hunk has been tracked to a boundary commit (the root,
-	 * or the commit specified in git_blame_options.oldest_commit)
+	 * or `git_blame_options.oldest_commit` or one of its ancestors)
 	 */
 	char boundary;
 

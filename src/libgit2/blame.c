@@ -13,6 +13,7 @@
 #include "git2/object.h"
 #include "git2/patch.h"
 #include "git2/refs.h"
+#include "git2/revwalk.h"
 #include "git2/signature.h"
 #include "git2/tree.h"
 
@@ -118,6 +119,8 @@ typedef struct {
 /* oid -> candidate in the priority queue */
 GIT_HASHMAP_OID_SETUP(blame_candidate_map, blame_candidate *)
 
+GIT_HASHSET_SETUP(blame_commit_set, const git_oid *, git_hashmap_oid_hashcode, git_oid_equal)
+
 struct git_blame {
 	git_repository *repo;
 	git_blame_options options;
@@ -128,6 +131,9 @@ struct git_blame {
 	/* The newest commit to blame (may be artificial) */
 	git_commit *start_commit;
 	git_commit *fake_commit;
+
+	/* The commits in oldest..newest, when there is an oldest commit */
+	blame_commit_set commits_in_range;
 
 	git_blob *contents_blob;
 	git_str contents_buf;
@@ -358,6 +364,7 @@ void git_blame_free(git_blame *blame)
 	git_pqueue_free(&blame->candidates);
 
 	blame_candidate_map_dispose(&blame->pending);
+	blame_commit_set_dispose(&blame->commits_in_range);
 
 	git_pool_clear(&blame->path_pool);
 	git_mailmap_free(blame->mailmap);
@@ -1488,6 +1495,17 @@ static int lookup_commit(git_commit **out, git_blame *blame, const git_oid *id)
 	return git_commit_lookup(out, blame->repo, id);
 }
 
+/* The oldest commit and its ancestors are boundaries, as in git. */
+static bool is_out_of_range(git_blame *blame, const git_commit *commit)
+{
+	if (git_oid_is_zero(&blame->options.oldest_commit) ||
+	    commit == blame->fake_commit)
+		return false;
+
+	return !blame_commit_set_contains(&blame->commits_in_range,
+		git_commit_id(commit));
+}
+
 /*
  * Compare the current candidate to its parents; where the file is
  * unchanged, move the suspicion to the parent. Where the file is
@@ -1518,10 +1536,8 @@ static int process_candidate(git_blame *blame, blame_candidate *candidate)
 	if ((blame->options.flags & GIT_BLAME_FIRST_PARENT) && parent_count > 1)
 		parent_count = 1;
 
-	/* A root commit or the requested oldest commit takes everything */
-	if (parent_count == 0 ||
-	    (!git_oid_is_zero(&blame->options.oldest_commit) &&
-	     git_oid_equal(&candidate->commit_id, &blame->options.oldest_commit))) {
+	/* A boundary commit takes everything */
+	if (parent_count == 0 || is_out_of_range(blame, commit)) {
 		error = record_results(blame, &candidate->commit_id,
 			candidate->path, candidate->ranges, candidate->range_count,
 			true, NULL);
@@ -1937,6 +1953,46 @@ static int setup_blame_from_commit(git_blame *blame)
 	return setup_lines(blame);
 }
 
+/* Find the commits that the oldest commit cannot reach. */
+static int setup_commit_range(git_blame *blame)
+{
+	git_revwalk *walk = NULL;
+	git_oid commit_id, *key;
+	int error;
+
+	if (git_oid_is_zero(&blame->options.oldest_commit))
+		return 0;
+
+	if ((error = git_revwalk_new(&walk, blame->repo)) < 0 ||
+	    (error = git_revwalk_push(walk, git_commit_id(blame->start_commit))) < 0 ||
+	    (error = git_revwalk_hide(walk, &blame->options.oldest_commit)) < 0)
+		goto done;
+
+	if ((blame->options.flags & GIT_BLAME_FIRST_PARENT) &&
+	    (error = git_revwalk_simplify_first_parent(walk)) < 0)
+		goto done;
+
+	while ((error = git_revwalk_next(&commit_id, walk)) == 0) {
+		/* The set only keeps a pointer to the id. */
+		if ((key = git_pool_malloc(&blame->path_pool, sizeof(git_oid))) == NULL) {
+			error = -1;
+			goto done;
+		}
+
+		git_oid_cpy(key, &commit_id);
+
+		if ((error = blame_commit_set_add(&blame->commits_in_range, key)) < 0)
+			goto done;
+	}
+
+	if (error == GIT_ITEROVER)
+		error = 0;
+
+done:
+	git_revwalk_free(walk);
+	return error;
+}
+
 int git_blame_file(
 	git_blame **out,
 	git_repository *repo,
@@ -2004,7 +2060,8 @@ int git_blame_file_from_buffer(
 	blame->remaining = last - first;
 
 	if (blame->remaining > 0 &&
-	    (error = blame_lines(blame, first, last - first)) < 0)
+	    ((error = setup_commit_range(blame)) < 0 ||
+	     (error = blame_lines(blame, first, last - first)) < 0))
 		goto done;
 
 	if ((error = collect_hunks(blame)) < 0)
