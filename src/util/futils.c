@@ -197,7 +197,7 @@ int git_futils_readbuffer_fd_full(git_str *buf, git_file fd)
 			return -1;
 
 		/* p_read loops internally to read blocksize bytes */
-		read_size = p_read(fd, buf->ptr, blocksize);
+		read_size = p_read(fd, buf->ptr + total_size, blocksize);
 
 		if (read_size < 0) {
 			git_error_set(GIT_ERROR_OS, "failed to read descriptor");
@@ -205,7 +205,9 @@ int git_futils_readbuffer_fd_full(git_str *buf, git_file fd)
 			return -1;
 		}
 
+		/* Growing the buffer terminates it at `size`: keep it current. */
 		total_size += read_size;
+		buf->size = total_size;
 
 		if ((size_t)read_size < blocksize) {
 			break;

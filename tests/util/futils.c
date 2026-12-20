@@ -41,6 +41,31 @@ void test_futils__writebuffer(void)
 	git_str_dispose(&append);
 }
 
+/* Input longer than one read must be kept whole, not overwritten. */
+void test_futils__readbuffer_fd_full_reads_everything(void)
+{
+	git_str content = GIT_STR_INIT, out = GIT_STR_INIT;
+	size_t i;
+	int fd;
+
+	for (i = 0; i < 5000; i++)
+		cl_git_pass(git_str_printf(&content, "line %" PRIuZ "\n", i));
+
+	cl_assert(content.size > 3 * 10240);
+	cl_git_pass(git_futils_writebuffer(&content, "futils/large",
+		O_RDWR|O_CREAT, 0666));
+
+	cl_must_pass(fd = p_open("futils/large", O_RDONLY));
+	cl_git_pass(git_futils_readbuffer_fd_full(&out, fd));
+	p_close(fd);
+
+	cl_assert_equal_i(content.size, out.size);
+	cl_assert_equal_s(content.ptr, out.ptr);
+
+	git_str_dispose(&content);
+	git_str_dispose(&out);
+}
+
 void test_futils__mmap_ro_uses_map_private(void)
 {
 #if defined(GIT_WIN32) || defined(NO_MMAP)
