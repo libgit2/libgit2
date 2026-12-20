@@ -1,0 +1,79 @@
+#include "blame_helpers.h"
+
+/*
+ * git_blame_options.oldest_commit, as git's "oldest..newest": every
+ * commit the oldest can reach is a boundary, not only the oldest
+ * itself.  The expected results were checked against git on the same
+ * history.
+ */
+
+static git_repository *g_repo;
+static git_blame *g_blame;
+
+void test_blame_range__initialize(void)
+{
+	cl_git_pass(git_repository_init(&g_repo, "blame_range", true));
+	g_blame = NULL;
+}
+
+void test_blame_range__cleanup(void)
+{
+	git_blame_free(g_blame);
+	git_repository_free(g_repo);
+	cl_fixture_cleanup("blame_range");
+}
+
+static void check_line(
+	size_t line,
+	const git_oid *commit,
+	bool boundary)
+{
+	const git_blame_hunk *hunk = git_blame_hunk_byline(g_blame, line);
+
+	cl_assert(hunk);
+	cl_assert_equal_oid(commit, &hunk->final_commit_id);
+	cl_assert_equal_i(boundary, hunk->boundary);
+}
+
+/*
+ * Y:  f = 1
+ * Z:  f = 1 keep
+ * O:  f = 1            (deletes keep; the oldest commit)
+ * S:  f = 1 keep side  (a side branch from Z)
+ * M:  merge of O and S, f = 1 keep side
+ *
+ * M's file is S's, so S takes every line, and passes "1" and "keep" to
+ * Z.  O can reach Z, so Z is a boundary: the walk stops there and does
+ * not go on to Y, though Z is not O.
+ */
+void test_blame_range__boundary_is_any_commit_oldest_reaches(void)
+{
+	git_blame_options opts = GIT_BLAME_OPTIONS_INIT;
+	git_oid y, z, o, s, m, parents[2];
+
+	blame_commit_file(&y, g_repo, "1\n", 0, 1000000000, NULL, 0);
+	blame_commit_file(&z, g_repo, "1\nkeep\n", 0, 1000000100, &y, 1);
+	blame_commit_file(&o, g_repo, "1\n", 0, 1000000200, &z, 1);
+	blame_commit_file(&s, g_repo, "1\nkeep\nside\n", 0, 1000000300, &z, 1);
+
+	git_oid_cpy(&parents[0], &o);
+	git_oid_cpy(&parents[1], &s);
+	blame_commit_file(&m, g_repo, "1\nkeep\nside\n", 0, 1000000400, parents, 2);
+
+	git_oid_cpy(&opts.newest_commit, &m);
+	git_oid_cpy(&opts.oldest_commit, &o);
+	cl_git_pass(git_blame_file(&g_blame, g_repo, "f", &opts));
+
+	check_line(1, &z, true);
+	check_line(2, &z, true);
+	check_line(3, &s, false);
+
+	/* Without an oldest commit, the walk goes on to the root. */
+	git_blame_free(g_blame);
+	git_oid_clear(&opts.oldest_commit, GIT_OID_SHA1);
+	cl_git_pass(git_blame_file(&g_blame, g_repo, "f", &opts));
+
+	check_line(1, &y, true);
+	check_line(2, &z, false);
+	check_line(3, &s, false);
+}

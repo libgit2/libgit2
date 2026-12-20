@@ -79,6 +79,9 @@ typedef struct {
 /* OID → blame_suspect *: suspects currently in the priority queue */
 GIT_HASHMAP_OID_STRUCT(blame_suspect_map, blame_suspect *)
 
+/* OID → true: the commits in oldest_commit..newest_commit */
+GIT_HASHMAP_OID_STRUCT(blame_commit_set, bool)
+
 /*
  * The scoreboard and result container.  This is the opaque git_blame
  * returned to callers.
@@ -98,6 +101,14 @@ struct git_blame {
 
 	/* The commit the blame starts from: the newest commit */
 	git_oid            start_commit;
+
+	/*
+	 * With an oldest commit, as git's "oldest..newest": the commits
+	 * that are not reachable from it.  Any other commit the blame
+	 * reaches is a boundary, as the oldest commit itself is.
+	 */
+	bool               limited;
+	blame_commit_set   in_range;
 
 	/* Content of the final file, split into lines */
 	git_blob      *final_blob;

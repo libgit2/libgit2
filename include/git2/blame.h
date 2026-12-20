@@ -110,8 +110,11 @@ typedef struct git_blame_options {
 	git_oid newest_commit;
 
 	/**
-	 * The id of the oldest commit to consider.
-	 * The default is the first commit encountered with a NULL parent.
+	 * The id of the oldest commit to consider, as in `git blame
+	 * oldest..newest`: this commit, and every commit it can reach, is
+	 * a boundary, where the search stops and which takes the lines
+	 * that reach it.  The default is to search back to the root
+	 * commits.
 	 */
 	git_oid oldest_commit;
 
@@ -232,8 +235,9 @@ typedef struct git_blame_hunk {
 	const char *summary;
 
 	/**
-	 * The 1 iff the hunk has been tracked to a boundary commit (the root,
-	 * or the commit specified in git_blame_options.oldest_commit)
+	 * The 1 iff the hunk has been tracked to a boundary commit: a root
+	 * commit, or `git_blame_options.oldest_commit` or a commit it can
+	 * reach.
 	 */
 	char boundary;
 

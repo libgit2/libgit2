@@ -15,6 +15,7 @@
 #include "git2/object.h"
 #include "git2/patch.h"
 #include "git2/refs.h"
+#include "git2/revwalk.h"
 #include "git2/signature.h"
 #include "git2/tree.h"
 
@@ -30,6 +31,7 @@
 #include "util.h"
 
 GIT_HASHMAP_OID_FUNCTIONS(blame_suspect_map, GIT_HASHMAP_INLINE, blame_suspect *)
+GIT_HASHMAP_OID_FUNCTIONS(blame_commit_set, GIT_HASHMAP_INLINE, bool)
 
 /* -------------------------------------------------------------------------
  * Suspects
@@ -254,6 +256,7 @@ void git_blame_free(git_blame *blame)
 	git_pqueue_free(&blame->suspects);
 
 	blame_suspect_map_dispose(&blame->pending);
+	blame_commit_set_dispose(&blame->in_range);
 
 	git_pool_clear(&blame->path_pool);
 	git_mailmap_free(blame->mailmap);
@@ -1600,10 +1603,13 @@ static int process_suspect(git_blame *blame, blame_suspect *suspect)
 	if ((blame->options.flags & GIT_BLAME_FIRST_PARENT) && nparents > 1)
 		nparents = 1;
 
-	/* A root commit or the requested oldest commit takes everything */
+	/*
+	 * A root commit takes everything, and so does a commit outside
+	 * oldest..newest: the oldest commit, or any commit it can reach.
+	 */
 	if (nparents == 0 ||
-	    (!git_oid_is_zero(&blame->options.oldest_commit) &&
-	     git_oid_equal(&suspect->commit_id, &blame->options.oldest_commit))) {
+	    (blame->limited &&
+	     !blame_commit_set_contains(&blame->in_range, &suspect->commit_id))) {
 		error = attribute_ranges(blame, &suspect->commit_id,
 			suspect->path, suspect->ranges, suspect->range_count, true,
 			NULL, NULL);
@@ -1785,6 +1791,54 @@ done:
 /* -------------------------------------------------------------------------
  * Main blame traversal loop
  * ---------------------------------------------------------------------- */
+
+/*
+ * As git does for "oldest..newest": walk from the newest commit with the
+ * oldest one hidden, and keep what the walk returns.  This is one walk
+ * however many commits the blame visits; the revision walk limits
+ * itself as git's does, so the two agree on where the boundary is.
+ */
+static int find_commits_in_range(git_blame *blame)
+{
+	git_revwalk *walk = NULL;
+	git_oid id;
+	int error;
+
+	if (git_oid_is_zero(&blame->options.oldest_commit))
+		return 0;
+
+	if ((error = git_revwalk_new(&walk, blame->repo)) < 0 ||
+	    (error = git_revwalk_push(walk, &blame->start_commit)) < 0 ||
+	    (error = git_revwalk_hide(walk, &blame->options.oldest_commit)) < 0)
+		goto done;
+
+	if (blame->options.flags & GIT_BLAME_FIRST_PARENT)
+		git_revwalk_simplify_first_parent(walk);
+
+	while ((error = git_revwalk_next(&id, walk)) == 0) {
+		/* The set keeps a pointer to its key. */
+		git_oid *key = git_pool_malloc(&blame->path_pool, sizeof(git_oid));
+
+		if (!key) {
+			error = -1;
+			goto done;
+		}
+
+		git_oid_cpy(key, &id);
+
+		if ((error = blame_commit_set_put(&blame->in_range, key, true)) < 0)
+			goto done;
+	}
+
+	if (error == GIT_ITEROVER)
+		error = 0;
+
+	blame->limited = true;
+
+done:
+	git_revwalk_free(walk);
+	return error;
+}
 
 static int run_blame(
 	git_blame  *blame,
@@ -2055,6 +2109,10 @@ int git_blame_file(
 	}
 
 	blame->remaining = last - first;
+
+	if (blame->remaining > 0 &&
+	    (error = find_commits_in_range(blame)) < 0)
+		goto done;
 
 	if (blame->remaining > 0 &&
 	    (error = run_blame(blame, start_commit,
