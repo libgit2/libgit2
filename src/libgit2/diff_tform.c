@@ -1021,6 +1021,165 @@ static int find_inexact_matches(
 	return 0;
 }
 
+/*
+ * The similarity a source needs for the target to be a rename (or copy)
+ * of it; mirrors the thresholds git_diff_find_similar applies.
+ */
+static uint16_t source_threshold(
+	const git_diff_find_options *opts,
+	git_diff_delta *src,
+	git_diff_delta *tgt)
+{
+	if (src->status == GIT_DELTA_DELETED || delta_is_split(src))
+		return delta_is_new_only(tgt) ?
+			opts->rename_threshold : opts->rename_from_rewrite_threshold;
+
+	return opts->copy_threshold;
+}
+
+int git_diff__find_similar_source(
+	size_t *src_idx,
+	uint16_t *similarity,
+	git_diff *diff,
+	const char *path,
+	const git_diff_find_options *given_opts)
+{
+	git_diff_find_options opts = GIT_DIFF_FIND_OPTIONS_INIT;
+	git_diff_delta *delta, *tgt = NULL;
+	uint32_t *saved_flags = NULL;
+	void **sigcache = NULL;
+	size_t num_deltas, sigcache_size, tried = 0, best_idx = 0, s, t = 0, i;
+	int best = -1, score, error = 0;
+	bool exact_only, flags_saved = false;
+
+	GIT_ASSERT_ARG(src_idx);
+	GIT_ASSERT_ARG(similarity);
+	GIT_ASSERT_ARG(diff);
+	GIT_ASSERT_ARG(path);
+
+	if ((error = normalize_find_opts(diff, &opts, given_opts)) < 0)
+		return error;
+
+	num_deltas = diff->deltas.length;
+	exact_only = FLAG_SET(&opts, GIT_DIFF_FIND_EXACT_MATCH_ONLY);
+
+	if (!num_deltas || (opts.flags & GIT_DIFF_FIND_ALL) == 0) {
+		error = GIT_ENOTFOUND;
+		goto done;
+	}
+
+	/*
+	 * Labelling sources and targets sets internal flags on the deltas
+	 * (and may compute self-similarity); put them back afterward so
+	 * that the diff is unchanged.
+	 */
+	if (GIT_MULTIPLY_SIZET_OVERFLOW(&sigcache_size, num_deltas, 2) ||
+	    (saved_flags = git__mallocarray(num_deltas, sizeof(uint32_t))) == NULL ||
+	    (sigcache = git__calloc(sigcache_size, sizeof(void *))) == NULL) {
+		error = -1;
+		goto done;
+	}
+
+	git_vector_foreach(&diff->deltas, i, delta)
+		saved_flags[i] = delta->flags;
+	flags_saved = true;
+
+	git_vector_foreach(&diff->deltas, i, delta) {
+		if (!tgt && strcmp(delta->new_file.path, path) == 0 &&
+		    is_rename_target(diff, &opts, i, sigcache)) {
+			tgt = delta;
+			t = i;
+		}
+	}
+
+	if (!tgt) {
+		git_error_set(GIT_ERROR_INVALID,
+			"'%s' is not a rename target in the diff", path);
+		error = GIT_ENOTFOUND;
+		goto done;
+	}
+
+	git_vector_foreach(&diff->deltas, s, delta) {
+		if (s != t)
+			is_rename_source(diff, &opts, s, sigcache);
+	}
+
+	/* An exact match is cheap to find: compare ids. */
+	if (exact_only)
+		workdir_find_oid(diff, 2 * t + 1);
+
+	if (!git_oid_is_zero(&tgt->new_file.id)) {
+		git_vector_foreach(&diff->deltas, s, delta) {
+			if (s == t || !(delta->flags & GIT_DIFF_FLAG__IS_RENAME_SOURCE))
+				continue;
+
+			if (exact_only)
+				workdir_find_oid(diff, 2 * s);
+
+			if (git_oid_equal(&delta->old_file.id, &tgt->new_file.id)) {
+				best = 100;
+				best_idx = s;
+				break;
+			}
+		}
+	}
+
+	/*
+	 * Otherwise measure only this target against each source, rather
+	 * than every target against every source.  Ties go to the first
+	 * source, as in git_diff_find_similar.
+	 */
+	if (best < 100 && !exact_only) {
+		git_vector_foreach(&diff->deltas, s, delta) {
+			if (s == t || !(delta->flags & GIT_DIFF_FLAG__IS_RENAME_SOURCE))
+				continue;
+
+			if ((error = similarity_measure(&score, diff, &opts,
+					sigcache, 2 * s, 2 * t + 1)) < 0)
+				goto done;
+
+			if (score > best) {
+				best = score;
+				best_idx = s;
+			}
+
+			if (++tried > opts.rename_limit)
+				break;
+		}
+	}
+
+	if (best < 0 || best < source_threshold(&opts,
+			GIT_VECTOR_GET(&diff->deltas, best_idx), tgt)) {
+		git_error_set(GIT_ERROR_INVALID,
+			"no source found for '%s' in the diff", path);
+		error = GIT_ENOTFOUND;
+		goto done;
+	}
+
+	*src_idx = best_idx;
+	*similarity = (uint16_t)(best > 100 ? 100 : best);
+
+done:
+	if (flags_saved) {
+		git_vector_foreach(&diff->deltas, i, delta)
+			delta->flags = saved_flags[i];
+	}
+	git__free(saved_flags);
+
+	if (sigcache) {
+		for (i = 0; i < num_deltas * 2; ++i) {
+			if (sigcache[i] != NULL)
+				opts.metric->free_signature(sigcache[i], opts.metric->payload);
+		}
+		git__free(sigcache);
+	}
+
+	if (!given_opts || !given_opts->metric)
+		git__free(opts.metric);
+
+	return error;
+}
+
 int git_diff_find_similar(
 	git_diff *diff,
 	const git_diff_find_options *given_opts)
