@@ -110,8 +110,13 @@ struct git_blame {
 	bool               limited;
 	blame_commit_set   in_range;
 
-	/* Content of the final file, split into lines */
+	/*
+	 * Content of the final file, split into lines: a committed blob,
+	 * or a copy of the contents given to blame (a working copy).
+	 */
 	git_blob      *final_blob;
+	char          *final_buf;
+	size_t         final_len;
 	const char   **line_ptrs;  /* pointers into blob data */
 	size_t        *line_lens;
 	size_t         line_count;

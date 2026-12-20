@@ -249,6 +249,7 @@ void git_blame_free(git_blame *blame)
 	git__free(blame->line_lens);
 	git__free(blame->alnum);
 	git_blob_free(blame->final_blob);
+	git__free(blame->final_buf);
 
 	/* Drain the priority queue */
 	while ((s = git_pqueue_pop(&blame->suspects)) != NULL)
@@ -1306,6 +1307,34 @@ static int find_moves_in_parent(
 	return error;
 }
 
+/*
+ * The parent's tree against the index, as git's do_diff_cache.  A bare
+ * repository has no index: as in git, that is an empty one.
+ */
+static int diff_tree_to_index(
+	git_diff         **out,
+	git_repository    *repo,
+	git_tree          *tree,
+	git_diff_options  *opts)
+{
+	git_index_options index_opts = GIT_INDEX_OPTIONS_INIT;
+	git_index *index = NULL;
+	int error;
+
+	index_opts.oid_type = git_repository_oid_type(repo);
+
+	if (git_repository_is_bare(repo))
+		error = git_index_new_ext(&index, &index_opts);
+	else if ((error = git_repository_index(&index, repo)) == 0)
+		error = git_index_read(index, false);
+
+	if (!error)
+		error = git_diff_tree_to_index(out, repo, tree, index, opts);
+
+	git_index_free(index);
+	return error;
+}
+
 /* A file in the parent that lines may have been copied from. */
 typedef struct {
 	const char    *path;     /* in the diff; valid while it is */
@@ -1317,7 +1346,8 @@ typedef struct {
  * Which files of the parent to look in (as git's find_copy_in_parent):
  * those the commit modified or deleted, or with `harder`, every file.
  * Not the file itself, whose moves were looked for already, nor
- * submodules.
+ * submodules.  With no commit (the working copy, which git treats as a
+ * commit whose tree is the index), compare the parent with the index.
  */
 static int copy_sources(
 	git_diff     **diff_out,
@@ -1341,11 +1371,19 @@ static int copy_sources(
 	if (harder)
 		opts.flags |= GIT_DIFF_INCLUDE_UNMODIFIED;
 
-	if ((error = git_commit_tree(&parent_tree, parent)) < 0 ||
-	    (error = git_commit_tree(&commit_tree, commit)) < 0 ||
-	    (error = git_diff_tree_to_tree(diff_out, git_commit_owner(commit),
-			parent_tree, commit_tree, &opts)) < 0)
+	if ((error = git_commit_tree(&parent_tree, parent)) < 0)
 		goto done;
+
+	if (commit) {
+		if ((error = git_commit_tree(&commit_tree, commit)) < 0 ||
+		    (error = git_diff_tree_to_tree(diff_out,
+				git_commit_owner(commit), parent_tree,
+				commit_tree, &opts)) < 0)
+			goto done;
+	} else if ((error = diff_tree_to_index(diff_out,
+			git_commit_owner(parent), parent_tree, &opts)) < 0) {
+		goto done;
+	}
 
 	sources = git__calloc(git_diff_num_deltas(*diff_out) + 1,
 		sizeof(copy_source));
@@ -1840,6 +1878,31 @@ done:
 	return error;
 }
 
+/* Process suspects until every line is blamed or none are left. */
+static int drain_queue(git_blame *blame)
+{
+	blame_suspect *s;
+	int error;
+
+	while (blame->remaining > 0 &&
+	       (s = git_pqueue_pop(&blame->suspects)) != NULL) {
+		blame_suspect *queued = NULL;
+
+		/* Lines that reach this commit from now on queue it anew. */
+		if (blame_suspect_map_get(&queued, &blame->pending,
+				&s->commit_id) == 0 && queued == s)
+			blame_suspect_map_remove(&blame->pending, &s->commit_id);
+
+		error = process_suspect(blame, s);
+		suspect_free(s);
+
+		if (error < 0)
+			return error;
+	}
+
+	return 0;
+}
+
 static int run_blame(
 	git_blame  *blame,
 	git_commit *start_commit,
@@ -1861,23 +1924,136 @@ static int run_blame(
 	if ((error = push_suspect(blame, s)) < 0)
 		return error;
 
-	while (blame->remaining > 0 &&
-	       (s = git_pqueue_pop(&blame->suspects)) != NULL) {
-		blame_suspect *queued = NULL;
+	return drain_queue(blame);
+}
 
-		/* Lines that reach this commit from now on queue it anew. */
-		if (blame_suspect_map_get(&queued, &blame->pending,
-				&s->commit_id) == 0 && queued == s)
-			blame_suspect_map_remove(&blame->pending, &s->commit_id);
+/* -------------------------------------------------------------------------
+ * Contents that are not committed: a working copy, or other contents
+ * given for the file.
+ *
+ * As git does, these are blamed as a commit of their own, whose parent
+ * is the commit the blame starts from and whose tree is the index.  The
+ * parent takes the lines its diff shows it had; the rest are looked for
+ * as lines moved within the parent's file or copied from its other
+ * files, as asked; whatever is still left was not committed.
+ * ---------------------------------------------------------------------- */
 
-		error = process_suspect(blame, s);
-		suspect_free(s);
+/* As git requires: a file not in the parent must at least be staged. */
+static int check_path_in_index(git_repository *repo, const char *path)
+{
+	git_index *index = NULL;
+	int error;
 
-		if (error < 0)
-			return error;
+	if (!git_repository_is_bare(repo) &&
+	    (error = git_repository_index(&index, repo)) == 0 &&
+	    (error = git_index_read(index, false)) == 0 &&
+	    git_index_get_bypath(index, path, 0) != NULL) {
+		git_index_free(index);
+		return 0;
 	}
 
-	return 0;
+	git_index_free(index);
+	git_error_set(GIT_ERROR_INVALID, "no such path '%s' in HEAD", path);
+	return GIT_ENOTFOUND;
+}
+
+static int process_uncommitted(
+	git_blame  *blame,
+	git_commit *start_commit,
+	uint32_t    first_line,
+	uint32_t    line_count)
+{
+	blame_parent   parent = {0};
+	blame_suspect *passed = NULL;
+	blame_suspect  remaining = {0};
+	git_blob      *parent_blob = NULL;
+	mapping_state  st = {0};
+	git_oid        uncommitted;
+	uint32_t       i;
+	int error;
+
+	if ((error = git_commit_dup(&parent.commit, start_commit)) < 0)
+		goto done;
+
+	error = path_ids_load(&parent.file, blame->repo,
+		git_commit_tree_id(start_commit), blame->path, NULL);
+
+	if (error == GIT_ENOTFOUND)
+		error = check_path_in_index(blame->repo, blame->path);
+	else if (error == 0 && !(parent.path = git__strdup(blame->path)))
+		error = -1;
+
+	if (error < 0 || (error = mapping_init(&st, blame->line_count)) < 0)
+		goto done;
+
+	if (parent.path) {
+		if ((error = git_blob_lookup(&parent_blob, blame->repo,
+				path_ids_blob(&parent.file))) < 0 ||
+		    (error = diff_into_mapping(&st,
+				git_blob_rawcontent(parent_blob),
+				(size_t)git_blob_rawsize(parent_blob),
+				blame->final_buf, blame->final_len,
+				blame->options.flags)) < 0)
+			goto done;
+
+		passed = suspect_alloc(git_commit_id(start_commit),
+			git_commit_time(start_commit), blame->path);
+		if (!passed) {
+			error = -1;
+			goto done;
+		}
+	}
+
+	for (i = first_line; i < first_line + line_count; i++) {
+		int32_t pl = st.mapping[i];
+
+		if (pl >= 0)
+			error = range_add_line(passed, 0, (uint32_t)pl, i);
+		else
+			error = range_add_line(&remaining, 0, i, i);
+
+		if (error < 0)
+			goto done;
+	}
+
+	if (passed) {
+		/* Moves are looked for in the parent's file, too. */
+		if ((blame->copy_opts & BLAME_MOVE) &&
+		    (error = git_blob_dup(&parent.blob, parent_blob)) < 0)
+			goto done;
+
+		path_ids_move(&passed->file, &parent.file);
+		passed->blob = parent_blob;
+		parent_blob = NULL;
+
+		error = push_suspect(blame, passed);
+		passed = NULL;
+
+		if (error < 0)
+			goto done;
+	}
+
+	if (blame->copy_opts && remaining.range_count > 0 &&
+	    (error = find_moves_and_copies(blame, &remaining, NULL,
+			blame->path, &parent, 1)) < 0)
+		goto done;
+
+	git_oid_clear(&uncommitted, git_oid_type(git_commit_id(start_commit)));
+
+	error = attribute_ranges(blame, &uncommitted, blame->path,
+		remaining.ranges, remaining.range_count, false,
+		parent.path ? git_commit_id(start_commit) : NULL, parent.path);
+
+done:
+	git__free(st.mapping);
+	suspect_free(passed);
+	git__free(remaining.ranges);
+	git_blob_free(parent_blob);
+	git_commit_free(parent.commit);
+	git__free(parent.path);
+	path_ids_dispose(&parent.file);
+	git_blob_free(parent.blob);
+	return error;
 }
 
 /* -------------------------------------------------------------------------
@@ -2033,22 +2209,21 @@ int git_blame_options_init(git_blame_options *opts, unsigned int version)
 	return 0;
 }
 
-int git_blame_file(
-	git_blame         **out,
-	git_repository     *repo,
-	const char         *path,
-	git_blame_options  *options)
+/* The blame of `path`, from the newest commit the options give. */
+static int blame_setup(
+	git_blame               **out,
+	git_commit              **start_out,
+	git_repository           *repo,
+	const char               *path,
+	const git_blame_options  *options)
 {
 	git_blame_options  opts = GIT_BLAME_OPTIONS_INIT;
 	git_blame         *blame = NULL;
-	git_commit        *start_commit = NULL;
 	git_oid            start_id;
-	size_t             first, last, i;
 	int error = 0;
 
-	GIT_ASSERT_ARG(out);
-	GIT_ASSERT_ARG(repo);
-	GIT_ASSERT_ARG(path);
+	*out = NULL;
+	*start_out = NULL;
 
 	if (options) {
 		GIT_ERROR_CHECK_VERSION(
@@ -2071,52 +2246,137 @@ int git_blame_file(
 
 	git_oid_cpy(&blame->start_commit, &start_id);
 
-	if ((error = git_commit_lookup(&start_commit, repo, &start_id)) < 0 ||
-	    (error = commit_blob_bypath(&blame->final_blob, start_commit, path)) < 0)
+	if ((error = git_commit_lookup(start_out, repo, &start_id)) < 0)
 		goto done;
+
+	*out = blame;
+	blame = NULL;
+
+done:
+	git_blame_free(blame);
+	return error;
+}
+
+/*
+ * Split the final file into lines, and mark those outside
+ * [min_line, max_line] as done; `first` and `count` are what is left.
+ */
+static int blame_prepare(
+	git_blame  *blame,
+	const char *buf,
+	size_t      len,
+	uint32_t   *first,
+	uint32_t   *count)
+{
+	size_t start, end, i;
+	int error;
 
 	if ((error = split_into_lines(&blame->line_ptrs, &blame->line_lens,
-	                              &blame->line_count,
-	                              git_blob_rawcontent(blame->final_blob),
-	                              (size_t)git_blob_rawsize(blame->final_blob))) < 0)
-		goto done;
-
-	if ((error = copy_detection_init(blame)) < 0)
-		goto done;
+			&blame->line_count, buf, len)) < 0 ||
+	    (error = copy_detection_init(blame)) < 0)
+		return error;
 
 	if (blame->line_count > 0) {
 		blame->attribution = git__calloc(blame->line_count,
 			sizeof(blame_line_attr));
-		if (!blame->attribution) {
-			error = -1;
-			goto done;
-		}
+		GIT_ERROR_CHECK_ALLOC(blame->attribution);
 	}
 
 	/* Only lines in [min_line, max_line] are blamed */
-	first = opts.min_line > 0 ? opts.min_line - 1 : 0;
-	last  = opts.max_line > 0 ? opts.max_line : blame->line_count;
+	start = blame->options.min_line > 0 ? blame->options.min_line - 1 : 0;
+	end   = blame->options.max_line > 0 ? blame->options.max_line : blame->line_count;
 
-	if (last > blame->line_count)
-		last = blame->line_count;
-	if (first > last)
-		first = last;
+	if (end > blame->line_count)
+		end = blame->line_count;
+	if (start > end)
+		start = end;
 
 	/* Mark lines outside the range as already attributed */
 	for (i = 0; i < blame->line_count; i++) {
-		if (i < first || i >= last)
+		if (i < start || i >= end)
 			blame->attribution[i].path = ""; /* sentinel */
 	}
 
-	blame->remaining = last - first;
+	blame->remaining = end - start;
+	*first = (uint32_t)start;
+	*count = (uint32_t)(end - start);
 
-	if (blame->remaining > 0 &&
-	    (error = find_commits_in_range(blame)) < 0)
+	return blame->remaining ? find_commits_in_range(blame) : 0;
+}
+
+int git_blame_file(
+	git_blame         **out,
+	git_repository     *repo,
+	const char         *path,
+	git_blame_options  *options)
+{
+	git_blame  *blame = NULL;
+	git_commit *start_commit = NULL;
+	uint32_t    first, count;
+	int error;
+
+	GIT_ASSERT_ARG(out);
+	GIT_ASSERT_ARG(repo);
+	GIT_ASSERT_ARG(path);
+
+	if ((error = blame_setup(&blame, &start_commit, repo, path, options)) < 0 ||
+	    (error = commit_blob_bypath(&blame->final_blob, start_commit, path)) < 0 ||
+	    (error = blame_prepare(blame,
+			git_blob_rawcontent(blame->final_blob),
+			(size_t)git_blob_rawsize(blame->final_blob),
+			&first, &count)) < 0)
 		goto done;
 
-	if (blame->remaining > 0 &&
-	    (error = run_blame(blame, start_commit,
-		(uint32_t)first, (uint32_t)(last - first))) < 0)
+	if (count > 0 &&
+	    (error = run_blame(blame, start_commit, first, count)) < 0)
+		goto done;
+
+	if ((error = collect_hunks(blame)) < 0 ||
+	    (error = build_lines_array(blame)) < 0)
+		goto done;
+
+	*out = blame;
+	blame = NULL;
+
+done:
+	git_commit_free(start_commit);
+	git_blame_free(blame);
+	return error;
+}
+
+/* Blame contents that are not committed, as git blames a working copy. */
+static int blame_contents(
+	git_blame               **out,
+	git_repository           *repo,
+	const char               *path,
+	const git_blame_options  *options,
+	const char               *contents,
+	size_t                    contents_len)
+{
+	git_blame  *blame = NULL;
+	git_commit *start_commit = NULL;
+	uint32_t    first, count;
+	int error;
+
+	if ((error = blame_setup(&blame, &start_commit, repo, path, options)) < 0)
+		goto done;
+
+	/* Keep a copy: the lines point into it. */
+	if (contents_len) {
+		blame->final_buf = git__malloc(contents_len);
+		GIT_ERROR_CHECK_ALLOC(blame->final_buf);
+		memcpy(blame->final_buf, contents, contents_len);
+	}
+
+	blame->final_len = contents_len;
+
+	if ((error = blame_prepare(blame, blame->final_buf, blame->final_len,
+			&first, &count)) < 0)
+		goto done;
+
+	if (count > 0 &&
+	    ((error = process_uncommitted(blame, start_commit, first, count)) < 0 ||
+	     (error = drain_queue(blame)) < 0))
 		goto done;
 
 	if ((error = collect_hunks(blame)) < 0 ||
@@ -2140,29 +2400,19 @@ int git_blame_file_from_buffer(
 	size_t              contents_len,
 	git_blame_options  *options)
 {
-	git_blame *base  = NULL;
-	int error;
-
 	GIT_ASSERT_ARG(out);
 	GIT_ASSERT_ARG(repo);
 	GIT_ASSERT_ARG(path);
-
-	if ((error = git_blame_file(&base, repo, path, options)) < 0)
-		return error;
 
 	/*
 	 * No buffer means there is no working copy to compare against:
 	 * the result is the blame of the committed file.  An empty buffer
 	 * is different: it is a file whose contents were removed.
 	 */
-	if (!contents) {
-		*out = base;
-		return 0;
-	}
+	if (!contents)
+		return git_blame_file(out, repo, path, options);
 
-	error = git_blame_buffer(out, base, contents, contents_len);
-	git_blame_free(base);
-	return error;
+	return blame_contents(out, repo, path, options, contents, contents_len);
 }
 
 int git_blame_buffer(
@@ -2182,6 +2432,21 @@ int git_blame_buffer(
 	GIT_ASSERT_ARG(out);
 	GIT_ASSERT_ARG(base);
 	GIT_ASSERT_ARG(buffer);
+
+	/*
+	 * Lines moved or copied into the buffer can only be found by
+	 * blaming it from the start, as git does.
+	 */
+	if (base->copy_opts && base->path) {
+		git_blame_options opts = base->options;
+
+		git_oid_cpy(&opts.newest_commit, &base->start_commit);
+		opts.min_line = 0;
+		opts.max_line = 0;
+
+		return blame_contents(out, base->repo, base->path, &opts,
+			buffer, buffer_len);
+	}
 
 	blame = git_blame__alloc(base->repo, base->options,
 		base->path ? base->path : "");
@@ -2220,8 +2485,10 @@ int git_blame_buffer(
 	 */
 	if ((error = mapping_init(&st, blame->line_count)) < 0 ||
 	    (error = diff_into_mapping(&st,
-			base->final_blob ? git_blob_rawcontent(base->final_blob) : "",
-			base->final_blob ? (size_t)git_blob_rawsize(base->final_blob) : 0,
+			base->final_blob ? git_blob_rawcontent(base->final_blob) :
+				(base->final_buf ? base->final_buf : ""),
+			base->final_blob ? (size_t)git_blob_rawsize(base->final_blob) :
+				base->final_len,
 			buffer, buffer_len, base->options.flags)) < 0)
 		goto done;
 
