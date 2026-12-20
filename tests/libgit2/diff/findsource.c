@@ -52,7 +52,7 @@ static void find_source(
 	opts.flags = flags;
 
 	cl_git_pass(git_diff__find_similar_source(&idx, &similarity,
-		diff, path, &opts));
+		diff, path, &opts, 0));
 	cl_assert_equal_s(expected_source,
 		git_diff_get_delta(diff, idx)->old_file.path);
 	cl_assert(similarity >= min_similarity);
@@ -92,7 +92,7 @@ void test_diff_findsource__exact_match_only(void)
 	opts.flags = GIT_DIFF_FIND_RENAMES | GIT_DIFF_FIND_EXACT_MATCH_ONLY;
 
 	cl_git_fail_with(GIT_ENOTFOUND, git_diff__find_similar_source(
-		&idx, &similarity, diff, "songof7cities.txt", &opts));
+		&idx, &similarity, diff, "songof7cities.txt", &opts, 0));
 
 	git_diff_free(diff);
 }
@@ -120,7 +120,7 @@ void test_diff_findsource__copy_from_unmodified(void)
 
 	opts.flags = GIT_DIFF_FIND_RENAMES;
 	cl_git_fail_with(GIT_ENOTFOUND, git_diff__find_similar_source(
-		&idx, &similarity, diff, "songofseven.txt", &opts));
+		&idx, &similarity, diff, "songofseven.txt", &opts, 0));
 
 	find_source(diff, "songofseven.txt",
 		GIT_DIFF_FIND_COPIES | GIT_DIFF_FIND_COPIES_FROM_UNMODIFIED,
@@ -142,11 +142,11 @@ void test_diff_findsource__not_a_target(void)
 
 	/* modified in place, not added */
 	cl_git_fail_with(GIT_ENOTFOUND, git_diff__find_similar_source(
-		&idx, &similarity, diff, "ikeepsix.txt", &opts));
+		&idx, &similarity, diff, "ikeepsix.txt", &opts, 0));
 
 	/* not in the diff at all */
 	cl_git_fail_with(GIT_ENOTFOUND, git_diff__find_similar_source(
-		&idx, &similarity, diff, "nonexistent.txt", &opts));
+		&idx, &similarity, diff, "nonexistent.txt", &opts, 0));
 
 	git_diff_free(diff);
 }
@@ -177,7 +177,7 @@ static void check_agrees_with_find_similar(const char *old_rev, const char *new_
 		renames++;
 
 		cl_git_pass(git_diff__find_similar_source(&source_idx, &similarity,
-			actual, expected_delta->new_file.path, &opts));
+			actual, expected_delta->new_file.path, &opts, 0));
 		cl_assert_equal_s(expected_delta->old_file.path,
 			git_diff_get_delta(actual, source_idx)->old_file.path);
 		cl_assert_equal_i(expected_delta->similarity, similarity);
@@ -211,4 +211,255 @@ void test_diff_findsource__agrees_with_find_similar(void)
 	check_agrees_with_find_similar("2bc7f35", "19dd32d");
 	check_agrees_with_find_similar("31e47d8", "19dd32d");
 	check_agrees_with_find_similar("31e47d8", "be053a1");
+}
+
+/*
+ * GIT_DIFF_FIND_SOURCE_BASENAME: git's rename detection tries a source
+ * with the same file name first, and takes it if it is close enough,
+ * even if another source is more similar.
+ */
+
+typedef struct {
+	const char *path; /* "name" or "dir/name" */
+	const char *content;
+} tree_file;
+
+static void build_tree(git_oid *out, const tree_file *files, size_t count)
+{
+	git_treebuilder *root, *sub;
+	git_oid blob_id, sub_id;
+	const char *dir = NULL, *slash;
+	char dir_name[64];
+	size_t dir_len, i;
+
+	cl_git_pass(git_treebuilder_new(&root, g_repo, NULL));
+	cl_git_pass(git_treebuilder_new(&sub, g_repo, NULL));
+
+	for (i = 0; i < count; i++) {
+		slash = strchr(files[i].path, '/');
+
+		cl_git_pass(git_blob_create_from_buffer(&blob_id, g_repo,
+			files[i].content, strlen(files[i].content)));
+
+		if (slash) {
+			/* one subdirectory is enough for these tests */
+			cl_assert(!dir || strncmp(dir, files[i].path,
+				(size_t)(slash - files[i].path)) == 0);
+			dir = files[i].path;
+			cl_git_pass(git_treebuilder_insert(NULL, sub, slash + 1,
+				&blob_id, GIT_FILEMODE_BLOB));
+		} else {
+			cl_git_pass(git_treebuilder_insert(NULL, root,
+				files[i].path, &blob_id, GIT_FILEMODE_BLOB));
+		}
+	}
+
+	if (dir) {
+		dir_len = (size_t)(strchr(dir, '/') - dir);
+
+		cl_assert(dir_len < sizeof(dir_name));
+		memcpy(dir_name, dir, dir_len);
+		dir_name[dir_len] = '\0';
+
+		cl_git_pass(git_treebuilder_write(&sub_id, sub));
+		cl_git_pass(git_treebuilder_insert(NULL, root, dir_name,
+			&sub_id, GIT_FILEMODE_TREE));
+	}
+
+	cl_git_pass(git_treebuilder_write(out, root));
+	git_treebuilder_free(sub);
+	git_treebuilder_free(root);
+}
+
+static git_diff *diff_files(
+	const tree_file *old_files, size_t old_count,
+	const tree_file *new_files, size_t new_count)
+{
+	git_oid old_id, new_id;
+	git_tree *old_tree, *new_tree;
+	git_diff *diff;
+
+	build_tree(&old_id, old_files, old_count);
+	build_tree(&new_id, new_files, new_count);
+
+	cl_git_pass(git_tree_lookup(&old_tree, g_repo, &old_id));
+	cl_git_pass(git_tree_lookup(&new_tree, g_repo, &new_id));
+	cl_git_pass(git_diff_tree_to_tree(&diff, g_repo,
+		old_tree, new_tree, NULL));
+
+	git_tree_free(old_tree);
+	git_tree_free(new_tree);
+	return diff;
+}
+
+static const char *source_of(
+	git_diff *diff, const char *path, uint32_t find_flags,
+	unsigned int flags, uint16_t *similarity)
+{
+	git_diff_find_options opts = GIT_DIFF_FIND_OPTIONS_INIT;
+	size_t source_idx;
+
+	opts.flags = find_flags;
+
+	cl_git_pass(git_diff__find_similar_source(&source_idx, similarity,
+		diff, path, &opts, flags));
+	return git_diff_get_delta(diff, source_idx)->old_file.path;
+}
+
+#define LINES(a, b, c, d) \
+	"line one\nline two\nline three\nline four\nline five\n" \
+	"line six\nline seven\nline eight\nline nine\nline ten\n" \
+	"line eleven\nline twelve\nline thirteen\nline fourteen\n" \
+	"line fifteen\nline sixteen\n" a "\n" b "\n" c "\n" d "\n"
+
+static const char *target = LINES("alpha", "beta", "gamma", "delta");
+static const char *closest = LINES("alpha", "beta", "gamma", "DELTA");
+static const char *similar = LINES("alpha", "BETA", "GAMMA", "DELTA");
+
+void test_diff_findsource__basename_wins_over_closer_source(void)
+{
+	tree_file old_files[] = {
+		{ "closest.txt", NULL }, { "old/name.txt", NULL } };
+	tree_file new_files[] = { { "name.txt", NULL } };
+	git_diff *diff;
+	uint16_t closest_score, name_score;
+
+	old_files[0].content = closest;
+	old_files[1].content = similar;
+	new_files[0].content = target;
+
+	diff = diff_files(old_files, 2, new_files, 1);
+
+	/* Without the hint, the most similar source wins... */
+	cl_assert_equal_s("closest.txt", source_of(diff, "name.txt",
+		GIT_DIFF_FIND_RENAMES, 0, &closest_score));
+
+	/* ...with it, the one with the same name, if it is close enough. */
+	cl_assert_equal_s("old/name.txt", source_of(diff, "name.txt",
+		GIT_DIFF_FIND_RENAMES, GIT_DIFF_FIND_SOURCE_BASENAME,
+		&name_score));
+
+	cl_assert(name_score < closest_score);
+	cl_assert(name_score >= 75);
+
+	git_diff_free(diff);
+}
+
+/* Below halfway from the threshold to identical: search as usual. */
+void test_diff_findsource__basename_not_close_enough(void)
+{
+	git_diff_find_options opts = GIT_DIFF_FIND_OPTIONS_INIT;
+	tree_file old_files[] = {
+		{ "closest.txt", NULL }, { "old/name.txt", NULL } };
+	tree_file new_files[] = { { "name.txt", NULL } };
+	git_diff *diff;
+	uint16_t score;
+	size_t source_idx;
+
+	old_files[0].content = closest;
+	old_files[1].content = similar;
+	new_files[0].content = target;
+
+	diff = diff_files(old_files, 2, new_files, 1);
+
+	/* old/name.txt scores at least 75 above; with a threshold of 90
+	 * it needs 95 to be taken without looking at the others. */
+	opts.flags = GIT_DIFF_FIND_RENAMES;
+	opts.rename_threshold = 90;
+
+	cl_git_pass(git_diff__find_similar_source(&source_idx, &score, diff,
+		"name.txt", &opts, 0));
+	cl_assert_equal_s("closest.txt",
+		git_diff_get_delta(diff, source_idx)->old_file.path);
+
+	cl_git_pass(git_diff__find_similar_source(&source_idx, &score, diff,
+		"name.txt", &opts, GIT_DIFF_FIND_SOURCE_BASENAME));
+	cl_assert_equal_s("closest.txt",
+		git_diff_get_delta(diff, source_idx)->old_file.path);
+
+	git_diff_free(diff);
+}
+
+/*
+ * Two sources with the target's name (name.txt and old/name.txt): we do
+ * not know which to prefer, so neither is.
+ */
+void test_diff_findsource__basename_not_unique(void)
+{
+	tree_file old_files[] = {
+		{ "closest.txt", NULL }, { "name.txt", NULL },
+		{ "old/name.txt", NULL } };
+	tree_file new_files[] = { { "new/name.txt", NULL } };
+	git_diff *diff;
+	uint16_t score;
+
+	old_files[0].content = closest;
+	old_files[1].content = similar;
+	old_files[2].content = similar;
+	new_files[0].content = target;
+
+	diff = diff_files(old_files, 3, new_files, 1);
+
+	cl_assert_equal_s("closest.txt", source_of(diff, "new/name.txt",
+		GIT_DIFF_FIND_RENAMES, GIT_DIFF_FIND_SOURCE_BASENAME, &score));
+
+	git_diff_free(diff);
+}
+
+/* Looking for copies: no shortcut, as in git. */
+void test_diff_findsource__basename_not_for_copies(void)
+{
+	tree_file old_files[] = {
+		{ "closest.txt", NULL }, { "old/name.txt", NULL } };
+	tree_file new_files[] = { { "name.txt", NULL } };
+	git_diff *diff;
+	uint16_t score;
+
+	old_files[0].content = closest;
+	old_files[1].content = similar;
+	new_files[0].content = target;
+
+	diff = diff_files(old_files, 2, new_files, 1);
+
+	cl_assert_equal_s("closest.txt", source_of(diff, "name.txt",
+		GIT_DIFF_FIND_RENAMES | GIT_DIFF_FIND_COPIES,
+		GIT_DIFF_FIND_SOURCE_BASENAME, &score));
+
+	git_diff_free(diff);
+}
+
+static void check_score(
+	const char *old_rev,
+	const char *new_rev,
+	const char *path,
+	const char *expected_source,
+	uint16_t expected_score)
+{
+	git_diff_find_options opts = GIT_DIFF_FIND_OPTIONS_INIT;
+	git_diff *diff = diff_trees(old_rev, new_rev);
+	size_t source_idx;
+	uint16_t similarity;
+
+	opts.flags = GIT_DIFF_FIND_RENAMES;
+	opts.rename_threshold = 1;
+
+	cl_git_pass(git_diff__find_similar_source(&source_idx, &similarity,
+		diff, path, &opts, 0));
+	cl_assert_equal_s(expected_source,
+		git_diff_get_delta(diff, source_idx)->old_file.path);
+	cl_assert_equal_i(expected_score, similarity);
+
+	git_diff_free(diff);
+}
+
+/* The expected scores are from `git diff -M1%`. */
+void test_diff_findsource__scores_like_core_git(void)
+{
+	check_score("1c068de", "19dd32d", "songof7cities.txt", "sevencities.txt", 82);
+	check_score("1c068de", "19dd32d", "untimely.txt", "songofseven.txt", 96);
+	check_score("31e47d8", "19dd32d", "ikeepsix.txt", "serving.txt", 88);
+	check_score("31e47d8", "be053a1", "sixserving.txt", "sevencities.txt", 82);
+
+	/* Both sources score 1%: the first in path order is used. */
+	check_score("2bc7f35", "19dd32d", "untimely.txt", "sevencities.txt", 1);
 }
