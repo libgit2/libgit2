@@ -23,7 +23,6 @@ void test_blame_merges__cleanup(void)
 	cl_fixture_cleanup("blame_merges");
 }
 
-/* Create a commit whose tree holds a single file `f` with `content`. */
 static void commit_file(
 	git_oid *out,
 	const char *content,
@@ -31,38 +30,8 @@ static void commit_file(
 	const git_oid *parent_ids,
 	size_t parent_count)
 {
-	git_treebuilder *tb;
-	git_oid blob_id, tree_id;
-	git_tree *tree;
-	git_signature *sig;
-	const git_commit *parents[2] = { NULL, NULL };
-	git_commit *owned[2] = { NULL, NULL };
-	size_t i;
-
-	cl_assert(parent_count <= 2);
-
-	cl_git_pass(git_blob_create_from_buffer(&blob_id, g_repo,
-		content, strlen(content)));
-	cl_git_pass(git_treebuilder_new(&tb, g_repo, NULL));
-	cl_git_pass(git_treebuilder_insert(NULL, tb, "f", &blob_id,
-		GIT_FILEMODE_BLOB));
-	cl_git_pass(git_treebuilder_write(&tree_id, tb));
-	git_treebuilder_free(tb);
-	cl_git_pass(git_tree_lookup(&tree, g_repo, &tree_id));
-
-	for (i = 0; i < parent_count; i++) {
-		cl_git_pass(git_commit_lookup(&owned[i], g_repo, &parent_ids[i]));
-		parents[i] = owned[i];
-	}
-
-	cl_git_pass(git_signature_new(&sig, "t", "t@example.com", time, 0));
-	cl_git_pass(git_commit_create(out, g_repo, NULL, sig, sig, NULL,
-		"commit", tree, parent_count, parents));
-
-	git_signature_free(sig);
-	git_tree_free(tree);
-	for (i = 0; i < parent_count; i++)
-		git_commit_free(owned[i]);
+	blame_commit_file(out, g_repo, content, GIT_FILEMODE_BLOB, time,
+		parent_ids, parent_count);
 }
 
 static void blame_at(const git_oid *newest, uint32_t flags)

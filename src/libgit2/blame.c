@@ -21,6 +21,7 @@
 #include "commit.h"
 #include "diff.h"
 #include "diff_xdiff.h"
+#include "futils.h"
 #include "hashmap_oid.h"
 #include "pool.h"
 #include "pqueue.h"
@@ -63,8 +64,8 @@ typedef struct {
 
 typedef struct {
 	git_commit *commit;
-	git_blob *blob;
 	const char *path;
+	git_oid blob_id;
 } blame_parent;
 
 /* oid -> candidate in the priority queue */
@@ -603,11 +604,59 @@ static void blame_parents_free(blame_parent *parents, size_t count)
 		return;
 
 	for (i = 0; i < count; i++) {
-		git_blob_free(parents[i].blob);
 		git_commit_free(parents[i].commit);
 	}
 
 	git__free(parents);
+}
+
+static int commit_file_bypath(
+	git_oid *id_out,
+	git_filemode_t *mode_out,
+	git_commit *commit,
+	const char *path)
+{
+	git_tree *tree = NULL;
+	git_tree_entry *entry = NULL;
+	int error;
+
+	if ((error = git_commit_tree(&tree, commit)) < 0 ||
+	    (error = git_tree_entry_bypath(&entry, tree, path)) < 0)
+		goto done;
+
+	if (git_tree_entry_type(entry) != GIT_OBJECT_BLOB) {
+		git_error_set(GIT_ERROR_INVALID,
+			"the path '%s' is not a file", path);
+		error = GIT_ENOTFOUND;
+		goto done;
+	}
+
+	git_oid_cpy(id_out, git_tree_entry_id(entry));
+	*mode_out = git_tree_entry_filemode(entry);
+
+done:
+	git_tree_entry_free(entry);
+	git_tree_free(tree);
+	return error;
+}
+
+static int parent_file_bypath(
+	git_oid *id_out,
+	git_commit *parent,
+	const char *path,
+	git_filemode_t mode)
+{
+	git_filemode_t parent_mode;
+	int error;
+
+	error = commit_file_bypath(id_out, &parent_mode, parent, path);
+
+	if (error == GIT_ENOTFOUND)
+		git_error_clear();
+	else if (error == 0 && GIT_MODE_TYPE(parent_mode) != GIT_MODE_TYPE(mode))
+		error = GIT_ENOTFOUND;
+
+	return error;
 }
 
 static int resolve_parent(
@@ -615,32 +664,36 @@ static int resolve_parent(
 	git_blame *blame,
 	git_commit *commit,
 	unsigned int idx,
-	const char *path)
+	const char *path,
+	git_filemode_t mode)
 {
 	int error;
 
 	if ((error = git_commit_parent(&out->commit, commit, idx)) < 0)
 		return error;
 
-	error = git_object_lookup_bypath((git_object **)&out->blob,
-		(git_object *)out->commit, path, GIT_OBJECT_BLOB);
+	/* Check for renames, etc. */
+	error = parent_file_bypath(&out->blob_id, out->commit, path, mode);
 
 	if (error == 0) {
 		out->path = path;
 		return 0;
-	} else if (error != GIT_ENOTFOUND && error != GIT_EINVALIDSPEC) {
+	} else if (error != GIT_ENOTFOUND) {
 		return error;
 	}
-
-	git_error_clear();
 
 	/* Not a file at this path in the parent: maybe it was renamed. */
 	if ((error = find_rename_in_parent(&out->path, blame, out->commit,
 			commit, path)) < 0 || !out->path)
 		return error;
 
-	return git_object_lookup_bypath((git_object **)&out->blob,
-		(git_object *)out->commit, out->path, GIT_OBJECT_BLOB);
+	if ((error = parent_file_bypath(&out->blob_id, out->commit,
+			out->path, mode)) == GIT_ENOTFOUND) {
+		out->path = NULL;
+		error = 0;
+	}
+
+	return error;
 }
 
 static int assign_all_to_parent(
@@ -686,7 +739,9 @@ static int lookup_commit(git_commit **out, git_blame *blame, const git_oid *id)
 static int process_candidate(git_blame *blame, blame_candidate *candidate)
 {
 	git_commit *commit = NULL;
-	git_blob *blob = NULL;
+	git_blob *blob = NULL, *parent_blob = NULL;
+	git_oid blob_id;
+	git_filemode_t mode;
 	blame_parent *parents = NULL;
 	blame_candidate *passed = NULL;
 	blame_candidate remaining = { { 0 } }, next = { { 0 } };
@@ -715,17 +770,11 @@ static int process_candidate(git_blame *blame, blame_candidate *candidate)
 		goto done;
 	}
 
-	if (commit == blame->fake_commit) {
-		contents = blame->contents;
-		contents_len = blame->contents_len;
-	} else {
-		if ((error = git_object_lookup_bypath((git_object **)&blob,
-				(git_object *)commit, candidate->path, GIT_OBJECT_BLOB)) < 0)
-			goto done;
-
-		contents = git_blob_rawcontent(blob);
-		contents_len = (size_t)git_blob_rawsize(blob);
-	}
+	/* A buffer has no blob or mode; it's the same kind of file as its parent. */
+	if ((error = commit_file_bypath(&blob_id, &mode,
+			commit == blame->fake_commit ? blame->start_commit : commit,
+			candidate->path)) < 0)
+		goto done;
 
 	if ((parents = git__calloc(parent_count, sizeof(blame_parent))) == NULL) {
 		error = -1;
@@ -734,16 +783,28 @@ static int process_candidate(git_blame *blame, blame_candidate *candidate)
 
 	for (i = 0; i < parent_count; i++) {
 		if ((error = resolve_parent(&parents[i], blame, commit, i,
-				candidate->path)) < 0)
+				candidate->path, mode)) < 0)
 			goto done;
 	}
 
 	for (i = 0; i < parent_count; i++) {
-		if (blob && parents[i].blob &&
-		    git_oid_equal(git_blob_id(parents[i].blob), git_blob_id(blob))) {
+		if (commit != blame->fake_commit && parents[i].path &&
+		    git_oid_equal(&parents[i].blob_id, &blob_id)) {
 			error = assign_all_to_parent(blame, candidate, &parents[i]);
 			goto done;
 		}
+	}
+
+	/* Some parent has changes: we need the contents now. */
+	if (commit == blame->fake_commit) {
+		contents = blame->contents;
+		contents_len = blame->contents_len;
+	} else {
+		if ((error = git_blob_lookup(&blob, blame->repo, &blob_id)) < 0)
+			goto done;
+
+		contents = git_blob_rawcontent(blob);
+		contents_len = (size_t)git_blob_rawsize(blob);
 	}
 
 	line_count = count_lines(contents, contents_len);
@@ -755,13 +816,18 @@ static int process_candidate(git_blame *blame, blame_candidate *candidate)
 	candidate->range_alloc = 0;
 
 	for (i = 0; i < parent_count && remaining.range_count > 0; i++) {
-		if (!parents[i].blob)
+		if (!parents[i].path)
 			continue;
 
-		if ((error = build_line_mapping(&parent_lines, parents[i].blob,
+		if ((error = git_blob_lookup(&parent_blob, blame->repo,
+				&parents[i].blob_id)) < 0 ||
+		    (error = build_line_mapping(&parent_lines, parent_blob,
 				contents, contents_len, line_count,
 				blame->options.flags)) < 0)
 			goto done;
+
+		git_blob_free(parent_blob);
+		parent_blob = NULL;
 
 		if ((passed = candidate_alloc(
 				git_commit_id(parents[i].commit),
@@ -816,6 +882,7 @@ done:
 	git__free(remaining.ranges);
 	git__free(next.ranges);
 	blame_parents_free(parents, parent_count);
+	git_blob_free(parent_blob);
 	git_blob_free(blob);
 	git_commit_free(commit);
 	return error;
