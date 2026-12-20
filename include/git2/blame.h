@@ -152,6 +152,20 @@ GIT_EXTERN(int) git_blame_options_init(
 	unsigned int version);
 
 /**
+ * Whether a blame hunk was found in a commit.
+ */
+typedef enum {
+	/** The hunk was blamed on the commit in `final_commit_id`. */
+	GIT_BLAME_HUNK_COMMITTED = 0,
+
+	/** The hunk is a change in the buffer that is not committed. */
+	GIT_BLAME_HUNK_UNCOMMITTED = 1,
+
+	/** The hunk was outside the range of lines that was blamed. */
+	GIT_BLAME_HUNK_UNBLAMED = 2
+} git_blame_hunk_status_t;
+
+/**
  * Structure that represents a blame hunk.
  */
 typedef struct git_blame_hunk {
@@ -161,7 +175,8 @@ typedef struct git_blame_hunk {
 	size_t lines_in_hunk;
 
 	/**
-	 * The OID of the commit where this line was last changed.
+	 * The OID of the commit where this line was last changed. This is
+	 * zero unless `status` is `GIT_BLAME_HUNK_COMMITTED`.
 	 */
 	git_oid final_commit_id;
 
@@ -226,6 +241,9 @@ typedef struct git_blame_hunk {
 	 * or the commit specified in git_blame_options.oldest_commit)
 	 */
 	char boundary;
+
+	/** Whether the hunk was found in a commit. */
+	git_blame_hunk_status_t status;
 } git_blame_hunk;
 
 /**
@@ -342,6 +360,10 @@ GIT_EXTERN(int) git_blame_file(
  * buffer contents as the uncommitted changes of the file (the working
  * directory contents).
  *
+ * Lines that are not in the newest commit have the status
+ * `GIT_BLAME_HUNK_UNCOMMITTED`; their signatures and summary are
+ * placeholders that describe an uncommitted change.
+ *
  * @param[out] out pointer that will receive the blame object
  * @param repo repository whose history is to be walked
  * @param path path to file to consider
@@ -359,23 +381,27 @@ GIT_EXTERN(int) git_blame_file_from_buffer(
 	git_blame_options *options);
 
 /**
- * Get blame data for a file that has been modified in memory. The `blame`
- * parameter is a pre-calculated blame for the in-odb history of the file.
- * This means that once a file blame is completed (which can be expensive),
- * updating the buffer blame is very fast.
+ * Get blame data for a file that has been modified in memory, using an
+ * existing blame of the file instead of walking its history again.
  *
- * Lines that differ between the buffer and the committed version are
- * marked as having a zero OID for their final_commit_id.
+ * This creates a new blame; `base` is not modified, and may be freed
+ * before the new blame is.
+ *
+ * Lines that differ between the buffer and `base` are described in the
+ * same way as in `git_blame_file_from_buffer`.
+ *
+ * If `base` was limited to a range of lines, then the new blame may
+ * include unchanged lines from outside that range. These have the status
+ * `GIT_BLAME_HUNK_UNBLAMED`, and their signatures and summary are NULL.
  *
  * @param[out] out pointer that will receive the resulting blame data
- * @param base cached blame from the history of the file (usually the output
- *                  from git_blame_file)
+ * @param base existing blame of the file (usually the output from
+ *             git_blame_file)
  * @param buffer the (possibly) modified contents of the file
  * @param buffer_len number of valid bytes in the buffer
- * @return 0 on success, or an error code. (use git_error_last for information
- *         about the error)
+ * @return 0 on success, or an error code
  */
-GIT_EXTERN(int) git_blame_buffer(
+GIT_EXTERN(int) git_blame_update_from_buffer(
 	git_blame **out,
 	git_blame *base,
 	const char *buffer,

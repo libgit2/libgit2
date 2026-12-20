@@ -14,7 +14,7 @@ void hunk_message(size_t idx, const git_blame_hunk *hunk, const char *fmt, ...)
 	printf("\n");
 }
 
-void check_blame_hunk_index(git_repository *repo, git_blame *blame, int idx,
+void check_blame_hunk_index(git_repository *repo, git_blame *blame, size_t idx,
 		size_t start_line, size_t len, char boundary, const char *commit_id, const char *orig_path)
 {
 	char expected[GIT_OID_SHA1_HEXSIZE+1] = {0}, actual[GIT_OID_SHA1_HEXSIZE+1] = {0};

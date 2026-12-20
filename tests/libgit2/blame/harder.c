@@ -1,8 +1,5 @@
 #include "clar_libgit2.h"
 
-#include "blame.h"
-
-
 /**
  * The test repo has a history that looks like this:
  *

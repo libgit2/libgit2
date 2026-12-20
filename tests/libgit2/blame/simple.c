@@ -1,4 +1,5 @@
 #include "blame_helpers.h"
+#include "cache.h"
 
 static git_repository *g_repo;
 static git_blame *g_blame;
@@ -359,4 +360,33 @@ void test_blame_simple__can_restrict_to_first_parent_commits(void)
 	check_blame_hunk_index(g_repo, g_blame, 1,  5, 1, 1, "b99f7ac0", "b.txt");
 	check_blame_hunk_index(g_repo, g_blame, 2,  6, 5, 0, "63d671eb", "b.txt");
 	check_blame_hunk_index(g_repo, g_blame, 3, 11, 5, 0, "bc7c5ac2", "b.txt");
+}
+
+static void check_line(size_t idx, const char *expected)
+{
+	const git_blame_line *line = git_blame_line_byindex(g_blame, idx);
+
+	cl_assert(line);
+	cl_assert_equal_i(strlen(expected), line->len);
+	cl_assert_equal_strn(expected, line->ptr, line->len);
+}
+
+void test_blame_simple__line_byindex(void)
+{
+	/* The last line has no trailing newline. */
+	const char *buffer = "first\n\nthird\nlast";
+
+	cl_git_pass(git_repository_open(&g_repo, cl_fixture("blametest.git")));
+	cl_git_pass(git_blame_file_from_buffer(&g_blame, g_repo, "b.txt",
+		buffer, strlen(buffer), NULL));
+
+	cl_assert_equal_i(4, git_blame_linecount(g_blame));
+
+	/* Lines are numbered from 1. */
+	cl_assert(git_blame_line_byindex(g_blame, 0) == NULL);
+	check_line(1, "first\n");
+	check_line(2, "\n");
+	check_line(3, "third\n");
+	check_line(4, "last");
+	cl_assert(git_blame_line_byindex(g_blame, 5) == NULL);
 }
