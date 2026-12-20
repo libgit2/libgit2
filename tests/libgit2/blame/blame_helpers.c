@@ -89,6 +89,24 @@ void blame_commit_path(
 	const git_oid *parent_ids,
 	size_t parent_count)
 {
+	blame_file file;
+
+	file.path = path;
+	file.content = content;
+	file.mode = mode;
+
+	blame_commit_files(out, repo, &file, 1, time, parent_ids, parent_count);
+}
+
+void blame_commit_files(
+	git_oid *out,
+	git_repository *repo,
+	const blame_file *files,
+	size_t file_count,
+	int64_t time,
+	const git_oid *parent_ids,
+	size_t parent_count)
+{
 	git_treebuilder *tb;
 	git_oid blob_id, tree_id;
 	git_tree *tree;
@@ -99,10 +117,15 @@ void blame_commit_path(
 
 	cl_assert(parent_count <= 2);
 
-	cl_git_pass(git_blob_create_from_buffer(&blob_id, repo,
-		content, strlen(content)));
 	cl_git_pass(git_treebuilder_new(&tb, repo, NULL));
-	cl_git_pass(git_treebuilder_insert(NULL, tb, path, &blob_id, mode));
+
+	for (i = 0; i < file_count; i++) {
+		cl_git_pass(git_blob_create_from_buffer(&blob_id, repo,
+			files[i].content, strlen(files[i].content)));
+		cl_git_pass(git_treebuilder_insert(NULL, tb, files[i].path,
+			&blob_id, files[i].mode ? files[i].mode : GIT_FILEMODE_BLOB));
+	}
+
 	cl_git_pass(git_treebuilder_write(&tree_id, tb));
 	git_treebuilder_free(tb);
 	cl_git_pass(git_tree_lookup(&tree, repo, &tree_id));
