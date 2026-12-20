@@ -20,6 +20,7 @@
 
 #include "common.h"
 #include "diff.h"
+#include "futils.h"
 #include "pool.h"
 #include "util.h"
 
@@ -246,19 +247,22 @@ static int split_into_lines(
 }
 
 /* -------------------------------------------------------------------------
- * Look up the blob at `path` in a commit's tree
+ * Look up the file at `path` in a commit's tree
  * ---------------------------------------------------------------------- */
 
-static int commit_blob_bypath(
-	git_blob   **out,
-	git_commit  *commit,
-	const char  *path)
+/*
+ * Find the blob id and mode of the file at `path`, without reading the
+ * blob.  Directories and submodules are not files: GIT_ENOTFOUND.
+ */
+static int commit_file_bypath(
+	git_oid        *id_out,
+	git_filemode_t *mode_out,
+	git_commit     *commit,
+	const char     *path)
 {
 	git_tree       *tree  = NULL;
 	git_tree_entry *entry = NULL;
 	int error;
-
-	*out = NULL;
 
 	if ((error = git_commit_tree(&tree, commit)) < 0 ||
 	    (error = git_tree_entry_bypath(&entry, tree, path)) < 0)
@@ -271,13 +275,30 @@ static int commit_blob_bypath(
 		goto done;
 	}
 
-	error = git_blob_lookup(out, git_commit_owner(commit),
-		git_tree_entry_id(entry));
+	git_oid_cpy(id_out, git_tree_entry_id(entry));
+	*mode_out = git_tree_entry_filemode(entry);
 
 done:
 	git_tree_entry_free(entry);
 	git_tree_free(tree);
 	return error;
+}
+
+static int commit_blob_bypath(
+	git_blob   **out,
+	git_commit  *commit,
+	const char  *path)
+{
+	git_oid id;
+	git_filemode_t mode;
+	int error;
+
+	*out = NULL;
+
+	if ((error = commit_file_bypath(&id, &mode, commit, path)) < 0)
+		return error;
+
+	return git_blob_lookup(out, git_commit_owner(commit), &id);
 }
 
 static size_t count_lines(const char *buf, size_t len)
@@ -645,8 +666,8 @@ done:
 
 typedef struct {
 	git_commit *commit;
-	git_blob   *blob;   /* NULL when the file is not in this parent */
-	char       *path;   /* the file's path in this parent */
+	char       *path;     /* path in this parent; NULL if the file is not there */
+	git_oid     blob_id;  /* the file's blob; read only when it must be diffed */
 } blame_parent;
 
 static void blame_parents_free(blame_parent *parents, size_t count)
@@ -657,7 +678,6 @@ static void blame_parents_free(blame_parent *parents, size_t count)
 		return;
 
 	for (i = 0; i < count; i++) {
-		git_blob_free(parents[i].blob);
 		git_commit_free(parents[i].commit);
 		git__free(parents[i].path);
 	}
@@ -665,18 +685,50 @@ static void blame_parents_free(blame_parent *parents, size_t count)
 	git__free(parents);
 }
 
+/*
+ * Find the file at `path` in a parent.  It is only the same file if it is
+ * the same kind of file: as in git, when a symlink becomes a regular file
+ * (or the reverse) the file is new, even if the blob is identical.  A
+ * change of the executable bit is an ordinary modification.
+ */
+static int parent_file_bypath(
+	git_oid        *id_out,
+	git_commit     *parent,
+	const char     *path,
+	git_filemode_t  mode)
+{
+	git_filemode_t parent_mode;
+	int error;
+
+	error = commit_file_bypath(id_out, &parent_mode, parent, path);
+
+	if (error == GIT_ENOTFOUND)
+		git_error_clear();
+	else if (error == 0 && GIT_MODE_TYPE(parent_mode) != GIT_MODE_TYPE(mode))
+		error = GIT_ENOTFOUND;
+
+	return error;
+}
+
 static int resolve_parent(
-	blame_parent *out,
-	git_commit   *commit,
-	unsigned int  idx,
-	const char   *path)
+	blame_parent   *out,
+	git_commit     *commit,
+	unsigned int    idx,
+	const char     *path,
+	git_filemode_t  mode)
 {
 	int error;
 
 	if ((error = git_commit_parent(&out->commit, commit, idx)) < 0)
 		return error;
 
-	error = commit_blob_bypath(&out->blob, out->commit, path);
+	/*
+	 * Usually the file is at the same path in the parent: unchanged or
+	 * modified.  Rename detection could not change that answer (git
+	 * only looks for renames of files that were added), so only diff
+	 * the trees when it is missing.
+	 */
+	error = parent_file_bypath(&out->blob_id, out->commit, path, mode);
 
 	if (error == 0) {
 		out->path = git__strdup(path);
@@ -686,16 +738,13 @@ static int resolve_parent(
 		return error;
 	}
 
-	git_error_clear();
-
 	/* Not at this path in the parent: maybe it was renamed. */
 	if ((error = find_rename_in_parent(&out->path, out->commit,
 			commit, path)) < 0 || !out->path)
 		return error;
 
-	if ((error = commit_blob_bypath(&out->blob, out->commit,
-			out->path)) == GIT_ENOTFOUND) {
-		git_error_clear();
+	if ((error = parent_file_bypath(&out->blob_id, out->commit,
+			out->path, mode)) == GIT_ENOTFOUND) {
 		git__free(out->path);
 		out->path = NULL;
 		error = 0;
@@ -743,6 +792,9 @@ static int process_suspect(git_blame *blame, blame_suspect *suspect)
 {
 	git_commit    *commit  = NULL;
 	git_blob      *blob    = NULL;
+	git_blob      *parent_blob = NULL;
+	git_oid        blob_id;
+	git_filemode_t mode;
 	blame_parent  *parents = NULL;
 	blame_suspect *passed  = NULL;
 	blame_suspect  remaining = {0}, next = {0};
@@ -769,7 +821,8 @@ static int process_suspect(git_blame *blame, blame_suspect *suspect)
 		goto done;
 	}
 
-	if ((error = commit_blob_bypath(&blob, commit, suspect->path)) < 0)
+	if ((error = commit_file_bypath(&blob_id, &mode, commit,
+			suspect->path)) < 0)
 		goto done;
 
 	parents = git__calloc(nparents, sizeof(blame_parent));
@@ -780,17 +833,21 @@ static int process_suspect(git_blame *blame, blame_suspect *suspect)
 
 	for (pi = 0; pi < nparents; pi++) {
 		if ((error = resolve_parent(&parents[pi], commit, pi,
-				suspect->path)) < 0)
+				suspect->path, mode)) < 0)
 			goto done;
 	}
 
 	for (pi = 0; pi < nparents; pi++) {
-		if (parents[pi].blob &&
-		    git_oid_equal(git_blob_id(parents[pi].blob), git_blob_id(blob))) {
+		if (parents[pi].path &&
+		    git_oid_equal(&parents[pi].blob_id, &blob_id)) {
 			error = pass_all_to_parent(blame, suspect, &parents[pi]);
 			goto done;
 		}
 	}
+
+	/* Some parent has changes: we need the contents now. */
+	if ((error = git_blob_lookup(&blob, blame->repo, &blob_id)) < 0)
+		goto done;
 
 	line_count = count_lines(git_blob_rawcontent(blob),
 		(size_t)git_blob_rawsize(blob));
@@ -802,12 +859,17 @@ static int process_suspect(git_blame *blame, blame_suspect *suspect)
 	suspect->range_alloc = 0;
 
 	for (pi = 0; pi < nparents && remaining.range_count > 0; pi++) {
-		if (!parents[pi].blob)
+		if (!parents[pi].path)
 			continue;
 
-		if ((error = build_line_mapping(&mapping, parents[pi].blob, blob,
+		if ((error = git_blob_lookup(&parent_blob, blame->repo,
+				&parents[pi].blob_id)) < 0 ||
+		    (error = build_line_mapping(&mapping, parent_blob, blob,
 				line_count, blame->options.flags)) < 0)
 			goto done;
+
+		git_blob_free(parent_blob);
+		parent_blob = NULL;
 
 		passed = suspect_alloc(git_commit_id(parents[pi].commit),
 			git_commit_time(parents[pi].commit), parents[pi].path);
@@ -859,6 +921,7 @@ done:
 	git__free(remaining.ranges);
 	git__free(next.ranges);
 	blame_parents_free(parents, nparents);
+	git_blob_free(parent_blob);
 	git_blob_free(blob);
 	git_commit_free(commit);
 	return error;

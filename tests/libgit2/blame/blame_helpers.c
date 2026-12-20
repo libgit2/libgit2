@@ -65,3 +65,45 @@ void check_blame_hunk_index(git_repository *repo, git_blame *blame, int idx,
 }
 
 
+
+void blame_commit_file(
+	git_oid *out,
+	git_repository *repo,
+	const char *content,
+	git_filemode_t mode,
+	int64_t time,
+	const git_oid *parent_ids,
+	size_t parent_count)
+{
+	git_treebuilder *tb;
+	git_oid blob_id, tree_id;
+	git_tree *tree;
+	git_signature *sig;
+	const git_commit *parents[2] = { NULL, NULL };
+	git_commit *owned[2] = { NULL, NULL };
+	size_t i;
+
+	cl_assert(parent_count <= 2);
+
+	cl_git_pass(git_blob_create_from_buffer(&blob_id, repo,
+		content, strlen(content)));
+	cl_git_pass(git_treebuilder_new(&tb, repo, NULL));
+	cl_git_pass(git_treebuilder_insert(NULL, tb, "f", &blob_id, mode));
+	cl_git_pass(git_treebuilder_write(&tree_id, tb));
+	git_treebuilder_free(tb);
+	cl_git_pass(git_tree_lookup(&tree, repo, &tree_id));
+
+	for (i = 0; i < parent_count; i++) {
+		cl_git_pass(git_commit_lookup(&owned[i], repo, &parent_ids[i]));
+		parents[i] = owned[i];
+	}
+
+	cl_git_pass(git_signature_new(&sig, "t", "t@example.com", time, 0));
+	cl_git_pass(git_commit_create(out, repo, NULL, sig, sig, NULL,
+		"commit", tree, parent_count, parents));
+
+	git_signature_free(sig);
+	git_tree_free(tree);
+	for (i = 0; i < parent_count; i++)
+		git_commit_free(owned[i]);
+}

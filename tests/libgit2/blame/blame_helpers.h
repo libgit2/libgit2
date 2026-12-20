@@ -12,3 +12,16 @@ void check_blame_hunk_index(
 		char boundary,
 		const char *commit_id,
 		const char *orig_path);
+
+/*
+ * Create a commit in `repo` whose tree holds a single file `f` with
+ * `content` and `mode`, authored and committed at `time`.
+ */
+void blame_commit_file(
+		git_oid *out,
+		git_repository *repo,
+		const char *content,
+		git_filemode_t mode,
+		int64_t time,
+		const git_oid *parent_ids,
+		size_t parent_count);
