@@ -118,6 +118,16 @@ typedef struct {
 	blame_candidate *copied; /* the lines found there, if any */
 } blame_copy_source;
 
+/* The contents of a copy source, and the sorted hashes of its lines */
+typedef struct {
+	git_blob *blob;
+	uint64_t *line_hashes;
+	size_t line_count;
+} blame_copy_blob;
+
+/* oid -> contents of a copy source */
+GIT_HASHMAP_OID_SETUP(blame_copy_cache, blame_copy_blob *)
+
 /* oid -> candidate in the priority queue */
 GIT_HASHMAP_OID_SETUP(blame_candidate_map, blame_candidate *)
 
@@ -153,12 +163,18 @@ struct git_blame {
 	size_t line_count;
 
 	/*
-	 * Move and copy detection: the scores that a match must beat, and the
-	 * number of alphanumeric characters that come before each line.
+	 * Move and copy detection: the scores that a match must beat, the
+	 * number of alphanumeric characters that come before each line, and
+	 * the hash of each line.
 	 */
 	size_t min_move_score;
 	size_t min_copy_score;
 	size_t *alnum_counts;
+	uint64_t *line_hashes;
+
+	/* Most copy sources are the same in commit after commit; keep them. */
+	blame_copy_cache copy_cache;
+	size_t copy_cache_size;
 
 	/* Results */
 	blame_line_result *results;
@@ -353,6 +369,29 @@ static void blame_free_hunks(git_blame *blame)
 	git_array_clear(blame->hunks);
 }
 
+static void copy_blob_free(blame_copy_blob *copy_blob)
+{
+	if (!copy_blob)
+		return;
+
+	git_blob_free(copy_blob->blob);
+	git__free(copy_blob->line_hashes);
+	git__free(copy_blob);
+}
+
+static void copy_cache_clear(git_blame *blame)
+{
+	git_hashmap_iter_t iter = GIT_HASHMAP_ITER_INIT;
+	blame_copy_blob *copy_blob;
+
+	while (blame_copy_cache_iterate(&iter, NULL, &copy_blob,
+			&blame->copy_cache) == 0)
+		copy_blob_free(copy_blob);
+
+	blame_copy_cache_clear(&blame->copy_cache);
+	blame->copy_cache_size = 0;
+}
+
 void git_blame_free(git_blame *blame)
 {
 	blame_candidate *candidate;
@@ -365,6 +404,10 @@ void git_blame_free(git_blame *blame)
 	git__free(blame->results);
 	git__free(blame->lines);
 	git__free(blame->alnum_counts);
+	git__free(blame->line_hashes);
+
+	copy_cache_clear(blame);
+	blame_copy_cache_dispose(&blame->copy_cache);
 
 	while ((candidate = git_pqueue_pop(&blame->candidates)) != NULL)
 		candidate_free(candidate);
@@ -515,6 +558,24 @@ static void trim_common_tail(
 	*b_len -= trimmed - recovered;
 }
 
+static int init_diff_options(git_diff_options *opts, uint32_t blame_flags)
+{
+	int error;
+
+	if ((error = git_diff_options_init(opts, GIT_DIFF_OPTIONS_VERSION)) < 0)
+		return error;
+
+	opts->context_lines = 0;
+	opts->flags = GIT_DIFF_FORCE_TEXT |
+		GIT_DIFF_INDENT_HEURISTIC |
+		GIT_DIFF_SKIP_ID_CALCULATION;
+
+	if (blame_flags & GIT_BLAME_IGNORE_WHITESPACE)
+		opts->flags |= GIT_DIFF_IGNORE_WHITESPACE;
+
+	return 0;
+}
+
 static int line_map_from_diff(
 	blame_line_map *map,
 	const char *parent,
@@ -523,17 +584,8 @@ static int line_map_from_diff(
 	size_t candidate_len,
 	uint32_t blame_flags)
 {
-	git_diff_options diff_opts = GIT_DIFF_OPTIONS_INIT;
+	git_diff_options diff_opts;
 	int error;
-
-	diff_opts.context_lines = 0;
-
-	diff_opts.flags = GIT_DIFF_FORCE_TEXT |
-		GIT_DIFF_INDENT_HEURISTIC |
-		GIT_DIFF_SKIP_ID_CALCULATION;
-
-	if (blame_flags & GIT_BLAME_IGNORE_WHITESPACE)
-		diff_opts.flags |= GIT_DIFF_IGNORE_WHITESPACE;
 
 	/*
 	 * Remove identical trailing lines; this prevents diff from
@@ -549,11 +601,12 @@ static int line_map_from_diff(
 	}
 
 	/* We only need to know where the lines changed, not their contents. */
-	if ((error = git_diff_buffers(
-		parent, parent_len, NULL,
-		candidate, candidate_len, NULL,
-		&diff_opts, NULL, NULL,
-		line_map_cb, NULL, map)) < 0)
+	if ((error = init_diff_options(&diff_opts, blame_flags)) < 0 ||
+	    (error = git_diff_buffers(
+			parent, parent_len, NULL,
+			candidate, candidate_len, NULL,
+			&diff_opts, NULL, NULL,
+			line_map_cb, NULL, map)) < 0)
 		return error;
 
 	/* Everything after the last change is unchanged. */
@@ -1092,12 +1145,39 @@ static int assign_all_to_parent(
 #define DEFAULT_MOVE_SCORE 20
 #define DEFAULT_COPY_SCORE 40
 
+/* The total size of the copy sources to keep before starting over */
+#define COPY_CACHE_MAX_SIZE (64 * 1024 * 1024)
+
 /* Unlike `git__isalnum`, this does not depend on the locale. */
 GIT_INLINE(bool) is_ascii_alnum(char c)
 {
 	return (c >= '0' && c <= '9') ||
 		(c >= 'a' && c <= 'z') ||
 		(c >= 'A' && c <= 'Z');
+}
+
+static int hash_lines(
+	uint64_t **out,
+	const char *contents,
+	size_t contents_len,
+	size_t line_count,
+	uint32_t blame_flags)
+{
+	git_diff_options diff_opts;
+	uint64_t *hashes;
+	int error;
+
+	if ((error = init_diff_options(&diff_opts, blame_flags)) < 0)
+		return error;
+
+	hashes = git__calloc(line_count + 1, sizeof(uint64_t));
+	GIT_ERROR_CHECK_ALLOC(hashes);
+
+	git_xdiff_hash_lines(hashes, line_count,
+		contents, contents_len, &diff_opts);
+
+	*out = hashes;
+	return 0;
 }
 
 static int setup_copy_detection(git_blame *blame)
@@ -1132,7 +1212,8 @@ static int setup_copy_detection(git_blame *blame)
 		blame->alnum_counts[i + 1] = count;
 	}
 
-	return 0;
+	return hash_lines(&blame->line_hashes, blame->contents,
+		blame->contents_len, blame->line_count, blame->options.flags);
 }
 
 /* How substantial some lines are; as in git, one more than their characters. */
@@ -1347,6 +1428,83 @@ static int load_copy_sources(
 	return 0;
 }
 
+static int line_hash_cmp(const void *a, const void *b)
+{
+	uint64_t hash_a = *(const uint64_t *)a;
+	uint64_t hash_b = *(const uint64_t *)b;
+
+	return (hash_a > hash_b) - (hash_a < hash_b);
+}
+
+static int load_copy_blob(
+	blame_copy_blob **out,
+	git_blame *blame,
+	const git_oid *id)
+{
+	blame_copy_blob *copy_blob;
+	const char *contents;
+	size_t contents_len;
+	int error;
+
+	if (blame_copy_cache_get(out, &blame->copy_cache, id) == 0)
+		return 0;
+
+	copy_blob = git__calloc(1, sizeof(blame_copy_blob));
+	GIT_ERROR_CHECK_ALLOC(copy_blob);
+
+	if ((error = git_blob_lookup(&copy_blob->blob, blame->repo, id)) < 0)
+		goto on_error;
+
+	contents = git_blob_rawcontent(copy_blob->blob);
+	contents_len = (size_t)git_blob_rawsize(copy_blob->blob);
+	copy_blob->line_count = count_lines(contents, contents_len);
+
+	if ((error = hash_lines(&copy_blob->line_hashes, contents, contents_len,
+			copy_blob->line_count, blame->options.flags)) < 0)
+		goto on_error;
+
+	qsort(copy_blob->line_hashes, copy_blob->line_count,
+		sizeof(uint64_t), line_hash_cmp);
+
+	if ((error = blame_copy_cache_put(&blame->copy_cache,
+			git_blob_id(copy_blob->blob), copy_blob)) < 0)
+		goto on_error;
+
+	blame->copy_cache_size += contents_len;
+	*out = copy_blob;
+	return 0;
+
+on_error:
+	copy_blob_free(copy_blob);
+	return error;
+}
+
+/*
+ * Whether the lines of a range that are anywhere in the source would be
+ * enough for a copy; if not, there's no need for a (much slower) diff.
+ */
+static bool may_have_copy(
+	const git_blame *blame,
+	const blame_range *range,
+	const blame_copy_blob *source)
+{
+	size_t end = range->final_start + range->count;
+	size_t score = 1, i;
+
+	for (i = range->final_start; i < end; i++) {
+		if (!bsearch(&blame->line_hashes[i], source->line_hashes,
+				source->line_count, sizeof(uint64_t), line_hash_cmp))
+			continue;
+
+		score += blame->alnum_counts[i + 1] - blame->alnum_counts[i];
+
+		if (score > blame->min_copy_score)
+			return true;
+	}
+
+	return false;
+}
+
 /* Find the best match for each range in any of the sources. */
 static int find_best_matches(
 	blame_match *matches,
@@ -1355,23 +1513,27 @@ static int find_best_matches(
 	const blame_copy_source *sources,
 	size_t source_count)
 {
-	git_blob *blob;
+	blame_copy_blob *copy_blob;
+	const blame_range *range;
 	size_t i, j;
-	int error = 0;
+	int error;
 
-	for (i = 0; i < source_count && !error; i++) {
-		if ((error = git_blob_lookup(&blob, blame->repo,
+	for (i = 0; i < source_count; i++) {
+		if ((error = load_copy_blob(&copy_blob, blame,
 				&sources[i].blob_id)) < 0)
 			return error;
 
-		for (j = 0; j < searching->range_count && !error; j++)
-			error = find_match(&matches[j], blame,
-				&searching->ranges[j], blob, i);
+		for (j = 0; j < searching->range_count; j++) {
+			range = &searching->ranges[j];
 
-		git_blob_free(blob);
+			if (may_have_copy(blame, range, copy_blob) &&
+			    (error = find_match(&matches[j], blame, range,
+					copy_blob->blob, i)) < 0)
+				return error;
+		}
 	}
 
-	return error;
+	return 0;
 }
 
 /* Find lines that were in another file in the parent. */
@@ -1392,6 +1554,9 @@ static int find_copies_in_parent(
 	size_t source_count = 0, i;
 	bool is_new_file, include_unmodified;
 	int error;
+
+	if (blame->copy_cache_size > COPY_CACHE_MAX_SIZE)
+		copy_cache_clear(blame);
 
 	is_new_file = !parent->path || strcmp(parent->path, path) != 0;
 
