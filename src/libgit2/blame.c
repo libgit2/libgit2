@@ -22,7 +22,9 @@
 #include "diff.h"
 #include "diff_tform.h"
 #include "futils.h"
+#include "odb.h"
 #include "pool.h"
+#include "tree.h"
 #include "util.h"
 
 GIT_HASHMAP_OID_FUNCTIONS(blame_suspect_map, GIT_HASHMAP_INLINE, blame_suspect *)
@@ -56,6 +58,7 @@ static void suspect_free(blame_suspect *s)
 	if (!s)
 		return;
 	git__free(s->path);
+	git__free(s->file.ids);
 	git__free(s->ranges);
 	git__free(s);
 }
@@ -302,6 +305,130 @@ static int commit_blob_bypath(
 	return git_blob_lookup(out, git_commit_owner(commit), &id);
 }
 
+static void path_ids_dispose(blame_path_ids *file)
+{
+	git__free(file->ids);
+	memset(file, 0, sizeof(*file));
+}
+
+/* Hand `src`'s ids to `dst`, leaving `src` empty. */
+static void path_ids_move(blame_path_ids *dst, blame_path_ids *src)
+{
+	path_ids_dispose(dst);
+	*dst = *src;
+	memset(src, 0, sizeof(*src));
+}
+
+/*
+ * Find the objects along `path` from the root tree `root_id`, without
+ * reading the file itself.  Directories and submodules are not files:
+ * GIT_ENOTFOUND.
+ *
+ * `ref`, if given, holds the objects along the same path in another
+ * commit (a child).  Once a tree is the same in both, everything below
+ * it is too, so it is copied rather than read.  This is what makes the
+ * common case cheap: a commit that did not touch the file usually did
+ * not touch most of the trees above it either.
+ */
+static int path_ids_load(
+	blame_path_ids       *out,
+	git_repository       *repo,
+	const git_oid        *root_id,
+	const char           *path,
+	const blame_path_ids *ref)
+{
+	git_odb *odb;
+	git_odb_object *obj = NULL;
+	git_filemode_t mode;
+	const char *name = path;
+	size_t components = 1, len, i;
+	int error = 0;
+
+	memset(out, 0, sizeof(*out));
+
+	if ((error = git_repository_odb__weakptr(&odb, repo)) < 0)
+		return error;
+
+	for (i = 0; path[i]; i++) {
+		if (path[i] == '/')
+			components++;
+	}
+
+	if (ref && ref->count != components + 1)
+		ref = NULL;
+
+	out->ids = git__mallocarray(components + 1, sizeof(git_oid));
+	GIT_ERROR_CHECK_ALLOC(out->ids);
+	out->count = components + 1;
+
+	git_oid_cpy(&out->ids[0], root_id);
+
+	for (i = 0; i < components; i++) {
+		bool last = (i + 1 == components);
+
+		if (ref && git_oid_equal(&out->ids[i], &ref->ids[i])) {
+			memcpy(&out->ids[i + 1], &ref->ids[i + 1],
+				(components - i) * sizeof(git_oid));
+			out->mode = ref->mode;
+			goto done;
+		}
+
+		len = strcspn(name, "/");
+
+		/*
+		 * We want one entry from each of a great many trees: find
+		 * it in the raw tree rather than parsing every entry.
+		 */
+		if ((error = git_odb_read(&obj, odb, &out->ids[i])) < 0)
+			goto done;
+
+		if (git_odb_object_type(obj) != GIT_OBJECT_TREE) {
+			git_error_set(GIT_ERROR_TREE,
+				"the object at '%.*s' is not a tree",
+				(int)(name - path), path);
+			error = GIT_EINVALID;
+			goto done;
+		}
+
+		error = git_tree__entry_byname_raw(&out->ids[i + 1], &mode,
+			git_odb_object_data(obj), git_odb_object_size(obj),
+			git_repository_oid_type(repo), name, len);
+
+		if (error == 0 && (last ?
+				(mode == GIT_FILEMODE_TREE || mode == GIT_FILEMODE_COMMIT) :
+				mode != GIT_FILEMODE_TREE))
+			error = GIT_ENOTFOUND;
+
+		if (error == GIT_ENOTFOUND) {
+			git_error_set(GIT_ERROR_TREE,
+				"the path '%s' is not a file in the tree", path);
+			goto done;
+		} else if (error < 0) {
+			goto done;
+		}
+
+		if (last)
+			out->mode = mode;
+
+		git_odb_object_free(obj);
+		obj = NULL;
+		name += len + 1;
+	}
+
+done:
+	git_odb_object_free(obj);
+
+	if (error < 0)
+		path_ids_dispose(out);
+
+	return error;
+}
+
+GIT_INLINE(const git_oid *) path_ids_blob(const blame_path_ids *file)
+{
+	return &file->ids[file->count - 1];
+}
+
 static size_t count_lines(const char *buf, size_t len)
 {
 	size_t count = 0, i;
@@ -545,6 +672,10 @@ static int push_suspect(git_blame *blame, blame_suspect *s)
 				return -1;
 			}
 		}
+
+		if (!existing->file.count)
+			path_ids_move(&existing->file, &s->file);
+
 		suspect_free(s);
 		return 0;
 	}
@@ -675,7 +806,7 @@ done:
 typedef struct {
 	git_commit *commit;
 	char       *path;     /* path in this parent; NULL if the file is not there */
-	git_oid     blob_id;  /* the file's blob; read only when it must be diffed */
+	blame_path_ids file;  /* the file there; its blob is read only to diff */
 } blame_parent;
 
 static void blame_parents_free(blame_parent *parents, size_t count)
@@ -688,42 +819,48 @@ static void blame_parents_free(blame_parent *parents, size_t count)
 	for (i = 0; i < count; i++) {
 		git_commit_free(parents[i].commit);
 		git__free(parents[i].path);
+		path_ids_dispose(&parents[i].file);
 	}
 
 	git__free(parents);
 }
 
 /*
- * Find the file at `path` in a parent.  It is only the same file if it is
- * the same kind of file: as in git, when a symlink becomes a regular file
- * (or the reverse) the file is new, even if the blob is identical.  A
- * change of the executable bit is an ordinary modification.
+ * Find the file at `path` in a parent; `child`, if given, is the same
+ * path in the child.  It is only the same file if it is the same kind
+ * of file: as in git, when a symlink becomes a regular file (or the
+ * reverse) the file is new, even if the blob is identical.  A change of
+ * the executable bit is an ordinary modification.
  */
 static int parent_file_bypath(
-	git_oid        *id_out,
-	git_commit     *parent,
-	const char     *path,
-	git_filemode_t  mode)
+	blame_path_ids       *out,
+	git_commit           *parent,
+	const char           *path,
+	git_filemode_t        mode,
+	const blame_path_ids *child)
 {
-	git_filemode_t parent_mode;
 	int error;
 
-	error = commit_file_bypath(id_out, &parent_mode, parent, path);
+	error = path_ids_load(out, git_commit_owner(parent),
+		git_commit_tree_id(parent), path, child);
 
-	if (error == GIT_ENOTFOUND)
+	if (error == GIT_ENOTFOUND) {
 		git_error_clear();
-	else if (error == 0 && GIT_MODE_TYPE(parent_mode) != GIT_MODE_TYPE(mode))
+	} else if (error == 0 &&
+	           GIT_MODE_TYPE(out->mode) != GIT_MODE_TYPE(mode)) {
+		path_ids_dispose(out);
 		error = GIT_ENOTFOUND;
+	}
 
 	return error;
 }
 
 static int resolve_parent(
-	blame_parent   *out,
-	git_commit     *commit,
-	unsigned int    idx,
-	const char     *path,
-	git_filemode_t  mode)
+	blame_parent         *out,
+	git_commit           *commit,
+	unsigned int          idx,
+	const char           *path,
+	const blame_path_ids *file)
 {
 	int error;
 
@@ -736,7 +873,8 @@ static int resolve_parent(
 	 * only looks for renames of files that were added), so only diff
 	 * the trees when it is missing.
 	 */
-	error = parent_file_bypath(&out->blob_id, out->commit, path, mode);
+	error = parent_file_bypath(&out->file, out->commit, path,
+		file->mode, file);
 
 	if (error == 0) {
 		out->path = git__strdup(path);
@@ -751,8 +889,8 @@ static int resolve_parent(
 			commit, path)) < 0 || !out->path)
 		return error;
 
-	if ((error = parent_file_bypath(&out->blob_id, out->commit,
-			out->path, mode)) == GIT_ENOTFOUND) {
+	if ((error = parent_file_bypath(&out->file, out->commit,
+			out->path, file->mode, NULL)) == GIT_ENOTFOUND) {
 		git__free(out->path);
 		out->path = NULL;
 		error = 0;
@@ -763,9 +901,9 @@ static int resolve_parent(
 
 /* Hand every one of the suspect's lines, unchanged, to a parent. */
 static int pass_all_to_parent(
-	git_blame          *blame,
-	blame_suspect      *suspect,
-	const blame_parent *parent)
+	git_blame     *blame,
+	blame_suspect *suspect,
+	blame_parent  *parent)
 {
 	blame_suspect *passed;
 	size_t i;
@@ -773,6 +911,8 @@ static int pass_all_to_parent(
 	passed = suspect_alloc(git_commit_id(parent->commit),
 		git_commit_time(parent->commit), parent->path);
 	GIT_ERROR_CHECK_ALLOC(passed);
+
+	path_ids_move(&passed->file, &parent->file);
 
 	for (i = 0; i < suspect->range_count; i++) {
 		const blame_range *r = &suspect->ranges[i];
@@ -801,8 +941,6 @@ static int process_suspect(git_blame *blame, blame_suspect *suspect)
 	git_commit    *commit  = NULL;
 	git_blob      *blob    = NULL;
 	git_blob      *parent_blob = NULL;
-	git_oid        blob_id;
-	git_filemode_t mode;
 	blame_parent  *parents = NULL;
 	blame_suspect *passed  = NULL;
 	blame_suspect  remaining = {0}, next = {0};
@@ -829,8 +967,10 @@ static int process_suspect(git_blame *blame, blame_suspect *suspect)
 		goto done;
 	}
 
-	if ((error = commit_file_bypath(&blob_id, &mode, commit,
-			suspect->path)) < 0)
+	/* Known already if a child passed us lines, otherwise look it up. */
+	if (!suspect->file.count &&
+	    (error = path_ids_load(&suspect->file, blame->repo,
+			git_commit_tree_id(commit), suspect->path, NULL)) < 0)
 		goto done;
 
 	parents = git__calloc(nparents, sizeof(blame_parent));
@@ -841,20 +981,22 @@ static int process_suspect(git_blame *blame, blame_suspect *suspect)
 
 	for (pi = 0; pi < nparents; pi++) {
 		if ((error = resolve_parent(&parents[pi], commit, pi,
-				suspect->path, mode)) < 0)
+				suspect->path, &suspect->file)) < 0)
 			goto done;
 	}
 
 	for (pi = 0; pi < nparents; pi++) {
 		if (parents[pi].path &&
-		    git_oid_equal(&parents[pi].blob_id, &blob_id)) {
+		    git_oid_equal(path_ids_blob(&parents[pi].file),
+				path_ids_blob(&suspect->file))) {
 			error = pass_all_to_parent(blame, suspect, &parents[pi]);
 			goto done;
 		}
 	}
 
 	/* Some parent has changes: we need the contents now. */
-	if ((error = git_blob_lookup(&blob, blame->repo, &blob_id)) < 0)
+	if ((error = git_blob_lookup(&blob, blame->repo,
+			path_ids_blob(&suspect->file))) < 0)
 		goto done;
 
 	line_count = count_lines(git_blob_rawcontent(blob),
@@ -871,7 +1013,7 @@ static int process_suspect(git_blame *blame, blame_suspect *suspect)
 			continue;
 
 		if ((error = git_blob_lookup(&parent_blob, blame->repo,
-				&parents[pi].blob_id)) < 0 ||
+				path_ids_blob(&parents[pi].file))) < 0 ||
 		    (error = build_line_mapping(&mapping, parent_blob, blob,
 				line_count, blame->options.flags)) < 0)
 			goto done;
@@ -885,6 +1027,8 @@ static int process_suspect(git_blame *blame, blame_suspect *suspect)
 			error = -1;
 			goto done;
 		}
+
+		path_ids_move(&passed->file, &parents[pi].file);
 
 		for (ri = 0; ri < remaining.range_count; ri++) {
 			const blame_range *r = &remaining.ranges[ri];

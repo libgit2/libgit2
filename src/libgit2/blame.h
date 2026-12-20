@@ -30,6 +30,18 @@ typedef struct {
 } blame_range;
 
 /*
+ * The objects along a file's path at one commit: ids[0] is the root
+ * tree and ids[i] the object at the i-th component of the path, so the
+ * last is the file's blob.  Comparing these from the top down finds an
+ * unchanged file without reading any tree below the first one shared.
+ */
+typedef struct {
+	git_oid        *ids;
+	size_t          count;  /* path components + 1; 0 until looked up */
+	git_filemode_t  mode;   /* the file's mode */
+} blame_path_ids;
+
+/*
  * One item on the work queue: a commit, the path of the file at that
  * commit (tracking renames), and the set of line ranges we think this
  * commit may be responsible for.
@@ -38,6 +50,8 @@ typedef struct {
 	git_oid  commit_id;
 	int64_t  commit_time;  /* for priority-queue ordering */
 	char    *path;
+
+	blame_path_ids file;   /* the file at this commit, if already known */
 
 	blame_range *ranges;
 	size_t       range_count;
