@@ -22,4 +22,11 @@ extern void git_diff_find_similar__hashsig_free(void *sig, void *payload);
 extern int git_diff_find_similar__calc_similarity(
 	int *score, void *siga, void *sigb, void *payload);
 
+extern int git_diff__find_similar_source(
+	size_t *src_idx,
+	uint16_t *similarity,
+	git_diff *diff,
+	const char *path,
+	const git_diff_find_options *opts);
+
 #endif
