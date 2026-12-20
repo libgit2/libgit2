@@ -26,6 +26,22 @@ void blame_commit_file(
 		const git_oid *parent_ids,
 		size_t parent_count);
 
+typedef struct {
+	const char *path;
+	const char *content;
+	git_filemode_t mode;  /* 0 for a regular file */
+} blame_file;
+
+/* A commit whose tree has just these files (at the top level). */
+void blame_commit_files(
+		git_oid *out,
+		git_repository *repo,
+		const blame_file *files,
+		size_t file_count,
+		int64_t time,
+		const git_oid *parent_ids,
+		size_t parent_count);
+
 /* As blame_commit_file, with the one file at `path` instead of "f". */
 void blame_commit_path(
 		git_oid *out,

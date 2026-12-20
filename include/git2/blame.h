@@ -35,32 +35,28 @@ typedef enum {
 
 	/**
 	 * Track lines that have moved within a file (like `git blame -M`).
-	 *
-	 * This is not yet implemented and reserved for future use.
 	 */
 	GIT_BLAME_TRACK_COPIES_SAME_FILE = (1<<0),
 
 	/**
 	 * Track lines that have moved across files in the same commit
-	 * (like `git blame -C`).
-	 *
-	 * This is not yet implemented and reserved for future use.
+	 * (like `git blame -C`): lines copied from files that the commit
+	 * modified or deleted.  Implies SAME_FILE.
 	 */
 	GIT_BLAME_TRACK_COPIES_SAME_COMMIT_MOVES = (1<<1),
 
 	/**
 	 * Track lines that have been copied from another file that exists
-	 * in the same commit (like `git blame -CC`).  Implies SAME_FILE.
-	 *
-	 * This is not yet implemented and reserved for future use.
+	 * in the same commit (like `git blame -CC`): as SAME_COMMIT_MOVES,
+	 * and in the commit that created the file, lines copied from any
+	 * file.  Implies SAME_COMMIT_MOVES.
 	 */
 	GIT_BLAME_TRACK_COPIES_SAME_COMMIT_COPIES = (1<<2),
 
 	/**
 	 * Track lines that have been copied from another file that exists in
-	 * *any* commit (like `git blame -CCC`).  Implies SAME_COMMIT_COPIES.
-	 *
-	 * This is not yet implemented and reserved for future use.
+	 * *any* commit (like `git blame -CCC`): lines copied from any file,
+	 * in every commit.  Implies SAME_COMMIT_COPIES.
 	 */
 	GIT_BLAME_TRACK_COPIES_ANY_COMMIT_COPIES = (1<<3),
 
@@ -100,9 +96,10 @@ typedef struct git_blame_options {
 
 	/**
 	 * The lower bound on the number of alphanumeric characters that
-	 * must be detected as moving/copying within a file for it to
-	 * associate those lines with the parent commit. The default value
-	 * is 20.
+	 * must be detected as moving within a file for it to associate
+	 * those lines with the parent commit, as `git blame -M<num>`.  The
+	 * default (0) is git's: 20.  Lines copied from other files have
+	 * their own bound, `min_copy_characters`.
 	 *
 	 * This value only takes effect if any of the `GIT_BLAME_TRACK_COPIES_*`
 	 * flags are specified.
@@ -129,6 +126,18 @@ typedef struct git_blame_options {
 	 * The default is the last line of the file.
 	 */
 	size_t max_line;
+
+	/**
+	 * The lower bound on the number of alphanumeric characters that
+	 * must be detected as copied from another file for it to associate
+	 * those lines with that file, as `git blame -C<num>`.  The default
+	 * (0) is git's: 40.
+	 *
+	 * This value only takes effect if one of the
+	 * `GIT_BLAME_TRACK_COPIES_SAME_COMMIT_*` or
+	 * `GIT_BLAME_TRACK_COPIES_ANY_COMMIT_COPIES` flags is specified.
+	 */
+	uint16_t min_copy_characters;
 } git_blame_options;
 
 /** Current version for the `git_blame_options` structure */
@@ -185,9 +194,10 @@ typedef struct git_blame_hunk {
 	git_signature *final_committer;
 
 	/**
-	 * The OID of the commit where this hunk was found.
-	 * This will usually be the same as `final_commit_id`, except when
-	 * `GIT_BLAME_TRACK_COPIES_ANY_COMMIT_COPIES` has been specified.
+	 * The OID of the commit where this hunk was found.  This is always
+	 * the same as `final_commit_id`: lines moved or copied from another
+	 * file are blamed on the commit that last changed them there, and
+	 * `orig_path` names that file.
 	 */
 	git_oid orig_commit_id;
 

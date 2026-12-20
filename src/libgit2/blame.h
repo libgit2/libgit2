@@ -93,6 +93,17 @@ struct git_blame {
 	size_t        *line_lens;
 	size_t         line_count;
 
+	/*
+	 * Move and copy detection (git's -M and -C): which searches to do,
+	 * the score a match must beat in each, and the number of
+	 * alphanumeric characters before each final line, so that the
+	 * score of any run of lines is a subtraction.
+	 */
+	unsigned int   copy_opts;   /* BLAME_MOVE, BLAME_COPY, ... */
+	uint32_t       move_score;
+	uint32_t       copy_score;
+	uint32_t      *alnum;       /* line_count + 1 entries */
+
 	/* Scoreboard: one slot per final-file line (NULL = unattributed) */
 	blame_line_attr  *attribution;
 	size_t            remaining;   /* number of unattributed lines */

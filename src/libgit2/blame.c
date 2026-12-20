@@ -102,6 +102,69 @@ static int suspect_add_range(
 	return 0;
 }
 
+/* Append a range as it is: unlike suspect_add_range, never coalesce. */
+static int ranges_append(blame_suspect *s, const blame_range *r)
+{
+	if (s->range_count >= s->range_alloc) {
+		size_t new_alloc = s->range_alloc ? s->range_alloc * 2 : 8;
+		blame_range *new_ranges = git__reallocarray(
+			s->ranges, new_alloc, sizeof(blame_range));
+		GIT_ERROR_CHECK_ALLOC(new_ranges);
+		s->ranges = new_ranges;
+		s->range_alloc = new_alloc;
+	}
+
+	s->ranges[s->range_count++] = *r;
+	return 0;
+}
+
+static void ranges_clear(blame_suspect *s)
+{
+	git__free(s->ranges);
+	s->ranges = NULL;
+	s->range_count = s->range_alloc = 0;
+}
+
+/* Move the ranges of `src` to `dst` (which must be empty). */
+static void ranges_take(blame_suspect *dst, blame_suspect *src)
+{
+	dst->ranges = src->ranges;
+	dst->range_count = src->range_count;
+	dst->range_alloc = src->range_alloc;
+	src->ranges = NULL;
+	src->range_count = src->range_alloc = 0;
+}
+
+/*
+ * Add one line to `s`, extending the last range if it was added since
+ * `mark` (the range count before) and the line follows on from it.
+ *
+ * This keeps ranges that arrived separately apart, as git keeps its
+ * blame entries apart until the end: it makes no difference to which
+ * commit a line is blamed on, but it does to looking for moves and
+ * copies, which looks for the best match of each range in turn.
+ */
+static int range_add_line(
+	blame_suspect *s,
+	size_t         mark,
+	uint32_t       suspect_line,
+	uint32_t       final_line)
+{
+	blame_range r = { suspect_line, final_line, 1 };
+
+	if (s->range_count > mark) {
+		blame_range *last = &s->ranges[s->range_count - 1];
+
+		if (last->suspect_start + last->count == suspect_line &&
+		    last->final_start + last->count == final_line) {
+			last->count++;
+			return 0;
+		}
+	}
+
+	return ranges_append(s, &r);
+}
+
 /*
  * Priority-queue comparator.  git_pqueue pops the smallest element, so
  * order newer commits first to visit children before their parents.
@@ -182,6 +245,7 @@ void git_blame_free(git_blame *blame)
 	git__free(blame->attribution);
 	git__free(blame->line_ptrs);
 	git__free(blame->line_lens);
+	git__free(blame->alnum);
 	git_blob_free(blame->final_blob);
 
 	/* Drain the priority queue */
@@ -664,10 +728,7 @@ static int push_suspect(git_blame *blame, blame_suspect *s)
 
 	if (queued && strcmp(existing->path, s->path) == 0) {
 		for (i = 0; i < s->range_count; i++) {
-			if (suspect_add_range(existing,
-			                      s->ranges[i].suspect_start,
-			                      s->ranges[i].final_start,
-			                      s->ranges[i].count) < 0) {
+			if (ranges_append(existing, &s->ranges[i]) < 0) {
 				suspect_free(s);
 				return -1;
 			}
@@ -820,6 +881,8 @@ typedef struct {
 	git_commit *commit;
 	char       *path;     /* path in this parent; NULL if the file is not there */
 	blame_path_ids file;  /* the file there; its blob is read only to diff */
+	git_blob   *blob;     /* kept to look for moves in, if asked to */
+	bool        dup;      /* same blob as an earlier parent: not used */
 } blame_parent;
 
 static void blame_parents_free(blame_parent *parents, size_t count)
@@ -833,6 +896,7 @@ static void blame_parents_free(blame_parent *parents, size_t count)
 		git_commit_free(parents[i].commit);
 		git__free(parents[i].path);
 		path_ids_dispose(&parents[i].file);
+		git_blob_free(parents[i].blob);
 	}
 
 	git__free(parents);
@@ -917,6 +981,27 @@ static int resolve_parent_rename(
 	return error;
 }
 
+/*
+ * A parent with the same version of the file as an earlier parent can
+ * take no line the earlier one did not: as git does, don't use it.
+ */
+static void drop_if_dup(blame_parent *parents, unsigned int pi)
+{
+	unsigned int j;
+
+	for (j = 0; j < pi; j++) {
+		if (parents[j].path && git_oid_equal(
+				path_ids_blob(&parents[j].file),
+				path_ids_blob(&parents[pi].file))) {
+			git__free(parents[pi].path);
+			parents[pi].path = NULL;
+			path_ids_dispose(&parents[pi].file);
+			parents[pi].dup = true;
+			return;
+		}
+	}
+}
+
 /* Hand every one of the suspect's lines, unchanged, to a parent. */
 static int pass_all_to_parent(
 	git_blame     *blame,
@@ -937,16 +1022,536 @@ static int pass_all_to_parent(
 	suspect->blob = NULL;
 
 	for (i = 0; i < suspect->range_count; i++) {
-		const blame_range *r = &suspect->ranges[i];
-
-		if (suspect_add_range(passed, r->suspect_start,
-				r->final_start, r->count) < 0) {
+		if (ranges_append(passed, &suspect->ranges[i]) < 0) {
 			suspect_free(passed);
 			return -1;
 		}
 	}
 
 	return push_suspect(blame, passed);
+}
+
+/* -------------------------------------------------------------------------
+ * Moves and copies (git's -M and -C)
+ *
+ * After each parent has taken the lines its diff shows it had, the
+ * lines still blamed on this commit may have come from elsewhere: moved
+ * within the file (-M), or copied from another file (-C).  For each run
+ * of such lines, look for the best contiguous match in a candidate
+ * file; if it is substantial enough, that file takes the matched lines
+ * and the lines before and after it are tried again.
+ *
+ * This follows git's blame closely, so that it finds what git finds:
+ * the candidates, the order they are tried in, how matches are scored
+ * and what score they must beat.
+ * ---------------------------------------------------------------------- */
+
+#define BLAME_MOVE          (1u << 0)  /* -M */
+#define BLAME_COPY          (1u << 1)  /* -C */
+#define BLAME_COPY_HARDER   (1u << 2)  /* -C -C */
+#define BLAME_COPY_HARDEST  (1u << 3)  /* -C -C -C */
+
+#define BLAME_DEFAULT_MOVE_SCORE 20
+#define BLAME_DEFAULT_COPY_SCORE 40
+
+static unsigned int blame_copy_opts(uint32_t flags)
+{
+	unsigned int opts = 0;
+
+	if (flags & GIT_BLAME_TRACK_COPIES_SAME_FILE)
+		opts |= BLAME_MOVE;
+	if (flags & GIT_BLAME_TRACK_COPIES_SAME_COMMIT_MOVES)
+		opts |= BLAME_MOVE | BLAME_COPY;
+	if (flags & GIT_BLAME_TRACK_COPIES_SAME_COMMIT_COPIES)
+		opts |= BLAME_MOVE | BLAME_COPY | BLAME_COPY_HARDER;
+	if (flags & GIT_BLAME_TRACK_COPIES_ANY_COMMIT_COPIES)
+		opts |= BLAME_MOVE | BLAME_COPY | BLAME_COPY_HARDER |
+		        BLAME_COPY_HARDEST;
+
+	return opts;
+}
+
+GIT_INLINE(bool) blame_isalnum(unsigned char c)
+{
+	return (c >= '0' && c <= '9') ||
+	       ((c | 0x20) >= 'a' && (c | 0x20) <= 'z');
+}
+
+static int copy_detection_init(git_blame *blame)
+{
+	size_t i, j;
+
+	blame->copy_opts = blame_copy_opts(blame->options.flags);
+
+	if (!blame->copy_opts)
+		return 0;
+
+	/* As git's -M<num> and -C<num>; unset, git's defaults. */
+	blame->move_score = blame->options.min_match_characters ?
+		blame->options.min_match_characters : BLAME_DEFAULT_MOVE_SCORE;
+	blame->copy_score = blame->options.min_copy_characters ?
+		blame->options.min_copy_characters : BLAME_DEFAULT_COPY_SCORE;
+
+	blame->alnum = git__calloc(blame->line_count + 1, sizeof(uint32_t));
+	GIT_ERROR_CHECK_ALLOC(blame->alnum);
+
+	for (i = 0; i < blame->line_count; i++) {
+		uint32_t n = 0;
+
+		for (j = 0; j < blame->line_lens[i]; j++)
+			n += blame_isalnum((unsigned char)blame->line_ptrs[i][j]);
+
+		blame->alnum[i + 1] = blame->alnum[i] + n;
+	}
+
+	return 0;
+}
+
+/* How substantial some final lines are: git's blame_entry_score. */
+GIT_INLINE(uint32_t) range_score(
+	const git_blame *blame, uint32_t final_start, uint32_t count)
+{
+	return 1 + blame->alnum[final_start + count] - blame->alnum[final_start];
+}
+
+/*
+ * Set aside the ranges too small to be worth looking for (as git's
+ * filter_small): they stay with this commit.
+ */
+static int filter_small(
+	git_blame     *blame,
+	blame_suspect *ranges,
+	blame_suspect *toosmall,
+	uint32_t       min_score)
+{
+	blame_suspect keep = {0};
+	size_t i;
+	int error = 0;
+
+	for (i = 0; i < ranges->range_count && !error; i++) {
+		const blame_range *r = &ranges->ranges[i];
+
+		error = ranges_append(
+			range_score(blame, r->final_start, r->count) <= min_score ?
+			toosmall : &keep, r);
+	}
+
+	ranges_clear(ranges);
+	ranges_take(ranges, &keep);
+	return error;
+}
+
+/* The best match for a range in a source: which lines, and from where. */
+typedef struct {
+	uint32_t start;         /* first line matched, within the range */
+	uint32_t count;         /* lines matched; 0 for no match */
+	uint32_t source_start;  /* the first of them in the source */
+	uint32_t score;
+	size_t   source;        /* which source (for copies) */
+} blame_match;
+
+/*
+ * Diff the source against just the lines of `r` (from the final file)
+ * and keep the best contiguous run of matching lines in `best`.  A run
+ * at least as good as `best` replaces it, so of equally good runs the
+ * last one found wins, as in git.
+ */
+static int find_match_in_buf(
+	blame_match       *best,
+	git_blame         *blame,
+	const blame_range *r,
+	const char        *src,
+	size_t             src_len,
+	size_t             source)
+{
+	mapping_state st;
+	const char *text = blame->line_ptrs[r->final_start];
+	uint32_t last = r->final_start + r->count - 1;
+	size_t text_len = (size_t)(blame->line_ptrs[last] +
+		blame->line_lens[last] - text);
+	uint32_t i = 0, j;
+	int error;
+
+	if ((error = mapping_init(&st, r->count)) < 0)
+		return error;
+
+	if ((error = diff_into_mapping(&st, src, src_len, text, text_len,
+			blame->options.flags)) < 0)
+		goto done;
+
+	while (i < r->count) {
+		uint32_t score;
+
+		if (st.mapping[i] < 0) {
+			i++;
+			continue;
+		}
+
+		for (j = i; j + 1 < r->count &&
+		            st.mapping[j + 1] == st.mapping[j] + 1; j++)
+			;
+
+		score = range_score(blame, r->final_start + i, j - i + 1);
+
+		if (!best->count || score >= best->score) {
+			best->start = i;
+			best->count = j - i + 1;
+			best->source_start = (uint32_t)st.mapping[i];
+			best->score = score;
+			best->source = source;
+		}
+
+		i = j + 1;
+	}
+
+done:
+	git__free(st.mapping);
+	return error;
+}
+
+/*
+ * Give the matched lines of `r` to `to`, and put the lines before and
+ * after them in `retry`, to be looked for again (as git's split_blame).
+ */
+static int split_range(
+	blame_suspect     *to,
+	blame_suspect     *retry,
+	const blame_range *r,
+	const blame_match *m)
+{
+	blame_range before = { r->suspect_start, r->final_start, m->start };
+	blame_range matched = { m->source_start, r->final_start + m->start,
+		m->count };
+	uint32_t end = m->start + m->count;
+	blame_range after = { r->suspect_start + end, r->final_start + end,
+		r->count - end };
+	int error = 0;
+
+	if (before.count)
+		error = ranges_append(retry, &before);
+	if (!error)
+		error = ranges_append(to, &matched);
+	if (!error && after.count)
+		error = ranges_append(retry, &after);
+
+	return error;
+}
+
+/*
+ * Lines moved within the file: look for each range in the parent's
+ * version of it (git's find_move_in_parent).
+ */
+static int find_moves_in_parent(
+	git_blame     *blame,
+	blame_suspect *remaining,
+	blame_suspect *toosmall,
+	blame_suspect *to,
+	git_blob      *parent_blob)
+{
+	blame_suspect unblamed = {0}, leftover = {0};
+	size_t i;
+	int error = 0;
+
+	ranges_take(&unblamed, remaining);
+
+	while (unblamed.range_count > 0) {
+		blame_suspect retry = {0};
+
+		for (i = 0; i < unblamed.range_count && !error; i++) {
+			const blame_range *r = &unblamed.ranges[i];
+			blame_match m = {0};
+
+			if ((error = find_match_in_buf(&m, blame, r,
+					git_blob_rawcontent(parent_blob),
+					(size_t)git_blob_rawsize(parent_blob), 0)) < 0)
+				break;
+
+			if (m.count && m.score > blame->move_score)
+				error = split_range(to, &retry, r, &m);
+			else
+				error = ranges_append(&leftover, r);
+		}
+
+		ranges_clear(&unblamed);
+		ranges_take(&unblamed, &retry);
+
+		if (!error)
+			error = filter_small(blame, &unblamed, toosmall,
+				blame->move_score);
+
+		if (error < 0)
+			break;
+	}
+
+	ranges_clear(&unblamed);
+	ranges_take(remaining, &leftover);
+	return error;
+}
+
+/* A file in the parent that lines may have been copied from. */
+typedef struct {
+	const char    *path;     /* in the diff; valid while it is */
+	git_oid        id;
+	blame_suspect *to;       /* lines found there, once there are any */
+} copy_source;
+
+/*
+ * Which files of the parent to look in (as git's find_copy_in_parent):
+ * those the commit modified or deleted, or with `harder`, every file.
+ * Not the file itself, whose moves were looked for already, nor
+ * submodules.
+ */
+static int copy_sources(
+	git_diff     **diff_out,
+	copy_source  **sources_out,
+	size_t        *count_out,
+	git_commit    *parent,
+	git_commit    *commit,
+	const char    *own_path,
+	bool           harder)
+{
+	git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
+	git_tree *parent_tree = NULL, *commit_tree = NULL;
+	copy_source *sources = NULL;
+	size_t count = 0, i;
+	int error;
+
+	*diff_out = NULL;
+	*sources_out = NULL;
+	*count_out = 0;
+
+	if (harder)
+		opts.flags |= GIT_DIFF_INCLUDE_UNMODIFIED;
+
+	if ((error = git_commit_tree(&parent_tree, parent)) < 0 ||
+	    (error = git_commit_tree(&commit_tree, commit)) < 0 ||
+	    (error = git_diff_tree_to_tree(diff_out, git_commit_owner(commit),
+			parent_tree, commit_tree, &opts)) < 0)
+		goto done;
+
+	sources = git__calloc(git_diff_num_deltas(*diff_out) + 1,
+		sizeof(copy_source));
+	if (!sources) {
+		error = -1;
+		goto done;
+	}
+
+	for (i = 0; i < git_diff_num_deltas(*diff_out); i++) {
+		const git_diff_delta *d = git_diff_get_delta(*diff_out, i);
+
+		if (d->status == GIT_DELTA_ADDED ||
+		    d->status == GIT_DELTA_UNTRACKED ||
+		    !GIT_MODE_ISBLOB(d->old_file.mode) ||
+		    (own_path && strcmp(d->old_file.path, own_path) == 0))
+			continue;
+
+		sources[count].path = d->old_file.path;
+		git_oid_cpy(&sources[count].id, &d->old_file.id);
+		count++;
+	}
+
+	*sources_out = sources;
+	*count_out = count;
+	sources = NULL;
+
+done:
+	git__free(sources);
+	git_tree_free(parent_tree);
+	git_tree_free(commit_tree);
+	return error;
+}
+
+/*
+ * Lines copied from other files in the parent: for each range, the
+ * best match in any of them (git's find_copy_in_parent).  `own_path`
+ * is the file in this parent, if it has it.
+ */
+static int find_copies_in_parent(
+	git_blame     *blame,
+	blame_suspect *remaining,
+	blame_suspect *toosmall,
+	git_commit    *commit,
+	git_commit    *parent,
+	const char    *path,
+	const char    *own_path)
+{
+	git_diff *diff = NULL;
+	git_blob *blob = NULL;
+	copy_source *sources = NULL;
+	blame_match *best = NULL;
+	blame_suspect unblamed = {0}, leftover = {0};
+	size_t source_count = 0, i, j;
+	bool harder;
+	int error;
+
+	harder = (blame->copy_opts & BLAME_COPY_HARDEST) ||
+	         ((blame->copy_opts & BLAME_COPY_HARDER) &&
+	          (!own_path || strcmp(path, own_path) != 0));
+
+	if ((error = copy_sources(&diff, &sources, &source_count,
+			parent, commit, own_path, harder)) < 0)
+		goto done;
+
+	ranges_take(&unblamed, remaining);
+
+	while (unblamed.range_count > 0 && source_count > 0) {
+		blame_suspect retry = {0};
+
+		best = git__calloc(unblamed.range_count, sizeof(blame_match));
+		if (!best) {
+			error = -1;
+			goto done;
+		}
+
+		for (i = 0; i < source_count; i++) {
+			if ((error = git_blob_lookup(&blob, blame->repo,
+					&sources[i].id)) < 0)
+				goto done;
+
+			for (j = 0; j < unblamed.range_count; j++) {
+				if ((error = find_match_in_buf(&best[j], blame,
+						&unblamed.ranges[j],
+						git_blob_rawcontent(blob),
+						(size_t)git_blob_rawsize(blob), i)) < 0)
+					goto done;
+			}
+
+			git_blob_free(blob);
+			blob = NULL;
+		}
+
+		for (j = 0; j < unblamed.range_count && !error; j++) {
+			const blame_range *r = &unblamed.ranges[j];
+			copy_source *src = &sources[best[j].source];
+
+			if (!best[j].count || best[j].score <= blame->copy_score) {
+				error = ranges_append(&leftover, r);
+				continue;
+			}
+
+			if (!src->to && !(src->to = suspect_alloc(
+					git_commit_id(parent),
+					git_commit_time(parent), src->path))) {
+				error = -1;
+				break;
+			}
+
+			error = split_range(src->to, &retry, r, &best[j]);
+		}
+
+		git__free(best);
+		best = NULL;
+
+		ranges_clear(&unblamed);
+		ranges_take(&unblamed, &retry);
+
+		if (error < 0 ||
+		    (error = filter_small(blame, &unblamed, toosmall,
+				blame->copy_score)) < 0)
+			goto done;
+	}
+
+	/* Hand the lines found to the files they came from. */
+	for (i = 0; i < source_count; i++) {
+		if (!sources[i].to)
+			continue;
+
+		error = push_suspect(blame, sources[i].to);
+		sources[i].to = NULL;
+
+		if (error < 0)
+			goto done;
+	}
+
+done:
+	/* Whatever was not found stays here. */
+	for (i = 0; i < unblamed.range_count && error >= 0; i++)
+		error = ranges_append(&leftover, &unblamed.ranges[i]);
+
+	ranges_clear(remaining);
+	ranges_take(remaining, &leftover);
+
+	for (i = 0; sources && i < source_count; i++)
+		suspect_free(sources[i].to);
+
+	ranges_clear(&unblamed);
+	git__free(best);
+	git__free(sources);
+	git_blob_free(blob);
+	git_diff_free(diff);
+	return error;
+}
+
+/*
+ * The lines still blamed on `commit` after the parents' diffs: look for
+ * them moved within the file, then copied from other files, as asked.
+ * Whatever is not found (including ranges too small to look for) stays
+ * in `remaining`, for this commit.
+ */
+static int find_moves_and_copies(
+	git_blame     *blame,
+	blame_suspect *remaining,
+	git_commit    *commit,
+	const char    *path,
+	blame_parent  *parents,
+	unsigned int   nparents)
+{
+	blame_suspect toosmall = {0};
+	unsigned int pi;
+	size_t i;
+	int error = 0;
+
+	if (blame->copy_opts & BLAME_MOVE) {
+		if ((error = filter_small(blame, remaining, &toosmall,
+				blame->move_score)) < 0)
+			goto done;
+
+		for (pi = 0; pi < nparents && remaining->range_count > 0; pi++) {
+			blame_suspect *to;
+
+			if (!parents[pi].path || !parents[pi].blob)
+				continue;
+
+			if (!(to = suspect_alloc(git_commit_id(parents[pi].commit),
+					git_commit_time(parents[pi].commit),
+					parents[pi].path))) {
+				error = -1;
+				goto done;
+			}
+
+			if ((error = find_moves_in_parent(blame, remaining,
+					&toosmall, to, parents[pi].blob)) < 0 ||
+			    (error = push_suspect(blame, to)) < 0)
+				goto done;
+		}
+	}
+
+	if (blame->copy_opts & BLAME_COPY) {
+		if (blame->copy_score > blame->move_score) {
+			error = filter_small(blame, remaining, &toosmall,
+				blame->copy_score);
+		} else if (blame->copy_score < blame->move_score) {
+			for (i = 0; i < toosmall.range_count && !error; i++)
+				error = ranges_append(remaining, &toosmall.ranges[i]);
+			ranges_clear(&toosmall);
+
+			if (!error)
+				error = filter_small(blame, remaining, &toosmall,
+					blame->copy_score);
+		}
+
+		for (pi = 0; pi < nparents && remaining->range_count > 0 &&
+		             !error; pi++)
+			error = find_copies_in_parent(blame, remaining, &toosmall,
+				commit, parents[pi].commit, path, parents[pi].path);
+	}
+
+done:
+	for (i = 0; i < toosmall.range_count && error >= 0; i++)
+		error = ranges_append(remaining, &toosmall.ranges[i]);
+
+	ranges_clear(&toosmall);
+	return error;
 }
 
 /* -------------------------------------------------------------------------
@@ -1021,10 +1626,13 @@ static int process_suspect(git_blame *blame, blame_suspect *suspect)
 			error = pass_all_to_parent(blame, suspect, &parents[pi]);
 			goto done;
 		}
+
+		if (parents[pi].path)
+			drop_if_dup(parents, pi);
 	}
 
 	for (pi = 0; pi < nparents; pi++) {
-		if (parents[pi].path)
+		if (parents[pi].path || parents[pi].dup)
 			continue;
 
 		if ((error = resolve_parent_rename(&parents[pi], commit,
@@ -1037,6 +1645,9 @@ static int process_suspect(git_blame *blame, blame_suspect *suspect)
 			error = pass_all_to_parent(blame, suspect, &parents[pi]);
 			goto done;
 		}
+
+		if (parents[pi].path)
+			drop_if_dup(parents, pi);
 	}
 
 	/*
@@ -1079,6 +1690,11 @@ static int process_suspect(git_blame *blame, blame_suspect *suspect)
 			goto done;
 		}
 
+		/* Moves are looked for in this version of the file, too. */
+		if ((blame->copy_opts & BLAME_MOVE) &&
+		    (error = git_blob_dup(&parents[pi].blob, parent_blob)) < 0)
+			goto done;
+
 		/* The parent will need these again when it is processed. */
 		path_ids_move(&passed->file, &parents[pi].file);
 		passed->blob = parent_blob;
@@ -1086,17 +1702,21 @@ static int process_suspect(git_blame *blame, blame_suspect *suspect)
 
 		for (ri = 0; ri < remaining.range_count; ri++) {
 			const blame_range *r = &remaining.ranges[ri];
+			size_t passed_mark = passed->range_count;
+			size_t next_mark = next.range_count;
 			uint32_t j;
 
+			/* Split each range where the diff does, as git does. */
 			for (j = 0; j < r->count; j++) {
 				uint32_t sl = r->suspect_start + j;
 				uint32_t fl = r->final_start   + j;
 				int32_t  pl = (sl < line_count) ? mapping[sl] : -1;
 
 				if (pl >= 0)
-					error = suspect_add_range(passed, (uint32_t)pl, fl, 1);
+					error = range_add_line(passed, passed_mark,
+						(uint32_t)pl, fl);
 				else
-					error = suspect_add_range(&next, sl, fl, 1);
+					error = range_add_line(&next, next_mark, sl, fl);
 
 				if (error < 0)
 					goto done;
@@ -1117,6 +1737,11 @@ static int process_suspect(git_blame *blame, blame_suspect *suspect)
 		remaining.range_alloc = next.range_alloc;
 		memset(&next, 0, sizeof(next));
 	}
+
+	if (blame->copy_opts && remaining.range_count > 0 &&
+	    (error = find_moves_and_copies(blame, &remaining, commit,
+			suspect->path, parents, nparents)) < 0)
+		goto done;
 
 	error = attribute_ranges(blame, &suspect->commit_id, suspect->path,
 		remaining.ranges, remaining.range_count, false);
@@ -1195,6 +1820,11 @@ static int fill_signature(
 	return git_signature_dup(out, sig);
 }
 
+GIT_INLINE(bool) same_path(const char *a, const char *b)
+{
+	return a == b || (a && b && strcmp(a, b) == 0);
+}
+
 static int collect_hunks(git_blame *blame)
 {
 	/* Honour min_line / max_line: only emit hunks for the requested range */
@@ -1216,14 +1846,17 @@ static int collect_hunks(git_blame *blame)
 
 		/*
 		 * Extend the hunk while consecutive lines share the same commit
-		 * and have consecutive orig_line numbers.  A gap in orig_line
-		 * means lines were deleted between them in the original file, so
-		 * they belong to separate hunks even with the same commit.
+		 * and file and have consecutive orig_line numbers.  A gap in
+		 * orig_line means lines were deleted between them in the original
+		 * file, so they belong to separate hunks even with the same
+		 * commit; and with copy detection, one commit can be blamed for
+		 * neighbouring lines that came from different files.
 		 */
 		run = 1;
 		while (i + run < last &&
 		       git_oid_equal(&blame->attribution[i + run].commit_id,
 		                     &attr->commit_id) &&
+		       same_path(blame->attribution[i + run].path, attr->path) &&
 		       blame->attribution[i + run].orig_line ==
 		           blame->attribution[i + run - 1].orig_line + 1)
 			run++;
@@ -1256,7 +1889,7 @@ static int collect_hunks(git_blame *blame)
 				return error;
 			}
 
-			/* orig == final in our implementation (no copy detection) */
+			/* Moved and copied lines are blamed on where they last changed. */
 			hunk->orig_signature = hunk->final_signature;
 			hunk->orig_committer = hunk->final_committer;
 
@@ -1363,6 +1996,9 @@ int git_blame_file(
 	                              &blame->line_count,
 	                              git_blob_rawcontent(blame->final_blob),
 	                              (size_t)git_blob_rawsize(blame->final_blob))) < 0)
+		goto done;
+
+	if ((error = copy_detection_init(blame)) < 0)
 		goto done;
 
 	if (blame->line_count > 0) {
