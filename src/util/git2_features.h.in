@@ -77,6 +77,7 @@
 #cmakedefine GIT_AUTH_NEGOTIATE_SSPI 1
 
 #cmakedefine GIT_LFS 1
+#cmakedefine GIT_LFS_PROGRESS 1
 
 /* Platform details */
 

@@ -290,9 +290,11 @@ static void lfs_resume_env_init(void)
 	        LFS_RESUME_INTERVAL_DEFAULT_SECONDS, 0,
 	        &g_lfs_resume_interval_secs);
 
+#ifdef GIT_LFS_PROGRESS
 	/* log resolved config */
 	fprintf(stdout, "[INFO] LFS resume: attempts=%d interval=%u s\n",
 	        g_lfs_resume_attempts, g_lfs_resume_interval_secs);
+#endif
 }
 
 #ifdef _WIN32
@@ -1064,6 +1066,7 @@ static const char *lfs_size_units[] = { "B", "KB", "MB", "GB", "TB", NULL };
  *   received_size - Bytes downloaded.
  *   elapsed_time  - Seconds elapsed.
  */
+#ifdef GIT_LFS_PROGRESS
 static void print_download_speed_info(size_t received_size, size_t elapsed_time)
 {
 	double recv_len = (double)received_size;
@@ -1079,6 +1082,13 @@ static void print_download_speed_info(size_t received_size, size_t elapsed_time)
 
 	printf(" [%.2f %s/s] ", rate, lfs_size_units[rate_unit_idx]);
 }
+#else
+static void print_download_speed_info(size_t received_size, size_t elapsed_time)
+{
+	GIT_UNUSED(received_size);
+	GIT_UNUSED(elapsed_time);
+}
+#endif
 
 /*
  * print_download_info
@@ -1087,6 +1097,7 @@ static void print_download_speed_info(size_t received_size, size_t elapsed_time)
  * so the user can see which file is about to be fetched (restores the
  * pre-upstream-switch behaviour that listed each file name as it started).
  */
+#ifdef GIT_LFS_PROGRESS
 static void print_download_info(const char *filename, size_t bytes)
 {
 	double recv_len = (double)bytes;
@@ -1100,6 +1111,13 @@ static void print_download_info(const char *filename, size_t bytes)
 	printf("\nDownloading lfs size: %.2f %s file: %s\n", recv_len,
 	        lfs_size_units[recv_unit_idx], filename);
 }
+#else
+static void print_download_info(const char *filename, size_t bytes)
+{
+	GIT_UNUSED(filename);
+	GIT_UNUSED(bytes);
+}
+#endif
 
 
 /*
@@ -1107,6 +1125,7 @@ static void print_download_info(const char *filename, size_t bytes)
  * ---------------
  * Renders a progress bar with percentage, size, and transfer speed.
  */
+#ifdef GIT_LFS_PROGRESS
 static void
 print_progress(size_t count, size_t max, int first_run, size_t elapsed_time)
 {
@@ -1151,6 +1170,16 @@ print_progress(size_t count, size_t max, int first_run, size_t elapsed_time)
 		printf("\n");
 	fflush(stdout);
 }
+#else
+static void
+print_progress(size_t count, size_t max, int first_run, size_t elapsed_time)
+{
+	GIT_UNUSED(count);
+	GIT_UNUSED(max);
+	GIT_UNUSED(first_run);
+	GIT_UNUSED(elapsed_time);
+}
+#endif
 
 /*
  * lfs_xferinfo_callback
@@ -1452,7 +1481,9 @@ static int curl_resume_url_execute(CURL *dl_curl, struct FtpFile *ftpfile)
 	CURLcode res;
 	curl_off_t offset = 0;
 	curl_off_t pos = 0;
+#ifdef GIT_LFS_PROGRESS
 	printf("\n[INFO] curl_easy_perform() trying to resume file download\n");
+#endif
 	if (ftpfile->stream) {
 		fclose(ftpfile->stream);
 	}
@@ -1578,22 +1609,28 @@ static CURLcode download_with_resume(
 
 		if (res == CURLE_OK) {
 			/* Success */
+#ifdef GIT_LFS_PROGRESS
 			if (attempt > 1)
 				printf("[INFO] Resume attempt %d succeeded\n",
 				       attempt);
+#endif
 			return CURLE_OK;
 		}
 
+#ifdef GIT_LFS_PROGRESS
 		printf("[WARN] Resume attempt %d/%d failed: %s\n",
 		        attempt, max_retries, curl_easy_strerror(res));
+#endif
 
 		if (attempt < max_retries) {
 			if (lfs_shutdown_requested())
 				return CURLE_ABORTED_BY_CALLBACK;
 
+#ifdef GIT_LFS_PROGRESS
 			printf("[INFO] Waiting %u seconds before next resume attempt...\n",
 			       interval_seconds);
 			fflush(stdout);
+#endif
 			/* Sleep in short chunks so cancellation is responsive during
 			 * backoff waits. */
 			for (slept = 0; slept < interval_seconds; ++slept) {
@@ -1861,7 +1898,9 @@ done:
 		curl_slist_free_all(json_headers);
 	if (upload_headers)
 		curl_slist_free_all(upload_headers);
+#ifdef GIT_LFS_PROGRESS
 	fflush(stdout);
+#endif
 	fflush(stderr);
 }
 
@@ -2107,7 +2146,9 @@ static void lfs_transfer(git_filter *self, void *payload)
 
 	/* Check for resume of partial download error */
 	if (res == CURLE_PARTIAL_FILE) {
+#ifdef GIT_LFS_PROGRESS
 		printf("[WARN] Got CURLE_PARTIAL_FILE, attempting resume sequence\n");
+#endif
 		res = download_with_resume(
 		        dl_curl, &ftpfile, g_lfs_resume_attempts,
 		        g_lfs_resume_interval_secs);
@@ -2212,7 +2253,9 @@ done:
 	if (la)
 		lfs_attrs_delete(la);
 
+#ifdef GIT_LFS_PROGRESS
 	fflush(stdout);
+#endif
 	fflush(stderr);
 }
 

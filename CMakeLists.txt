@@ -34,6 +34,7 @@ option(BUILD_FUZZERS           "Build the fuzz targets"                         
    set(USE_AUTH_NTLM           "" CACHE STRING "Enables NTLM authentication support. One of Builtin or win32.")
    set(USE_AUTH_NEGOTIATE      "" CACHE STRING "Enable Negotiate (SPNEGO) authentication support. One of GSSAPI or win32.")
    set(USE_LFS                 "" CACHE STRING "Enable built-in Git LFS filter support (requires cURL). One of ON or OFF. (Defaults to OFF.)")
+   set(USE_LFS_PROGRESS         "" CACHE STRING "Enable stdout progress/status output (file names, sizes, progress bar, transfer speed, resume attempts) from the built-in Git LFS filter. The filter is silent by default; this is intended for embedding applications that want CLI-style progress reporting. Only meaningful when USE_LFS is ON. One of ON or OFF. (Defaults to OFF.)")
 #  set(USE_XDIFF               "" CACHE STRING "Specifies the xdiff implementation; either system or builtin.")
    set(USE_REGEX               "" CACHE STRING "Selects regex provider. One of regcomp_l, pcre2, pcre, regcomp, or builtin.")
    set(USE_COMPRESSION         "" CACHE STRING "Selects compression backend. Either builtin or zlib.")
