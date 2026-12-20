@@ -1047,12 +1047,96 @@ struct FtpFile {
 	uint64_t written_size;
 };
 
+struct progress_data {
+	time_t started_download;
+	time_t last_print_time;
+	int fullDownloadPrinted;
+};
+
+static const char *lfs_size_units[] = { "B", "KB", "MB", "GB", "TB", NULL };
+
+/*
+ * print_download_speed_info
+ * --------------------------
+ * Prints download speed in human-readable units.
+ *
+ * Parameters:
+ *   received_size - Bytes downloaded.
+ *   elapsed_time  - Seconds elapsed.
+ */
+static void print_download_speed_info(size_t received_size, size_t elapsed_time)
+{
+	double recv_len = (double)received_size;
+	uint64_t elapsed = (uint64_t)elapsed_time;
+	double rate;
+	size_t rate_unit_idx = 0;
+
+	rate = elapsed ? recv_len / elapsed : received_size;
+	while (rate > 1000 && lfs_size_units[rate_unit_idx + 1]) {
+		rate /= 1000.0;
+		rate_unit_idx++;
+	}
+
+	printf(" [%.2f %s/s] ", rate, lfs_size_units[rate_unit_idx]);
+}
+
+/*
+ * print_progress
+ * ---------------
+ * Renders a progress bar with percentage, size, and transfer speed.
+ */
+static void
+print_progress(size_t count, size_t max, int first_run, size_t elapsed_time)
+{
+	double progress;
+	int i, bar_length, bar_width;
+	size_t total_size_unit_idx;
+	double total_size;
+
+	if (max == 0) {
+		/* Print received bytes + rate without percentage bar */
+		printf("\rProgress: [unknown size] ");
+		print_download_speed_info(count, elapsed_time);
+		fflush(stdout);
+		return;
+	}
+
+	progress = (double)count / max;
+	if (!first_run && progress < 0.01 && count > 0)
+		return;
+
+	bar_width = 50;
+	/* Clamp: a server reporting more bytes than max must not overflow bar_width. */
+	bar_length = (progress >= 1.0) ? bar_width : (int)(progress * bar_width);
+
+	printf("\rProgress: [");
+	for (i = 0; i < bar_length; ++i) {
+		printf("#");
+	}
+	for (i = bar_length; i < bar_width; ++i) {
+		printf(" ");
+	}
+	total_size_unit_idx = 0;
+	total_size = (double)max;
+	while (total_size > 1000 && lfs_size_units[total_size_unit_idx + 1]) {
+		total_size /= 1000.0;
+		total_size_unit_idx++;
+	}
+	printf("] %.2f%% of %.2f %s", progress * 100, total_size,
+	        lfs_size_units[total_size_unit_idx]);
+	print_download_speed_info(count, elapsed_time);
+	if (progress >= 1.0)
+		printf("\n");
+	fflush(stdout);
+}
+
 /*
  * lfs_xferinfo_callback
  * -----------------------
- * cURL transfer-progress callback used solely to allow cancellation to
- * take effect promptly during an in-progress batch request or object
- * transfer, without waiting for it to complete.
+ * cURL transfer-progress callback. Allows cancellation to take effect
+ * promptly during an in-progress batch request or object transfer, without
+ * waiting for it to complete, and prints a throttled (at most once/second)
+ * progress bar with transfer speed to stdout for object downloads.
  */
 static int lfs_xferinfo_callback(
         void *clientp,
@@ -1061,14 +1145,48 @@ static int lfs_xferinfo_callback(
         curl_off_t ultotal,
         curl_off_t ulnow)
 {
-	GIT_UNUSED(clientp);
-	GIT_UNUSED(dltotal);
-	GIT_UNUSED(dlnow);
+	struct progress_data *pd = (struct progress_data *)clientp;
+	time_t current_time;
+	int should_print_due_to_time;
+
 	GIT_UNUSED(ultotal);
 	GIT_UNUSED(ulnow);
 
-	return lfs_shutdown_requested() ? 1 : 0; /* CURLE_ABORTED_BY_CALLBACK */
+	if (lfs_shutdown_requested())
+		return 1; /* CURLE_ABORTED_BY_CALLBACK */
+
+	if (!pd)
+		return 0;
+
+	current_time = time(NULL);
+	if (dlnow == 0) {
+		pd->started_download = current_time;
+		pd->last_print_time = current_time;
+	}
+
+	if ((dltotal == dlnow) && dltotal < 10000) {
+		/* Usually with the first callback invocations we don't have the
+		 * full size yet; avoid printing a misleading 100% progress bar. */
+		return 0;
+	}
+	/* Called repeatedly; only print the 100% completion state once. */
+	if (pd->fullDownloadPrinted)
+		return 0;
+
+	should_print_due_to_time = (current_time - pd->last_print_time >= 1);
+	if (!should_print_due_to_time && (dltotal != dlnow)) {
+		/* Don't skip printing the 100% completion, but don't spam stdout. */
+		return 0;
+	}
+
+	pd->fullDownloadPrinted = (dltotal == dlnow);
+	pd->last_print_time = current_time;
+	print_progress((size_t)dlnow, (size_t)dltotal, (dlnow == 0),
+	        (size_t)(current_time - pd->started_download));
+
+	return 0;
 }
+
 
 /*
  * file_write_callback
@@ -1753,6 +1871,7 @@ static void lfs_transfer(git_filter *self, void *payload)
 	struct memory response = { 0 };
 	struct curl_slist *chunk = NULL;
 	struct FtpFile ftpfile = { 0 };
+	struct progress_data progress_d = { 0 };
 	char info_error_buffer[CURL_ERROR_SIZE] = { 0 };
 	char download_error_buffer[CURL_ERROR_SIZE] = { 0 };
 	const char *href_regexp =
@@ -1852,6 +1971,8 @@ static void lfs_transfer(git_filter *self, void *payload)
 	CURL_SETOPT(curl_easy_setopt(info_curl, CURLOPT_NOPROGRESS, 0L));
 	CURL_SETOPT(curl_easy_setopt(
 	        info_curl, CURLOPT_XFERINFOFUNCTION, lfs_xferinfo_callback));
+	CURL_SETOPT(curl_easy_setopt(
+	        info_curl, CURLOPT_XFERINFODATA, &progress_d));
 
 	if (status != CURLE_OK) {
 		lfs_log_error("\n[ERROR] curl_easy_setopt() failed: %s\n",
@@ -1892,6 +2013,9 @@ static void lfs_transfer(git_filter *self, void *payload)
 		lfs_log_error("[ERROR] Cannot extract LFS download URL\n");
 		goto cleanup;
 	}
+	/* Progress info */
+	progress_d.started_download = time(NULL);
+	progress_d.last_print_time = time(NULL);
 	/* First set the URL that is about to receive our POST. This URL
 	    can just as well be an https:// URL if that is what should
 	    receive the data. */
@@ -1914,6 +2038,8 @@ static void lfs_transfer(git_filter *self, void *payload)
 	CURL_SETOPT(curl_easy_setopt(dl_curl, CURLOPT_NOPROGRESS, 0L));
 	CURL_SETOPT(curl_easy_setopt(
 	        dl_curl, CURLOPT_XFERINFOFUNCTION, lfs_xferinfo_callback));
+	CURL_SETOPT(curl_easy_setopt(
+	        dl_curl, CURLOPT_XFERINFODATA, &progress_d));
 
 	/* Add cURL resiliency */
 	/* unlimited data */
