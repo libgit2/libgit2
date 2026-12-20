@@ -109,6 +109,54 @@ GIT_EXTERN(void) git_lfs_credentials_set(const char *username, const char *passw
 GIT_EXTERN(void) git_lfs_credentials_clear(void);
 
 /**
+ * Callback invoked synchronously by the built-in "lfs" filter whenever an
+ * individual object transfer (download or upload) fails, right before the
+ * filter returns control to the application.
+ *
+ * This exists because the "lfs" filter's clean/smudge callbacks run inside
+ * libgit2's checkout/commit machinery, which has no error return path back
+ * to the caller of `git_clone`/`git_checkout`: a failed object transfer can
+ * only be observed afterwards via `git_error_last`, and that thread-local
+ * state is not guaranteed to survive until the enclosing libgit2 call
+ * returns, since later, unrelated successful operations performed by the
+ * same call (e.g. checking out further files) may overwrite or clear it
+ * first. Applications that need to reliably detect and persist a transfer
+ * failure (for example, to support resuming an interrupted clone after a
+ * process restart) should use this callback instead of relying on
+ * `git_error_last` alone.
+ *
+ * The callback is invoked synchronously, on the thread performing the
+ * filter operation, before the filter's own cleanup runs. It must not call
+ * back into libgit2.
+ *
+ * @param path absolute path of the file being transferred
+ * @param oid the LFS object id (SHA-256 hex) being transferred, or NULL if unknown
+ * @param message a human-readable description of the failure
+ * @param payload the payload pointer passed to `git_lfs_error_callback_set`
+ */
+typedef void (*git_lfs_error_cb)(
+        const char *path,
+        const char *oid,
+        const char *message,
+        void *payload);
+
+/**
+ * Register a callback to be invoked synchronously whenever the built-in
+ * "lfs" filter fails to transfer an object. See `git_lfs_error_cb` for
+ * details and rationale.
+ *
+ * The callback applies process-wide to all subsequent LFS filter object
+ * transfers until changed or cleared by calling this function again with
+ * `cb` set to NULL.
+ *
+ * Only available when libgit2 is built with the LFS feature (`USE_LFS`).
+ *
+ * @param cb the callback to invoke, or NULL to clear a previously set one
+ * @param payload an opaque pointer passed through to the callback
+ */
+GIT_EXTERN(void) git_lfs_error_callback_set(git_lfs_error_cb cb, void *payload);
+
+/**
  * Create a new empty filter list
  *
  * Normally you won't use this because `git_filter_list_load` will create

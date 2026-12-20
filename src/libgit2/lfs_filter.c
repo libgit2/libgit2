@@ -96,6 +96,42 @@ void git_lfs_credentials_clear(void)
 	git_lfs_credentials_set(NULL, NULL);
 }
 
+/*
+ * Error notification callback.
+ */
+static git_mutex g_lfs_error_cb_lock;
+static git_lfs_error_cb g_lfs_error_cb;
+static void *g_lfs_error_cb_payload;
+
+void git_lfs_error_callback_set(git_lfs_error_cb cb, void *payload)
+{
+	git_mutex_lock(&g_lfs_error_cb_lock);
+	g_lfs_error_cb = cb;
+	g_lfs_error_cb_payload = payload;
+	git_mutex_unlock(&g_lfs_error_cb_lock);
+}
+
+/*
+ * lfs_notify_transfer_error
+ * --------------------------
+ * Invokes the registered error callback (if any) synchronously, reporting
+ * a failed object transfer. Safe to call with a NULL oid/path.
+ */
+static void lfs_notify_transfer_error(
+        const char *path, const char *oid, const char *message)
+{
+	git_lfs_error_cb cb;
+	void *payload;
+
+	git_mutex_lock(&g_lfs_error_cb_lock);
+	cb = g_lfs_error_cb;
+	payload = g_lfs_error_cb_payload;
+	git_mutex_unlock(&g_lfs_error_cb_lock);
+
+	if (cb)
+		cb(path, oid, message, payload);
+}
+
 #define LFS_RESUME_ATTEMPTS_DEFAULT 5
 #define LFS_RESUME_INTERVAL_DEFAULT_SECONDS 10
 
@@ -280,6 +316,7 @@ static void lfs_resume_env_init(void)
 	atexit(curl_global_cleanup);
 
 	git_mutex_init(&g_lfs_credentials_lock);
+	git_mutex_init(&g_lfs_error_cb_lock);
 
 	parse_env_nonneg_int(
 	        "GIT_LFS_RESUME_ATTEMPTS", LFS_RESUME_ATTEMPTS_DEFAULT, 0,
@@ -1883,6 +1920,9 @@ cleanup:
 	        "lfs: upload failed for '%s' (oid=%s)",
 	        la->path ? la->path : "(unknown)",
 	        la->lfs_oid ? la->lfs_oid : "(unknown)");
+	lfs_notify_transfer_error(
+	        la->full_path, la->lfs_oid,
+	        "lfs: upload failed");
 done:
 	if (upload_file)
 		fclose(upload_file);
@@ -2226,6 +2266,10 @@ cleanup:
 	        "lfs: download failed for '%s' (oid=%s)",
 	        la && la->path ? la->path : "(unknown)",
 	        la && la->lfs_oid ? la->lfs_oid : "(unknown)");
+	lfs_notify_transfer_error(
+	        la ? la->full_path : NULL,
+	        la ? la->lfs_oid : NULL,
+	        "lfs: download failed");
 done:
 	/* Close stream if open */
 	if (ftpfile.stream) {
