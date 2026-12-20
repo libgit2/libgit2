@@ -445,7 +445,9 @@ static int line_map_from_diff(
 
 	diff_opts.context_lines = 0;
 
-	diff_opts.flags = GIT_DIFF_FORCE_TEXT | GIT_DIFF_INDENT_HEURISTIC;
+	diff_opts.flags = GIT_DIFF_FORCE_TEXT |
+		GIT_DIFF_INDENT_HEURISTIC |
+		GIT_DIFF_SKIP_ID_CALCULATION;
 
 	if (blame_flags & GIT_BLAME_IGNORE_WHITESPACE)
 		diff_opts.flags |= GIT_DIFF_IGNORE_WHITESPACE;
@@ -463,6 +465,7 @@ static int line_map_from_diff(
 		return -1;
 	}
 
+	/* We only need to know where the lines changed, not their contents. */
 	if ((error = git_diff_buffers(
 		parent, parent_len, NULL,
 		candidate, candidate_len, NULL,
