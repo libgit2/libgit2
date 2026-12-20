@@ -226,26 +226,30 @@ GIT_EXTERN(int) git_reference_create(
  *    the characters '~', '^', ':', '\\', '?', '[', and '*', and the
  *    sequences ".." and "@{" which have special meaning to revparse.
  *
- * This function will return an error if a reference already exists with the
- * given name unless `force` is true, in which case it will be overwritten.
+ * To update an existing reference, set `force` to true. This permits
+ * overwriting the reference but does not bypass the `current_id` check.
+ * If `force` is false, the operation can only create a new reference.
+ *
+ * Pass the object id you read in `current_id` to update the reference
+ * only if it still points to that object. Pass an all-zero object id
+ * to require that the reference does not exist, or NULL to skip the
+ * comparison.
  *
  * The message for the reflog will be ignored if the reference does
  * not belong in the standard set (HEAD, branches and remote-tracking
  * branches) and it does not have a reflog.
  *
- * It will return GIT_EMODIFIED if the reference's value at the time
- * of updating does not match the one passed through `current_id`
- * (i.e. if the ref has changed since the user read it).
- *
  * @param[out] out Pointer to the newly created reference
  * @param repo Repository where that reference will live
  * @param name The name of the reference
  * @param id The object id pointed to by the reference.
- * @param force Overwrite existing references
- * @param current_id The expected value of the reference at the time of update
+ * @param force Allow overwriting an existing reference
+ * @param current_id Expected object id, an all-zero id for a new reference,
+ * or NULL to skip the comparison
  * @param log_message The one line long message to be appended to the reflog
- * @return 0 on success, GIT_EMODIFIED if the value of the reference
- * has changed, GIT_EEXISTS, GIT_EINVALIDSPEC or an error code
+ * @return 0 on success, GIT_EMODIFIED for a mismatched reference value,
+ * GIT_ENOTFOUND if `current_id` is nonzero and the reference is missing,
+ * GIT_EEXISTS, GIT_EINVALIDSPEC or an error code
  */
 GIT_EXTERN(int) git_reference_create_matching(
 	git_reference **out,
