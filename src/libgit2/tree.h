@@ -46,6 +46,24 @@ int git_tree__parse(void *tree, git_odb_object *obj, git_oid_t oid_type);
 int git_tree__parse_raw(void *_tree, const char *data, size_t size, git_oid_t oid_type);
 
 /**
+ * Find one entry by name in a tree's raw contents, without parsing the
+ * whole tree: for a caller that wants a single entry from each of many
+ * trees, such as one path through a long history.  The entries before
+ * it are checked as the parser checks them, but duplicate names are
+ * not looked for: the first entry with the name is returned.  The mode
+ * is normalized, as git_tree_entry_filemode gives it.  GIT_ENOTFOUND if
+ * there is no entry with the name, GIT_EINVALID if the tree is corrupt.
+ */
+int git_tree__entry_byname_raw(
+	git_oid *id_out,
+	git_filemode_t *mode_out,
+	const char *data,
+	size_t size,
+	git_oid_t oid_type,
+	const char *name,
+	size_t name_len);
+
+/**
  * Write a tree to the given repository
  */
 int git_tree__write_index(

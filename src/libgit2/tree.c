@@ -389,12 +389,48 @@ static int parse_mode(uint16_t *mode_out, const char *buffer, size_t buffer_len,
 	return 0;
 }
 
+/*
+ * Parse the tree entry at `*buffer`, checking it is well formed, and
+ * advance `*buffer` past it.
+ */
+static int tree_entry_parse(
+	uint16_t *attr,
+	const char **filename,
+	size_t *filename_len,
+	const unsigned char **raw_oid,
+	const char **buffer,
+	const char *buffer_end,
+	size_t oid_size)
+{
+	const char *p = *buffer, *nul;
+
+	if (parse_mode(attr, p, buffer_end - p, &p) < 0 || !p)
+		return tree_parse_error("failed to parse tree: can't parse filemode", NULL);
+
+	if (p >= buffer_end || (*p++) != ' ')
+		return tree_parse_error("failed to parse tree: missing space after filemode", NULL);
+
+	if ((nul = memchr(p, 0, buffer_end - p)) == NULL)
+		return tree_parse_error("failed to parse tree: object is corrupted", NULL);
+
+	if ((*filename_len = nul - p) == 0 || *filename_len > UINT16_MAX)
+		return tree_parse_error("failed to parse tree: can't parse filename", NULL);
+
+	if ((size_t)(buffer_end - (nul + 1)) < oid_size)
+		return tree_parse_error("failed to parse tree: can't parse OID", p);
+
+	*filename = p;
+	*raw_oid = (const unsigned char *)nul + 1;
+	*buffer = nul + 1 + oid_size;
+	return 0;
+}
+
 int git_tree__parse_raw(void *_tree, const char *data, size_t size, git_oid_t oid_type)
 {
 	git_tree *tree = _tree;
 	const char *buffer;
 	const char *buffer_end;
-	const long oid_size = (long)git_oid_size(oid_type);
+	const size_t oid_size = git_oid_size(oid_type);
 	git_hashset_str names = GIT_HASHSET_INIT;
 	int error = 0;
 
@@ -407,43 +443,23 @@ int git_tree__parse_raw(void *_tree, const char *data, size_t size, git_oid_t oi
 
 	while (buffer < buffer_end) {
 		git_tree_entry *entry;
+		const char *filename;
+		const unsigned char *raw_oid;
 		size_t filename_len;
-		const char *nul;
 		uint16_t attr;
 
-		if (parse_mode(&attr, buffer, buffer_end - buffer, &buffer) < 0 || !buffer) {
-			error = tree_parse_error("failed to parse tree: can't parse filemode", NULL);
+		if ((error = tree_entry_parse(&attr, &filename, &filename_len,
+				&raw_oid, &buffer, buffer_end, oid_size)) < 0)
 			goto done;
-		}
-
-		if (buffer >= buffer_end || (*buffer++) != ' ') {
-			error = tree_parse_error("failed to parse tree: missing space after filemode", NULL);
-			goto done;
-		}
-
-		if ((nul = memchr(buffer, 0, buffer_end - buffer)) == NULL) {
-			error = tree_parse_error("failed to parse tree: object is corrupted", NULL);
-			goto done;
-		}
-
-		if ((filename_len = nul - buffer) == 0 || filename_len > UINT16_MAX) {
-			error = tree_parse_error("failed to parse tree: can't parse filename", NULL);
-			goto done;
-		}
-
-		if ((buffer_end - (nul + 1)) < (long)oid_size) {
-			error = tree_parse_error("failed to parse tree: can't parse OID", buffer);
-			goto done;
-		}
 
 		/* Reject duplicate tree entries */
 		if (git_object__strict_input_validation) {
-			if (git_hashset_str_contains(&names, buffer)) {
-				error = tree_parse_error("failed to parse tree: duplicate entries", buffer);
+			if (git_hashset_str_contains(&names, filename)) {
+				error = tree_parse_error("failed to parse tree: duplicate entries", filename);
 				goto done;
 			}
 
-			if ((error = git_hashset_str_add(&names, buffer)) < 0)
+			if ((error = git_hashset_str_add(&names, filename)) < 0)
 				goto done;
 		}
 
@@ -453,16 +469,48 @@ int git_tree__parse_raw(void *_tree, const char *data, size_t size, git_oid_t oi
 
 		entry->attr = attr;
 		entry->filename_len = (uint16_t)filename_len;
-		entry->filename = buffer;
-		buffer += filename_len + 1;
+		entry->filename = filename;
 
-		git_oid_from_raw(&entry->oid, (unsigned char *)buffer, oid_type);
-		buffer += oid_size;
+		git_oid_from_raw(&entry->oid, raw_oid, oid_type);
 	}
 
 done:
 	git_hashset_str_dispose(&names);
 	return error;
+}
+
+int git_tree__entry_byname_raw(
+	git_oid *id_out,
+	git_filemode_t *mode_out,
+	const char *data,
+	size_t size,
+	git_oid_t oid_type,
+	const char *name,
+	size_t name_len)
+{
+	const char *buffer = data, *buffer_end = data + size;
+	const size_t oid_size = git_oid_size(oid_type);
+	int error;
+
+	while (buffer < buffer_end) {
+		const char *filename;
+		const unsigned char *raw_oid;
+		size_t filename_len;
+		uint16_t attr;
+
+		if ((error = tree_entry_parse(&attr, &filename, &filename_len,
+				&raw_oid, &buffer, buffer_end, oid_size)) < 0)
+			return error;
+
+		if (filename_len == name_len &&
+		    memcmp(filename, name, name_len) == 0) {
+			git_oid_from_raw(id_out, raw_oid, oid_type);
+			*mode_out = normalize_filemode(attr);
+			return 0;
+		}
+	}
+
+	return GIT_ENOTFOUND;
 }
 
 int git_tree__parse(void *_tree, git_odb_object *odb_obj, git_oid_t oid_type)
