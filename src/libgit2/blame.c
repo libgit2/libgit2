@@ -620,7 +620,7 @@ static int find_rename_in_parent(
 	find_opts.flags = GIT_DIFF_FIND_RENAMES;
 
 	error = git_diff__find_similar_source(&source_idx, &similarity,
-		diff, new_path, &find_opts, 0);
+		diff, new_path, &find_opts, GIT_DIFF_FIND_SOURCE_BASENAME);
 
 	if (error == GIT_ENOTFOUND) {
 		git_error_clear();
@@ -782,9 +782,9 @@ static int parent_file_bypath(
 	return error;
 }
 
+/* Find the file at the same path in a parent. */
 static int resolve_parent(
 	blame_parent *out,
-	git_blame *blame,
 	git_commit *commit,
 	unsigned int idx,
 	const char *path,
@@ -795,18 +795,27 @@ static int resolve_parent(
 	if ((error = git_commit_parent(&out->commit, commit, idx)) < 0)
 		return error;
 
-	/* Check for renames, etc. */
 	error = parent_file_bypath(&out->tree_path, out->commit, path,
 		tree_path->file_mode, tree_path);
 
-	if (error == 0) {
+	if (error == 0)
 		out->path = path;
-		return 0;
-	} else if (error != GIT_ENOTFOUND) {
-		return error;
-	}
+	else if (error == GIT_ENOTFOUND)
+		error = 0;
 
-	/* Not a file at this path in the parent: maybe it was renamed. */
+	return error;
+}
+
+/* The file is not at the same path in a parent: maybe it was renamed. */
+static int resolve_parent_rename(
+	blame_parent *out,
+	git_blame *blame,
+	git_commit *commit,
+	const char *path,
+	const blame_tree_path *tree_path)
+{
+	int error;
+
 	if ((error = find_rename_in_parent(&out->path, blame, out->commit,
 			commit, path)) < 0 || !out->path)
 		return error;
@@ -818,6 +827,15 @@ static int resolve_parent(
 	}
 
 	return error;
+}
+
+static bool parent_is_unchanged(
+	const blame_parent *parent,
+	const blame_candidate *candidate)
+{
+	return parent->path &&
+		git_oid_equal(tree_path_blob_id(&parent->tree_path),
+			tree_path_blob_id(&candidate->tree_path));
 }
 
 static int assign_all_to_parent(
@@ -911,16 +929,33 @@ static int process_candidate(git_blame *blame, blame_candidate *candidate)
 		goto done;
 	}
 
+	/*
+	 * As git does, look at the same path in every parent before looking for
+	 * renames in any: a parent with the file unchanged takes every line, and
+	 * saves the expensive searches for renames.
+	 */
 	for (i = 0; i < parent_count; i++) {
-		if ((error = resolve_parent(&parents[i], blame, commit, i,
+		if ((error = resolve_parent(&parents[i], commit, i,
 				candidate->path, &candidate->tree_path)) < 0)
 			goto done;
+
+		if (commit != blame->fake_commit &&
+		    parent_is_unchanged(&parents[i], candidate)) {
+			error = assign_all_to_parent(blame, candidate, &parents[i]);
+			goto done;
+		}
 	}
 
 	for (i = 0; i < parent_count; i++) {
-		if (commit != blame->fake_commit && parents[i].path &&
-		    git_oid_equal(tree_path_blob_id(&parents[i].tree_path),
-				tree_path_blob_id(&candidate->tree_path))) {
+		if (parents[i].path)
+			continue;
+
+		if ((error = resolve_parent_rename(&parents[i], blame, commit,
+				candidate->path, &candidate->tree_path)) < 0)
+			goto done;
+
+		if (commit != blame->fake_commit &&
+		    parent_is_unchanged(&parents[i], candidate)) {
 			error = assign_all_to_parent(blame, candidate, &parents[i]);
 			goto done;
 		}
