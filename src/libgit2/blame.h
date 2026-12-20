@@ -1,96 +1,103 @@
+/*
+ * Copyright (C) the libgit2 contributors. All rights reserved.
+ *
+ * This file is part of libgit2, distributed under the GNU GPL v2 with
+ * a Linking Exception. For full terms see the included COPYING file.
+ */
 #ifndef INCLUDE_blame_h__
 #define INCLUDE_blame_h__
 
 #include "common.h"
 
 #include "git2/blame.h"
-#include "vector.h"
-#include "diff.h"
 #include "array.h"
-#include "git2/oid.h"
+#include "hashmap_oid.h"
+#include "pool.h"
+#include "pqueue.h"
 
 /*
- * One blob in a commit that is being suspected
+ * A contiguous range of lines tracked through history.  Each range lives
+ * in two coordinate spaces simultaneously:
+ *
+ *   suspect_start  - first line (0-based) in this suspect's blob
+ *   final_start    - first line (0-based) in the final file
+ *   count          - number of lines
  */
-typedef struct git_blame__origin {
-	int refcnt;
-	struct git_blame__origin *previous;
-	git_commit *commit;
-	git_blob *blob;
-	char path[GIT_FLEX_ARRAY];
-} git_blame__origin;
+typedef struct {
+	uint32_t suspect_start;
+	uint32_t final_start;
+	uint32_t count;
+} blame_range;
 
 /*
- * Each group of lines is described by a git_blame__entry; it can be split
- * as we pass blame to the parents.  They form a linked list in the
- * scoreboard structure, sorted by the target line number.
+ * One item on the work queue: a commit, the path of the file at that
+ * commit (tracking renames), and the set of line ranges we think this
+ * commit may be responsible for.
  */
-typedef struct git_blame__entry {
-	struct git_blame__entry *prev;
-	struct git_blame__entry *next;
+typedef struct {
+	git_oid  commit_id;
+	int64_t  commit_time;  /* for priority-queue ordering */
+	char    *path;
 
-	/* the first line of this group in the final image;
-	 * internally all line numbers are 0 based.
-	 */
-	size_t lno;
+	blame_range *ranges;
+	size_t       range_count;
+	size_t       range_alloc;
+} blame_suspect;
 
-	/* how many lines this group has */
-	size_t num_lines;
+/* Per-line attribution written into the scoreboard */
+typedef struct {
+	git_oid      commit_id;
+	const char  *path;       /* interned in git_blame.path_pool */
+	uint32_t     orig_line;  /* 0-based line in the originating blob */
+	bool         boundary;
+} blame_line_attr;
 
-	/* the commit that introduced this group into the final image */
-	git_blame__origin *suspect;
+/* OID → blame_suspect *: suspects currently in the priority queue */
+GIT_HASHMAP_OID_STRUCT(blame_suspect_map, blame_suspect *)
 
-	/* true if the suspect is truly guilty; false while we have not
-	 * checked if the group came from one of its parents.
-	 */
-	bool guilty;
-
-	/* true if the entry has been scanned for copies in the current parent
-	 */
-	bool scanned;
-
-	/* the line number of the first line of this group in the
-	 * suspect's file; internally all line numbers are 0 based.
-	 */
-	size_t s_lno;
-
-	/* how significant this entry is -- cached to avoid
-	 * scanning the lines over and over.
-	 */
-	unsigned score;
-
-	/* Whether this entry has been tracked to a boundary commit.
-	 */
-	bool is_boundary;
-} git_blame__entry;
-
-struct git_blame {
-	char *path;
-	git_repository *repository;
-	git_mailmap *mailmap;
-	git_blame_options options;
-
-	git_vector hunks;
-	git_array_t(git_blame_line) lines;
-	git_vector paths;
-
-	git_blob *final_blob;
-	git_array_t(size_t) line_index;
-
-	size_t current_diff_line;
-	git_blame_hunk *current_hunk;
-
-	/* Scoreboard fields */
-	git_commit *final;
-	git_blame__entry *ent;
-	int num_lines;
-	const char *final_buf;
-	size_t final_buf_size;
-};
-
+/*
+ * The scoreboard and result container.  This is the opaque git_blame
+ * returned to callers.
+ */
 git_blame *git_blame__alloc(
 	git_repository *repo,
 	git_blame_options opts,
 	const char *path);
+
+struct git_blame {
+	git_repository    *repo;
+	git_blame_options  options;
+	git_mailmap       *mailmap;
+
+	/* Path of the file being blamed (interned in path_pool) */
+	const char        *path;
+
+	/* Content of the final file, split into lines */
+	git_blob      *final_blob;
+	const char   **line_ptrs;  /* pointers into blob data */
+	size_t        *line_lens;
+	size_t         line_count;
+
+	/* Scoreboard: one slot per final-file line (NULL = unattributed) */
+	blame_line_attr  *attribution;
+	size_t            remaining;   /* number of unattributed lines */
+
+	/*
+	 * Work queue: suspects sorted newest-first.  A commit that receives
+	 * more lines after it was processed is queued again; `pending` lets
+	 * lines that arrive while it is still queued join the queued suspect.
+	 */
+	git_pqueue        suspects;
+	blame_suspect_map pending;   /* OID → suspect currently in queue */
+
+	/* String storage for paths and summaries */
+	git_pool path_pool;
+
+	/* Output hunks built after traversal */
+	git_array_t(git_blame_hunk) hunks;
+
+	/* Lines array for git_blame_line_byindex */
+	git_array_t(git_blame_line) lines;
+};
 
 #endif

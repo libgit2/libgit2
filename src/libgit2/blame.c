@@ -7,645 +7,1040 @@
 
 #include "blame.h"
 
-#include "git2/commit.h"
-#include "git2/revparse.h"
-#include "git2/revwalk.h"
-#include "git2/tree.h"
-#include "git2/diff.h"
+#include "git2/blame.h"
 #include "git2/blob.h"
-#include "git2/signature.h"
+#include "git2/commit.h"
+#include "git2/diff.h"
 #include "git2/mailmap.h"
+#include "git2/object.h"
+#include "git2/patch.h"
+#include "git2/refs.h"
+#include "git2/signature.h"
+#include "git2/tree.h"
+
+#include "common.h"
+#include "diff.h"
+#include "pool.h"
 #include "util.h"
-#include "repository.h"
-#include "blame_git.h"
 
-static int hunk_byfinalline_search_cmp(const void *key, const void *entry)
+GIT_HASHMAP_OID_FUNCTIONS(blame_suspect_map, GIT_HASHMAP_INLINE, blame_suspect *)
+
+/* -------------------------------------------------------------------------
+ * Suspects
+ * ---------------------------------------------------------------------- */
+
+static blame_suspect *suspect_alloc(
+	const git_oid *commit_id,
+	int64_t        commit_time,
+	const char    *path)
 {
-	git_blame_hunk *hunk = (git_blame_hunk*)entry;
+	blame_suspect *s = git__calloc(1, sizeof(*s));
+	if (!s)
+		return NULL;
 
-	size_t lineno = *(size_t*)key;
-	size_t lines_in_hunk = hunk->lines_in_hunk;
-	size_t final_start_line_number = hunk->final_start_line_number;
+	git_oid_cpy(&s->commit_id, commit_id);
+	s->commit_time = commit_time;
 
-	if (lineno < final_start_line_number)
-		return -1;
-	if (lineno >= final_start_line_number + lines_in_hunk)
-		return 1;
+	s->path = git__strdup(path);
+	if (!s->path) {
+		git__free(s);
+		return NULL;
+	}
+	return s;
+}
+
+static void suspect_free(blame_suspect *s)
+{
+	if (!s)
+		return;
+	git__free(s->path);
+	git__free(s->ranges);
+	git__free(s);
+}
+
+static int suspect_add_range(
+	blame_suspect *s,
+	uint32_t suspect_start,
+	uint32_t final_start,
+	uint32_t count)
+{
+	if (count == 0)
+		return 0;
+
+	/* Coalesce with the last range if contiguous in both coordinate spaces */
+	if (s->range_count > 0) {
+		blame_range *last = &s->ranges[s->range_count - 1];
+		if (last->suspect_start + last->count == suspect_start &&
+		    last->final_start   + last->count == final_start) {
+			last->count += count;
+			return 0;
+		}
+	}
+
+	if (s->range_count >= s->range_alloc) {
+		size_t new_alloc = s->range_alloc ? s->range_alloc * 2 : 8;
+		blame_range *new_ranges = git__reallocarray(
+			s->ranges, new_alloc, sizeof(blame_range));
+		if (!new_ranges)
+			return -1;
+		s->ranges     = new_ranges;
+		s->range_alloc = new_alloc;
+	}
+
+	s->ranges[s->range_count].suspect_start = suspect_start;
+	s->ranges[s->range_count].final_start   = final_start;
+	s->ranges[s->range_count].count         = count;
+	s->range_count++;
 	return 0;
 }
 
-static int paths_cmp(const void *a, const void *b) { return git__strcmp((char*)a, (char*)b); }
-static int hunk_cmp(const void *_a, const void *_b)
+/*
+ * Priority-queue comparator.  git_pqueue pops the smallest element, so
+ * order newer commits first to visit children before their parents.
+ * Correctness does not depend on this order (a commit that receives
+ * lines after it was processed is simply processed again), but walking
+ * newest-first means that rarely happens.
+ */
+static int suspect_cmp(const void *a, const void *b)
 {
-	git_blame_hunk *a = (git_blame_hunk*)_a,
-						*b = (git_blame_hunk*)_b;
+	const blame_suspect *sa = (const blame_suspect *)a;
+	const blame_suspect *sb = (const blame_suspect *)b;
 
-	if (a->final_start_line_number > b->final_start_line_number)
-		return 1;
-	else if (a->final_start_line_number < b->final_start_line_number)
-		return -1;
-	else
-		return 0;
+	if (sa->commit_time > sb->commit_time) return -1;
+	if (sa->commit_time < sb->commit_time) return  1;
+	return 0;
 }
 
-static bool hunk_ends_at_or_before_line(git_blame_hunk *hunk, size_t line)
+/* -------------------------------------------------------------------------
+ * git_blame allocation / teardown
+ * ---------------------------------------------------------------------- */
+
+static git_blame *blame_alloc(
+	git_repository    *repo,
+	git_blame_options  opts)
 {
-	return line >= (hunk->final_start_line_number + hunk->lines_in_hunk - 1);
-}
-
-static bool hunk_starts_at_or_after_line(git_blame_hunk *hunk, size_t line)
-{
-	return line <= hunk->final_start_line_number;
-}
-
-static git_blame_hunk *new_hunk(
-	size_t start,
-	size_t lines,
-	size_t orig_start,
-	const char *path,
-	git_blame *blame)
-{
-	git_blame_hunk *hunk = git__calloc(1, sizeof(git_blame_hunk));
-	if (!hunk) return NULL;
-
-	hunk->lines_in_hunk = lines;
-	hunk->final_start_line_number = start;
-	hunk->orig_start_line_number = orig_start;
-	hunk->orig_path = path ? git__strdup(path) : NULL;
-	git_oid_clear(&hunk->orig_commit_id, blame->repository->oid_type);
-	git_oid_clear(&hunk->final_commit_id, blame->repository->oid_type);
-
-	return hunk;
-}
-
-static void free_hunk(git_blame_hunk *hunk)
-{
-	git__free((char *)hunk->orig_path);
-	git__free((char *)hunk->summary);
-	git_signature_free(hunk->final_signature);
-	git_signature_free(hunk->final_committer);
-	git_signature_free(hunk->orig_signature);
-	git_signature_free(hunk->orig_committer);
-	git__free(hunk);
-}
-
-static git_blame_hunk *dup_hunk(git_blame_hunk *hunk, git_blame *blame)
-{
-	git_blame_hunk *newhunk = new_hunk(
-			hunk->final_start_line_number,
-			hunk->lines_in_hunk,
-			hunk->orig_start_line_number,
-			hunk->orig_path,
-			blame);
-
-	if (!newhunk)
+	git_blame *blame = git__calloc(1, sizeof(*blame));
+	if (!blame)
 		return NULL;
 
-	git_oid_cpy(&newhunk->orig_commit_id, &hunk->orig_commit_id);
-	git_oid_cpy(&newhunk->final_commit_id, &hunk->final_commit_id);
-	newhunk->boundary = hunk->boundary;
+	blame->repo    = repo;
+	blame->options = opts;
 
-	if (git_signature_dup(&newhunk->final_signature, hunk->final_signature) < 0 ||
-	    git_signature_dup(&newhunk->final_committer, hunk->final_committer) < 0 ||
-	    git_signature_dup(&newhunk->orig_signature, hunk->orig_signature) < 0 ||
-	    git_signature_dup(&newhunk->orig_committer, hunk->orig_committer) < 0) {
-		free_hunk(newhunk);
+	if (git_pool_init(&blame->path_pool, 1) < 0) {
+		git__free(blame);
 		return NULL;
 	}
 
-	if (hunk->summary &&
-	    (newhunk->summary = git__strdup(hunk->summary)) == NULL) {
-		free_hunk(newhunk);
+	if (git_pqueue_init(&blame->suspects, 0, 16, suspect_cmp) < 0) {
+		git_pool_clear(&blame->path_pool);
+		git__free(blame);
 		return NULL;
 	}
 
-	return newhunk;
+	return blame;
 }
 
-/* Starting with the hunk that includes start_line, shift all following hunks'
- * final_start_line by shift_by lines */
-static void shift_hunks_by(git_vector *v, size_t start_line, int shift_by)
+static void blame_free_hunks(git_blame *blame)
 {
 	size_t i;
-	for (i = 0; i < v->length; i++) {
-		git_blame_hunk *hunk = (git_blame_hunk*)v->contents[i];
-		if(hunk->final_start_line_number < start_line){
-		        continue;
+	git_blame_hunk *hunk;
+
+	git_array_foreach(blame->hunks, i, hunk) {
+		git_signature_free(hunk->final_signature);
+		git_signature_free(hunk->final_committer);
+		/*
+		 * orig_signature / orig_committer point to the same objects
+		 * when final == orig commit (our common case); only free them
+		 * separately when they were independently allocated.
+		 */
+		if (!git_oid_equal(&hunk->final_commit_id, &hunk->orig_commit_id)) {
+			git_signature_free(hunk->orig_signature);
+			git_signature_free(hunk->orig_committer);
 		}
-		hunk->final_start_line_number += shift_by;
 	}
-}
-
-git_blame *git_blame__alloc(
-	git_repository *repo,
-	git_blame_options opts,
-	const char *path)
-{
-	git_blame *gbr = git__calloc(1, sizeof(git_blame));
-	if (!gbr)
-		return NULL;
-
-	gbr->repository = repo;
-	gbr->options = opts;
-
-	if (git_vector_init(&gbr->hunks, 8, hunk_cmp) < 0 ||
-	    git_vector_init(&gbr->paths, 8, paths_cmp) < 0 ||
-	    (gbr->path = git__strdup(path)) == NULL ||
-	    git_vector_insert(&gbr->paths, git__strdup(path)) < 0) {
-		git_blame_free(gbr);
-		return NULL;
-	}
-
-	if (opts.flags & GIT_BLAME_USE_MAILMAP &&
-	    git_mailmap_from_repository(&gbr->mailmap, repo) < 0) {
-		git_blame_free(gbr);
-		return NULL;
-	}
-
-	return gbr;
+	git_array_clear(blame->hunks);
 }
 
 void git_blame_free(git_blame *blame)
 {
-	size_t i;
-	git_blame_hunk *hunk;
+	blame_suspect *s;
 
-	if (!blame) return;
+	if (!blame)
+		return;
 
-	git_vector_foreach(&blame->hunks, i, hunk)
-		free_hunk(hunk);
-
-	git_vector_dispose(&blame->hunks);
+	blame_free_hunks(blame);
 	git_array_clear(blame->lines);
 
-	git_vector_dispose_deep(&blame->paths);
+	git__free(blame->attribution);
+	git__free(blame->line_ptrs);
+	git__free(blame->line_lens);
+	git_blob_free(blame->final_blob);
 
-	git_array_clear(blame->line_index);
+	/* Drain the priority queue */
+	while ((s = git_pqueue_pop(&blame->suspects)) != NULL)
+		suspect_free(s);
+	git_pqueue_free(&blame->suspects);
 
+	blame_suspect_map_dispose(&blame->pending);
+
+	git_pool_clear(&blame->path_pool);
 	git_mailmap_free(blame->mailmap);
 
-	git__free(blame->path);
-	git_blob_free(blame->final_blob);
 	git__free(blame);
 }
 
-size_t git_blame_hunkcount(git_blame *blame)
-{
-	GIT_ASSERT_ARG(blame);
+/* -------------------------------------------------------------------------
+ * Split a buffer into lines
+ * ---------------------------------------------------------------------- */
 
-	return blame->hunks.length;
+static int split_into_lines(
+	const char  **ptrs_out[],
+	size_t       *lens_out[],
+	size_t       *count_out,
+	const char   *buf,
+	size_t        buf_len)
+{
+	const char **ptrs;
+	size_t      *lens;
+	size_t       count = 0, line_start = 0, i;
+
+	/* Count newlines to size the arrays */
+	for (i = 0; i < buf_len; i++)
+		if (buf[i] == '\n') count++;
+	if (buf_len > 0 && buf[buf_len - 1] != '\n')
+		count++;
+
+	*count_out = count;
+
+	if (count == 0) {
+		*ptrs_out = NULL;
+		*lens_out = NULL;
+		return 0;
+	}
+
+	ptrs = git__calloc(count, sizeof(const char *));
+	GIT_ERROR_CHECK_ALLOC(ptrs);
+
+	lens = git__calloc(count, sizeof(size_t));
+	if (!lens) { git__free(ptrs); return -1; }
+
+	count = 0;
+	line_start = 0;
+	for (i = 0; i <= buf_len; i++) {
+		if (i == buf_len || buf[i] == '\n') {
+			size_t len = i - line_start;
+			if (i < buf_len) len++; /* include the '\n' */
+			/* Skip a trailing empty pseudo-line after a final '\n' */
+			if (len == 0 && i == buf_len)
+				break;
+			ptrs[count] = buf + line_start;
+			lens[count] = len;
+			count++;
+			line_start = i + 1;
+		}
+	}
+
+	*ptrs_out = ptrs;
+	*lens_out = lens;
+	return 0;
 }
 
-size_t git_blame_linecount(git_blame *blame)
-{
-	GIT_ASSERT_ARG(blame);
+/* -------------------------------------------------------------------------
+ * Look up the blob at `path` in a commit's tree
+ * ---------------------------------------------------------------------- */
 
-	return git_array_size(blame->line_index);
+static int commit_blob_bypath(
+	git_blob   **out,
+	git_commit  *commit,
+	const char  *path)
+{
+	git_tree       *tree  = NULL;
+	git_tree_entry *entry = NULL;
+	int error;
+
+	*out = NULL;
+
+	if ((error = git_commit_tree(&tree, commit)) < 0 ||
+	    (error = git_tree_entry_bypath(&entry, tree, path)) < 0)
+		goto done;
+
+	if (git_tree_entry_type(entry) != GIT_OBJECT_BLOB) {
+		git_error_set(GIT_ERROR_INVALID,
+			"the path '%s' is not a file", path);
+		error = GIT_ENOTFOUND;
+		goto done;
+	}
+
+	error = git_blob_lookup(out, git_commit_owner(commit),
+		git_tree_entry_id(entry));
+
+done:
+	git_tree_entry_free(entry);
+	git_tree_free(tree);
+	return error;
 }
 
-const git_blame_line *git_blame_line_byindex(
-	git_blame *blame,
-	size_t idx)
+static size_t count_lines(const char *buf, size_t len)
 {
-	GIT_ASSERT_ARG_WITH_RETVAL(blame, NULL);
-	GIT_ASSERT_WITH_RETVAL(idx > 0 && idx <= git_array_size(blame->line_index), NULL);
+	size_t count = 0, i;
 
-	return git_array_get(blame->lines, idx - 1);
+	for (i = 0; i < len; i++)
+		if (buf[i] == '\n')
+			count++;
+
+	if (len > 0 && buf[len - 1] != '\n')
+		count++;
+
+	return count;
 }
 
-const git_blame_hunk *git_blame_hunk_byindex(
-	git_blame *blame,
-	size_t index)
+/* -------------------------------------------------------------------------
+ * Diff two blobs and build a mapping: suspect_line -> parent_line
+ *
+ * mapping[i] >= 0  means suspect line i came from parent line mapping[i]
+ * mapping[i] == -1 means suspect line i was introduced by this commit
+ * ---------------------------------------------------------------------- */
+
+typedef struct {
+	int32_t *mapping;
+	size_t   suspect_lines;
+	uint32_t suspect_pos;
+	uint32_t parent_pos;
+} mapping_state;
+
+/*
+ * Line callback for blame diffs.  Handles additions and deletions.
+ *
+ * Context lines between hunks are never emitted (context_lines = 0),
+ * but their mapping is implicit: they're a 1:1 run from wherever we
+ * left off.  We derive the gap from the absolute line numbers the diff
+ * provides: a deletion at old_lineno = M means everything between the
+ * current parent_pos and M-1 is context; an addition at new_lineno = N
+ * means everything between the current suspect_pos and N-1 is context.
+ * No separate hunk callback is needed.
+ */
+static int mapping_line_cb(
+	const git_diff_delta *delta,
+	const git_diff_hunk  *hunk,
+	const git_diff_line  *line,
+	void *payload)
 {
-	GIT_ASSERT_ARG_WITH_RETVAL(blame, NULL);
-	return git_vector_get(&blame->hunks, index);
+	mapping_state *st = payload;
+
+	GIT_UNUSED(delta);
+	GIT_UNUSED(hunk);
+
+	switch (line->origin) {
+	case GIT_DIFF_LINE_DELETION: {
+		uint32_t ol = (uint32_t)(line->old_lineno - 1); /* 0-based */
+		/* Fill context between current position and this deletion. */
+		while (st->parent_pos < ol) {
+			if (st->suspect_pos < (uint32_t)st->suspect_lines)
+				st->mapping[st->suspect_pos] = (int32_t)st->parent_pos;
+			st->suspect_pos++;
+			st->parent_pos++;
+		}
+		st->parent_pos++;
+		break;
+	}
+	case GIT_DIFF_LINE_ADDITION: {
+		uint32_t nl = (uint32_t)(line->new_lineno - 1); /* 0-based */
+		/* Fill context between current position and this addition. */
+		while (st->suspect_pos < nl) {
+			if (st->suspect_pos < (uint32_t)st->suspect_lines)
+				st->mapping[st->suspect_pos] = (int32_t)st->parent_pos;
+			st->suspect_pos++;
+			st->parent_pos++;
+		}
+		if (st->suspect_pos < (uint32_t)st->suspect_lines)
+			st->mapping[st->suspect_pos] = -1;
+		st->suspect_pos++;
+		break;
+	}
+	default:
+		break;
+	}
+	return 0;
 }
 
-const git_blame_hunk *git_blame_hunk_byline(
-	git_blame *blame,
-	size_t lineno)
+static int mapping_init(mapping_state *st, size_t suspect_lines)
 {
-	size_t i, new_lineno = lineno;
+	memset(st, 0, sizeof(*st));
 
-	GIT_ASSERT_ARG_WITH_RETVAL(blame, NULL);
+	st->mapping = git__calloc(suspect_lines ? suspect_lines : 1,
+		sizeof(int32_t));
+	GIT_ERROR_CHECK_ALLOC(st->mapping);
 
-	if (git_vector_bsearch2(&i, &blame->hunks,
-			hunk_byfinalline_search_cmp, &new_lineno) != 0)
-		return NULL;
-
-	return git_blame_hunk_byindex(blame, i);
+	/* Pre-fill -1 (introduced); the diff fills in context lines */
+	memset(st->mapping, 0xff, suspect_lines * sizeof(int32_t));
+	st->suspect_lines = suspect_lines;
+	return 0;
 }
 
-#ifndef GIT_DEPRECATE_HARD
-uint32_t git_blame_get_hunk_count(git_blame *blame)
+/* Everything after the last change is context. */
+static void mapping_finish(mapping_state *st)
 {
-	size_t count = git_blame_hunkcount(blame);
-	GIT_ASSERT(count < UINT32_MAX);
-	return (uint32_t)count;
+	while (st->suspect_pos < (uint32_t)st->suspect_lines) {
+		st->mapping[st->suspect_pos] = (int32_t)st->parent_pos;
+		st->suspect_pos++;
+		st->parent_pos++;
+	}
 }
 
-const git_blame_hunk *git_blame_get_hunk_byindex(
-	git_blame *blame,
-	uint32_t index)
+static void blame_diff_options(git_diff_options *opts, uint32_t blame_flags)
 {
-	return git_blame_hunk_byindex(blame, index);
+	/*
+	 * git blame uses the indent heuristic (`diff.indentHeuristic`
+	 * defaults to true); it decides which of several identical lines,
+	 * such as repeated comment openers, a change is aligned to.
+	 */
+	opts->flags = GIT_DIFF_FORCE_TEXT | GIT_DIFF_INDENT_HEURISTIC;
+
+	if (blame_flags & GIT_BLAME_IGNORE_WHITESPACE)
+		opts->flags |= GIT_DIFF_IGNORE_WHITESPACE;
 }
 
-const git_blame_hunk *git_blame_get_hunk_byline(
-	git_blame *blame,
-	size_t lineno)
+/*
+ * Drop the identical tail of two buffers before diffing them, as git's
+ * xdi_diff() does for diffs without context (which blame uses).  Whole
+ * 1KiB blocks are trimmed, then the cut is moved forward to just past a
+ * newline so that only complete lines are removed.
+ *
+ * Besides saving work this affects the result: where several identical
+ * lines could be matched (blank lines, closing braces), the trimmed
+ * diff can align them differently.  Doing the same keeps blame
+ * identical to git's.  The trimmed lines are unchanged context, which
+ * mapping_finish() fills in.
+ */
+static void trim_common_tail(
+	const char *a, size_t *a_len,
+	const char *b, size_t *b_len)
 {
-	return git_blame_hunk_byline(blame, lineno);
+	const size_t blk = 1024;
+	size_t smaller = *a_len < *b_len ? *a_len : *b_len;
+	size_t trimmed = 0, recovered = 0;
+	const char *ap = a + *a_len, *bp = b + *b_len;
+
+	while (blk + trimmed <= smaller && !memcmp(ap - blk, bp - blk, blk)) {
+		trimmed += blk;
+		ap -= blk;
+		bp -= blk;
+	}
+
+	while (recovered < trimmed)
+		if (ap[recovered++] == '\n')
+			break;
+
+	*a_len -= trimmed - recovered;
+	*b_len -= trimmed - recovered;
 }
-#endif
 
-static int normalize_options(
-		git_blame_options *out,
-		const git_blame_options *in,
-		git_repository *repo)
+/* Fill `st` (already initialized) by diffing `parent` against `suspect`. */
+static int diff_into_mapping(
+	mapping_state *st,
+	const char    *parent,
+	size_t         parent_len,
+	const char    *suspect,
+	size_t         suspect_len,
+	uint32_t       blame_flags)
 {
-	git_blame_options dummy = GIT_BLAME_OPTIONS_INIT;
-	if (!in) in = &dummy;
+	git_diff_options diff_opts = GIT_DIFF_OPTIONS_INIT;
+	int error;
 
-	memcpy(out, in, sizeof(git_blame_options));
+	blame_diff_options(&diff_opts, blame_flags);
+	diff_opts.context_lines = 0;
 
-	/* No newest_commit => HEAD */
-	if (git_oid_is_zero(&out->newest_commit)) {
-		if (git_reference_name_to_id(&out->newest_commit, repo, "HEAD") < 0) {
+	trim_common_tail(parent, &parent_len, suspect, &suspect_len);
+
+	if ((error = git_diff_buffers(
+		parent,  parent_len,  NULL,
+		suspect, suspect_len, NULL,
+		&diff_opts,
+		NULL, NULL, NULL,  /* file_cb, binary_cb, hunk_cb */
+		mapping_line_cb, st)) < 0)
+		return error;
+
+	mapping_finish(st);
+	return 0;
+}
+
+static int build_line_mapping(
+	int32_t  **mapping_out,
+	git_blob  *parent_blob,
+	git_blob  *suspect_blob,
+	size_t     suspect_line_count,
+	uint32_t   blame_flags)
+{
+	mapping_state st;
+	int error;
+
+	*mapping_out = NULL;
+
+	if ((error = mapping_init(&st, suspect_line_count)) < 0)
+		return error;
+
+	if ((error = diff_into_mapping(&st,
+		git_blob_rawcontent(parent_blob),
+		(size_t)git_blob_rawsize(parent_blob),
+		git_blob_rawcontent(suspect_blob),
+		(size_t)git_blob_rawsize(suspect_blob),
+		blame_flags)) < 0) {
+		git__free(st.mapping);
+		return error;
+	}
+
+	*mapping_out = st.mapping;
+	return 0;
+}
+
+/* -------------------------------------------------------------------------
+ * Push a suspect onto the work queue, taking ownership of it.  If a
+ * suspect for the same commit and path is already queued, merge the
+ * ranges into it rather than queueing the commit twice.
+ * ---------------------------------------------------------------------- */
+
+static int push_suspect(git_blame *blame, blame_suspect *s)
+{
+	blame_suspect *existing = NULL;
+	bool queued;
+	size_t i;
+
+	if (s->range_count == 0) {
+		suspect_free(s);
+		return 0;
+	}
+
+	queued = blame_suspect_map_get(&existing, &blame->pending,
+		&s->commit_id) == 0;
+
+	if (queued && strcmp(existing->path, s->path) == 0) {
+		for (i = 0; i < s->range_count; i++) {
+			if (suspect_add_range(existing,
+			                      s->ranges[i].suspect_start,
+			                      s->ranges[i].final_start,
+			                      s->ranges[i].count) < 0) {
+				suspect_free(s);
+				return -1;
+			}
+		}
+		suspect_free(s);
+		return 0;
+	}
+
+	if (git_pqueue_insert(&blame->suspects, s) < 0) {
+		suspect_free(s);
+		return -1;
+	}
+
+	/*
+	 * The queue owns `s` now.  If the commit is already queued at
+	 * another path (it was reached through a rename on one side only),
+	 * leave that suspect in `pending`; this one is processed on its own.
+	 */
+	if (queued)
+		return 0;
+
+	return blame_suspect_map_put(&blame->pending, &s->commit_id, s);
+}
+
+/* -------------------------------------------------------------------------
+ * Attribute every line in `ranges` to a commit
+ * ---------------------------------------------------------------------- */
+
+static int attribute_ranges(
+	git_blame         *blame,
+	const git_oid     *commit_id,
+	const char        *path,
+	const blame_range *ranges,
+	size_t             range_count,
+	bool               boundary)
+{
+	const char *interned = NULL;
+	size_t ri;
+
+	for (ri = 0; ri < range_count; ri++) {
+		const blame_range *r = &ranges[ri];
+		uint32_t j;
+
+		for (j = 0; j < r->count; j++) {
+			uint32_t fl = r->final_start + j;
+			blame_line_attr *attr;
+
+			if (fl >= blame->line_count ||
+			    blame->attribution[fl].path != NULL)
+				continue;
+
+			if (!interned) {
+				interned = git_pool_strdup(&blame->path_pool, path);
+				GIT_ERROR_CHECK_ALLOC(interned);
+			}
+
+			attr = &blame->attribution[fl];
+			git_oid_cpy(&attr->commit_id, commit_id);
+			attr->path      = interned;
+			attr->orig_line = r->suspect_start + j;
+			attr->boundary  = boundary;
+			blame->remaining--;
+		}
+	}
+
+	return 0;
+}
+
+/* -------------------------------------------------------------------------
+ * Rename detection: given a path that exists in `commit` but not in
+ * `parent`, look for a rename in the parent→commit diff.  Returns the
+ * old path (caller-owned) or NULL if no rename was found.
+ * ---------------------------------------------------------------------- */
+
+static int find_rename_in_parent(
+	char       **old_path_out,
+	git_commit  *parent,
+	git_commit  *commit,
+	const char  *new_path)
+{
+	git_tree *commit_tree = NULL;
+	git_tree *parent_tree = NULL;
+	git_diff *diff        = NULL;
+	git_diff_find_options find_opts = GIT_DIFF_FIND_OPTIONS_INIT;
+	size_t i;
+	int error;
+
+	*old_path_out = NULL;
+
+	if ((error = git_commit_tree(&commit_tree, commit)) < 0 ||
+	    (error = git_commit_tree(&parent_tree, parent)) < 0)
+		goto done;
+
+	if ((error = git_diff_tree_to_tree(&diff, git_commit_owner(commit),
+		parent_tree, commit_tree, NULL)) < 0)
+		goto done;
+
+	find_opts.flags = GIT_DIFF_FIND_RENAMES;
+	if ((error = git_diff_find_similar(diff, &find_opts)) < 0)
+		goto done;
+
+	for (i = 0; i < git_diff_num_deltas(diff); i++) {
+		const git_diff_delta *delta = git_diff_get_delta(diff, i);
+
+		if (delta->status == GIT_DELTA_RENAMED &&
+		    strcmp(delta->new_file.path, new_path) == 0) {
+			*old_path_out = git__strdup(delta->old_file.path);
+			if (!*old_path_out)
+				error = -1;
+			break;
+		}
+	}
+
+done:
+	git_diff_free(diff);
+	git_tree_free(commit_tree);
+	git_tree_free(parent_tree);
+	return error;
+}
+
+/* -------------------------------------------------------------------------
+ * Parents of the suspect, with the file as it was in each
+ * ---------------------------------------------------------------------- */
+
+typedef struct {
+	git_commit *commit;
+	git_blob   *blob;   /* NULL when the file is not in this parent */
+	char       *path;   /* the file's path in this parent */
+} blame_parent;
+
+static void blame_parents_free(blame_parent *parents, size_t count)
+{
+	size_t i;
+
+	if (!parents)
+		return;
+
+	for (i = 0; i < count; i++) {
+		git_blob_free(parents[i].blob);
+		git_commit_free(parents[i].commit);
+		git__free(parents[i].path);
+	}
+
+	git__free(parents);
+}
+
+static int resolve_parent(
+	blame_parent *out,
+	git_commit   *commit,
+	unsigned int  idx,
+	const char   *path)
+{
+	int error;
+
+	if ((error = git_commit_parent(&out->commit, commit, idx)) < 0)
+		return error;
+
+	error = commit_blob_bypath(&out->blob, out->commit, path);
+
+	if (error == 0) {
+		out->path = git__strdup(path);
+		GIT_ERROR_CHECK_ALLOC(out->path);
+		return 0;
+	} else if (error != GIT_ENOTFOUND) {
+		return error;
+	}
+
+	git_error_clear();
+
+	/* Not at this path in the parent: maybe it was renamed. */
+	if ((error = find_rename_in_parent(&out->path, out->commit,
+			commit, path)) < 0 || !out->path)
+		return error;
+
+	if ((error = commit_blob_bypath(&out->blob, out->commit,
+			out->path)) == GIT_ENOTFOUND) {
+		git_error_clear();
+		git__free(out->path);
+		out->path = NULL;
+		error = 0;
+	}
+
+	return error;
+}
+
+/* Hand every one of the suspect's lines, unchanged, to a parent. */
+static int pass_all_to_parent(
+	git_blame          *blame,
+	blame_suspect      *suspect,
+	const blame_parent *parent)
+{
+	blame_suspect *passed;
+	size_t i;
+
+	passed = suspect_alloc(git_commit_id(parent->commit),
+		git_commit_time(parent->commit), parent->path);
+	GIT_ERROR_CHECK_ALLOC(passed);
+
+	for (i = 0; i < suspect->range_count; i++) {
+		const blame_range *r = &suspect->ranges[i];
+
+		if (suspect_add_range(passed, r->suspect_start,
+				r->final_start, r->count) < 0) {
+			suspect_free(passed);
 			return -1;
 		}
 	}
 
-	/* min_line 0 really means 1 */
-	if (!out->min_line) out->min_line = 1;
-	/* max_line 0 really means N, but we don't know N yet */
-
-	/* Fix up option implications */
-	if (out->flags & GIT_BLAME_TRACK_COPIES_ANY_COMMIT_COPIES)
-		out->flags |= GIT_BLAME_TRACK_COPIES_SAME_COMMIT_COPIES;
-	if (out->flags & GIT_BLAME_TRACK_COPIES_SAME_COMMIT_COPIES)
-		out->flags |= GIT_BLAME_TRACK_COPIES_SAME_COMMIT_MOVES;
-	if (out->flags & GIT_BLAME_TRACK_COPIES_SAME_COMMIT_MOVES)
-		out->flags |= GIT_BLAME_TRACK_COPIES_SAME_FILE;
-
-	return 0;
+	return push_suspect(blame, passed);
 }
 
-static git_blame_hunk *split_hunk_in_vector(
-		git_vector *vec,
-		git_blame_hunk *hunk,
-		size_t rel_line,
-		bool return_new,
-		git_blame *blame)
+/* -------------------------------------------------------------------------
+ * Core: process one suspect
+ *
+ * This follows git: if the file is unchanged in some parent, that
+ * parent takes every line.  Otherwise each parent in turn takes the
+ * lines its diff shows it already had; whatever no parent takes was
+ * introduced by this commit (including lines a merge resolution added).
+ * ---------------------------------------------------------------------- */
+
+static int process_suspect(git_blame *blame, blame_suspect *suspect)
 {
-	size_t new_line_count;
-	git_blame_hunk *nh;
-
-	/* Don't split if already at a boundary */
-	if (rel_line <= 0 ||
-	    rel_line >= hunk->lines_in_hunk)
-	{
-		return hunk;
-	}
-
-	new_line_count = hunk->lines_in_hunk - rel_line;
-	nh = new_hunk(hunk->final_start_line_number + rel_line,
-		new_line_count, hunk->orig_start_line_number + rel_line,
-		hunk->orig_path, blame);
-
-	if (!nh)
-		return NULL;
-
-	git_oid_cpy(&nh->final_commit_id, &hunk->final_commit_id);
-	git_oid_cpy(&nh->orig_commit_id, &hunk->orig_commit_id);
-
-	/* Adjust hunk that was split */
-	hunk->lines_in_hunk -= new_line_count;
-	git_vector_insert_sorted(vec, nh, NULL);
-	{
-		git_blame_hunk *ret = return_new ? nh : hunk;
-		return ret;
-	}
-}
-
-/*
- * Construct a list of char indices for where lines begin
- * Adapted from core git:
- * https://github.com/gitster/git/blob/be5c9fb9049ed470e7005f159bb923a5f4de1309/builtin/blame.c#L1760-L1789
- */
-static int index_blob_lines(git_blame *blame)
-{
-    const char *buf = blame->final_buf;
-    size_t len = blame->final_buf_size;
-    int num = 0, incomplete = 0, bol = 1;
-    git_blame_line *line = NULL;
-    size_t *i;
-
-    if (len && buf[len-1] != '\n')
-        incomplete++; /* incomplete line at the end */
-
-    while (len--) {
-        if (bol) {
-            i = git_array_alloc(blame->line_index);
-            GIT_ERROR_CHECK_ALLOC(i);
-            *i = buf - blame->final_buf;
-
-            GIT_ASSERT(line == NULL);
-            line = git_array_alloc(blame->lines);
-            GIT_ERROR_CHECK_ALLOC(line);
-
-            line->ptr = buf;
-            bol = 0;
-        }
-
-        if (*buf++ == '\n') {
-            GIT_ASSERT(line);
-            line->len = (buf - line->ptr) - 1;
-            line = NULL;
-
-            num++;
-            bol = 1;
-        }
-    }
-
-    i = git_array_alloc(blame->line_index);
-    GIT_ERROR_CHECK_ALLOC(i);
-    *i = buf - blame->final_buf;
-
-    if (!bol) {
-        GIT_ASSERT(line);
-        line->len = buf - line->ptr;
-	line = NULL;
-    }
-
-    GIT_ASSERT(!line);
-
-    blame->num_lines = num + incomplete;
-    return blame->num_lines;
-}
-
-static git_blame_hunk *hunk_from_entry(git_blame__entry *e, git_blame *blame)
-{
-	const char *summary;
-	git_blame_hunk *h = new_hunk(
-		e->lno+1, e->num_lines, e->s_lno+1, e->suspect->path,
-		blame);
-
-	if (!h)
-		return NULL;
-
-	git_oid_cpy(&h->final_commit_id, git_commit_id(e->suspect->commit));
-	git_oid_cpy(&h->orig_commit_id, git_commit_id(e->suspect->commit));
-
-	if (git_commit_author_with_mailmap(
-		&h->final_signature, e->suspect->commit, blame->mailmap) < 0 ||
-	    git_commit_committer_with_mailmap(
-		&h->final_committer, e->suspect->commit, blame->mailmap) < 0 ||
-	    git_signature_dup(&h->orig_signature, h->final_signature) < 0 ||
-	    git_signature_dup(&h->orig_committer, h->final_committer) < 0 ||
-	    (summary = git_commit_summary(e->suspect->commit)) == NULL ||
-	    (h->summary = git__strdup(summary)) == NULL) {
-		free_hunk(h);
-		return NULL;
-	}
-
-	h->boundary = e->is_boundary ? 1 : 0;
-	return h;
-}
-
-static int load_blob(git_blame *blame)
-{
+	git_commit    *commit  = NULL;
+	git_blob      *blob    = NULL;
+	blame_parent  *parents = NULL;
+	blame_suspect *passed  = NULL;
+	blame_suspect  remaining = {0}, next = {0};
+	int32_t       *mapping = NULL;
+	unsigned int   nparents = 0, pi;
+	size_t         line_count, ri;
 	int error;
 
-	if (blame->final_blob) return 0;
+	if ((error = git_commit_lookup(&commit, blame->repo,
+			&suspect->commit_id)) < 0)
+		goto done;
 
-	error = git_commit_lookup(&blame->final, blame->repository, &blame->options.newest_commit);
-	if (error < 0)
-		goto cleanup;
-	error = git_object_lookup_bypath((git_object**)&blame->final_blob,
-			(git_object*)blame->final, blame->path, GIT_OBJECT_BLOB);
+	nparents = git_commit_parentcount(commit);
 
-cleanup:
-	return error;
-}
+	if ((blame->options.flags & GIT_BLAME_FIRST_PARENT) && nparents > 1)
+		nparents = 1;
 
-static int blame_internal(git_blame *blame)
-{
-	int error;
-	git_blame__entry *ent = NULL;
-	git_blame__origin *o;
+	/* A root commit or the requested oldest commit takes everything */
+	if (nparents == 0 ||
+	    (!git_oid_is_zero(&blame->options.oldest_commit) &&
+	     git_oid_equal(&suspect->commit_id, &blame->options.oldest_commit))) {
+		error = attribute_ranges(blame, &suspect->commit_id,
+			suspect->path, suspect->ranges, suspect->range_count, true);
+		goto done;
+	}
 
-	if ((error = load_blob(blame)) < 0 ||
-	    (error = git_blame__get_origin(&o, blame, blame->final, blame->path)) < 0)
-		goto on_error;
+	if ((error = commit_blob_bypath(&blob, commit, suspect->path)) < 0)
+		goto done;
 
-	if (git_blob_rawsize(blame->final_blob) > SIZE_MAX) {
-		git_error_set(GIT_ERROR_NOMEMORY, "blob is too large to blame");
+	parents = git__calloc(nparents, sizeof(blame_parent));
+	if (!parents) {
 		error = -1;
-		goto on_error;
+		goto done;
 	}
 
-	blame->final_buf = git_blob_rawcontent(blame->final_blob);
-	blame->final_buf_size = (size_t)git_blob_rawsize(blame->final_blob);
+	for (pi = 0; pi < nparents; pi++) {
+		if ((error = resolve_parent(&parents[pi], commit, pi,
+				suspect->path)) < 0)
+			goto done;
+	}
 
-	ent = git__calloc(1, sizeof(git_blame__entry));
-	GIT_ERROR_CHECK_ALLOC(ent);
+	for (pi = 0; pi < nparents; pi++) {
+		if (parents[pi].blob &&
+		    git_oid_equal(git_blob_id(parents[pi].blob), git_blob_id(blob))) {
+			error = pass_all_to_parent(blame, suspect, &parents[pi]);
+			goto done;
+		}
+	}
 
-	ent->num_lines = index_blob_lines(blame);
-	ent->lno = blame->options.min_line - 1;
-	ent->num_lines = ent->num_lines - blame->options.min_line + 1;
-	if (blame->options.max_line > 0)
-		ent->num_lines = blame->options.max_line - blame->options.min_line + 1;
-	ent->s_lno = ent->lno;
-	ent->suspect = o;
+	line_count = count_lines(git_blob_rawcontent(blob),
+		(size_t)git_blob_rawsize(blob));
 
-	blame->ent = ent;
+	/* Take over the suspect's ranges; it is freed by our caller. */
+	remaining = *suspect;
+	suspect->ranges      = NULL;
+	suspect->range_count = 0;
+	suspect->range_alloc = 0;
 
-	if ((error = git_blame__like_git(blame, blame->options.flags)) < 0)
-		goto on_error;
+	for (pi = 0; pi < nparents && remaining.range_count > 0; pi++) {
+		if (!parents[pi].blob)
+			continue;
 
-	for (ent = blame->ent; ent; ent = ent->next) {
-		git_blame_hunk *h = hunk_from_entry(ent, blame);
+		if ((error = build_line_mapping(&mapping, parents[pi].blob, blob,
+				line_count, blame->options.flags)) < 0)
+			goto done;
 
-		if (!h) {
+		passed = suspect_alloc(git_commit_id(parents[pi].commit),
+			git_commit_time(parents[pi].commit), parents[pi].path);
+		if (!passed) {
 			error = -1;
-			goto on_error;
+			goto done;
 		}
 
-		git_vector_insert(&blame->hunks, h);
-	}
+		for (ri = 0; ri < remaining.range_count; ri++) {
+			const blame_range *r = &remaining.ranges[ri];
+			uint32_t j;
 
-on_error:
-	for (ent = blame->ent; ent; ) {
-		git_blame__entry *next = ent->next;
-		git_blame__free_entry(ent);
-		ent = next;
-	}
+			for (j = 0; j < r->count; j++) {
+				uint32_t sl = r->suspect_start + j;
+				uint32_t fl = r->final_start   + j;
+				int32_t  pl = (sl < line_count) ? mapping[sl] : -1;
 
-	return error;
-}
+				if (pl >= 0)
+					error = suspect_add_range(passed, (uint32_t)pl, fl, 1);
+				else
+					error = suspect_add_range(&next, sl, fl, 1);
 
-/*******************************************************************************
- * File blaming
- ******************************************************************************/
-
-int git_blame_file(
-		git_blame **out,
-		git_repository *repo,
-		const char *path,
-		git_blame_options *options)
-{
-	int error = -1;
-	git_blame_options normOptions = GIT_BLAME_OPTIONS_INIT;
-	git_blame *blame = NULL;
-
-	GIT_ASSERT_ARG(out);
-	GIT_ASSERT_ARG(repo);
-	GIT_ASSERT_ARG(path);
-
-	if ((error = normalize_options(&normOptions, options, repo)) < 0)
-		goto on_error;
-
-	blame = git_blame__alloc(repo, normOptions, path);
-	GIT_ERROR_CHECK_ALLOC(blame);
-
-	if ((error = load_blob(blame)) < 0)
-		goto on_error;
-
-	if ((error = blame_internal(blame)) < 0)
-		goto on_error;
-
-	*out = blame;
-	return 0;
-
-on_error:
-	git_blame_free(blame);
-	return error;
-}
-
-/*******************************************************************************
- * Buffer blaming
- *******************************************************************************/
-
-static bool hunk_is_bufferblame(git_blame_hunk *hunk)
-{
-	return hunk && git_oid_is_zero(&hunk->final_commit_id);
-}
-
-static int buffer_hunk_cb(
-	const git_diff_delta *delta,
-	const git_diff_hunk *hunk,
-	void *payload)
-{
-	git_blame *blame = (git_blame*)payload;
-	uint32_t wedge_line;
-
-	GIT_UNUSED(delta);
-
-	wedge_line = (hunk->new_start >= hunk->old_start || hunk->old_lines==0) ? hunk->new_start : hunk->old_start;
-	blame->current_diff_line = wedge_line;
-	blame->current_hunk = (git_blame_hunk*)git_blame_hunk_byline(blame, wedge_line);
-	if (!blame->current_hunk) {
-		/* Line added at the end of the file */
-		blame->current_hunk = new_hunk(wedge_line, 0, wedge_line,
-			blame->path, blame);
-		blame->current_diff_line++;
-		GIT_ERROR_CHECK_ALLOC(blame->current_hunk);
-		git_vector_insert(&blame->hunks, blame->current_hunk);
-	} else if (!hunk_starts_at_or_after_line(blame->current_hunk, wedge_line)){
-		/* If this hunk doesn't start between existing hunks, split a hunk up so it does */
-		blame->current_hunk = split_hunk_in_vector(&blame->hunks, blame->current_hunk,
-				wedge_line - blame->current_hunk->final_start_line_number, true,
-				blame);
-		GIT_ERROR_CHECK_ALLOC(blame->current_hunk);
-	}
-
-	return 0;
-}
-
-static int ptrs_equal_cmp(const void *a, const void *b) { return a<b ? -1 : a>b ? 1 : 0; }
-static int buffer_line_cb(
-	const git_diff_delta *delta,
-	const git_diff_hunk *hunk,
-	const git_diff_line *line,
-	void *payload)
-{
-	git_blame *blame = (git_blame*)payload;
-
-	GIT_UNUSED(delta);
-	GIT_UNUSED(hunk);
-	GIT_UNUSED(line);
-
-	if (line->origin == GIT_DIFF_LINE_ADDITION) {
-		if (hunk_is_bufferblame(blame->current_hunk) &&
-		    hunk_ends_at_or_before_line(blame->current_hunk, blame->current_diff_line)) {
-			/* Append to the current buffer-blame hunk */
-			blame->current_hunk->lines_in_hunk++;
-			shift_hunks_by(&blame->hunks, blame->current_diff_line, 1);
-		} else {
-			/* Create a new buffer-blame hunk with this line */
-			shift_hunks_by(&blame->hunks, blame->current_diff_line, 1);
-			blame->current_hunk = new_hunk(blame->current_diff_line, 1, 0, blame->path, blame);
-			GIT_ERROR_CHECK_ALLOC(blame->current_hunk);
-			git_vector_insert_sorted(&blame->hunks, blame->current_hunk, NULL);
-		}
-		blame->current_diff_line++;
-	}
-
-	if (line->origin == GIT_DIFF_LINE_DELETION) {
-		/* Trim the line from the current hunk; remove it if it's now empty */
-		size_t shift_base = blame->current_diff_line + blame->current_hunk->lines_in_hunk;
-
-		if (--(blame->current_hunk->lines_in_hunk) == 0) {
-			size_t i;
-			size_t i_next;
-			if (!git_vector_search2(&i, &blame->hunks, ptrs_equal_cmp, blame->current_hunk)) {
-				git_vector_remove(&blame->hunks, i);
-				free_hunk(blame->current_hunk);
-				i_next = min( i , blame->hunks.length -1);
-				blame->current_hunk = (git_blame_hunk*)git_blame_hunk_byindex(blame, (uint32_t)i_next);
+				if (error < 0)
+					goto done;
 			}
 		}
-		shift_hunks_by(&blame->hunks, shift_base, -1);
+
+		git__free(mapping);
+		mapping = NULL;
+
+		error = push_suspect(blame, passed);
+		passed = NULL;
+		if (error < 0)
+			goto done;
+
+		git__free(remaining.ranges);
+		remaining.ranges      = next.ranges;
+		remaining.range_count = next.range_count;
+		remaining.range_alloc = next.range_alloc;
+		memset(&next, 0, sizeof(next));
+	}
+
+	error = attribute_ranges(blame, &suspect->commit_id, suspect->path,
+		remaining.ranges, remaining.range_count, false);
+
+done:
+	git__free(mapping);
+	suspect_free(passed);
+	git__free(remaining.ranges);
+	git__free(next.ranges);
+	blame_parents_free(parents, nparents);
+	git_blob_free(blob);
+	git_commit_free(commit);
+	return error;
+}
+
+/* -------------------------------------------------------------------------
+ * Main blame traversal loop
+ * ---------------------------------------------------------------------- */
+
+static int run_blame(
+	git_blame  *blame,
+	git_commit *start_commit,
+	uint32_t    first_line,
+	uint32_t    line_count)
+{
+	blame_suspect *s;
+	int error;
+
+	s = suspect_alloc(git_commit_id(start_commit),
+		git_commit_time(start_commit), blame->path);
+	GIT_ERROR_CHECK_ALLOC(s);
+
+	if (suspect_add_range(s, first_line, first_line, line_count) < 0) {
+		suspect_free(s);
+		return -1;
+	}
+
+	if ((error = push_suspect(blame, s)) < 0)
+		return error;
+
+	while (blame->remaining > 0 &&
+	       (s = git_pqueue_pop(&blame->suspects)) != NULL) {
+		blame_suspect *queued = NULL;
+
+		/* Lines that reach this commit from now on queue it anew. */
+		if (blame_suspect_map_get(&queued, &blame->pending,
+				&s->commit_id) == 0 && queued == s)
+			blame_suspect_map_remove(&blame->pending, &s->commit_id);
+
+		error = process_suspect(blame, s);
+		suspect_free(s);
+
+		if (error < 0)
+			return error;
+	}
+
+	return 0;
+}
+
+/* -------------------------------------------------------------------------
+ * Build output hunks from the per-line attribution
+ * ---------------------------------------------------------------------- */
+
+static int fill_signature(
+	git_signature      **out,
+	git_mailmap         *mailmap,
+	const git_signature *sig)
+{
+	if (!sig) {
+		*out = NULL;
+		return 0;
+	}
+	if (mailmap)
+		return git_mailmap_resolve_signature(out, mailmap, sig);
+	return git_signature_dup(out, sig);
+}
+
+static int collect_hunks(git_blame *blame)
+{
+	/* Honour min_line / max_line: only emit hunks for the requested range */
+	size_t first = blame->options.min_line > 0 ?
+	               blame->options.min_line - 1 : 0;
+	size_t last  = blame->options.max_line > 0 ?
+	               blame->options.max_line : blame->line_count;
+	size_t i;
+
+	if (last > blame->line_count) last = blame->line_count;
+	i = first;
+
+	while (i < last) {
+		blame_line_attr *attr = &blame->attribution[i];
+		git_commit      *commit = NULL;
+		git_blame_hunk  *hunk;
+		size_t           run;
+		int error = 0;
+
+		/*
+		 * Extend the hunk while consecutive lines share the same commit
+		 * and have consecutive orig_line numbers.  A gap in orig_line
+		 * means lines were deleted between them in the original file, so
+		 * they belong to separate hunks even with the same commit.
+		 */
+		run = 1;
+		while (i + run < last &&
+		       git_oid_equal(&blame->attribution[i + run].commit_id,
+		                     &attr->commit_id) &&
+		       blame->attribution[i + run].orig_line ==
+		           blame->attribution[i + run - 1].orig_line + 1)
+			run++;
+
+		hunk = git_array_alloc(blame->hunks);
+		GIT_ERROR_CHECK_ALLOC(hunk);
+		memset(hunk, 0, sizeof(*hunk));
+
+		hunk->final_start_line_number = i + 1; /* 1-based */
+		hunk->lines_in_hunk           = run;
+		hunk->orig_start_line_number  = attr->orig_line + 1; /* 1-based */
+		hunk->boundary                = attr->boundary;
+		hunk->orig_path               = attr->path ? attr->path : "";
+
+		git_oid_cpy(&hunk->final_commit_id, &attr->commit_id);
+		git_oid_cpy(&hunk->orig_commit_id,  &attr->commit_id);
+
+		if (!git_oid_is_zero(&attr->commit_id)) {
+			if ((error = git_commit_lookup(&commit, blame->repo,
+			                               &attr->commit_id)) < 0)
+				return error;
+
+			if ((error = fill_signature(&hunk->final_signature,
+			                            blame->mailmap,
+			                            git_commit_author(commit))) < 0 ||
+			    (error = fill_signature(&hunk->final_committer,
+			                            blame->mailmap,
+			                            git_commit_committer(commit))) < 0) {
+				git_commit_free(commit);
+				return error;
+			}
+
+			/* orig == final in our implementation (no copy detection) */
+			hunk->orig_signature = hunk->final_signature;
+			hunk->orig_committer = hunk->final_committer;
+
+			{
+				const char *summary = git_commit_summary(commit);
+				if (summary)
+					hunk->summary = git_pool_strdup(&blame->path_pool,
+					                                summary);
+			}
+
+			git_commit_free(commit);
+		}
+
+		i += run;
+	}
+
+	return 0;
+}
+
+/* -------------------------------------------------------------------------
+ * Build the lines array for git_blame_line_byindex
+ * ---------------------------------------------------------------------- */
+
+static int build_lines_array(git_blame *blame)
+{
+	size_t i;
+
+	for (i = 0; i < blame->line_count; i++) {
+		git_blame_line *l = git_array_alloc(blame->lines);
+		GIT_ERROR_CHECK_ALLOC(l);
+		l->ptr = blame->line_ptrs[i];
+		l->len = blame->line_lens[i];
 	}
 	return 0;
 }
 
-int git_blame_buffer(
-		git_blame **out,
-		git_blame *reference,
-		const char *buffer,
-		size_t buffer_len)
+/* -------------------------------------------------------------------------
+ * Public API
+ * ---------------------------------------------------------------------- */
+
+git_blame *git_blame__alloc(
+	git_repository    *repo,
+	git_blame_options  opts,
+	const char        *path)
 {
-	git_blame *blame;
-	git_diff_options diffopts = GIT_DIFF_OPTIONS_INIT;
-	size_t i;
-	git_blame_hunk *hunk;
+	git_blame *blame = blame_alloc(repo, opts);
 
-	diffopts.context_lines = 0;
-
-	GIT_ASSERT_ARG(out);
-	GIT_ASSERT_ARG(reference);
-	GIT_ASSERT_ARG(buffer && buffer_len);
-
-	blame = git_blame__alloc(reference->repository, reference->options, reference->path);
-	GIT_ERROR_CHECK_ALLOC(blame);
-
-	/* Duplicate all of the hunk structures in the reference blame */
-	git_vector_foreach(&reference->hunks, i, hunk) {
-		git_blame_hunk *h = dup_hunk(hunk, blame);
-		GIT_ERROR_CHECK_ALLOC(h);
-
-		git_vector_insert(&blame->hunks, h);
+	if (blame && !(blame->path = git_pool_strdup(&blame->path_pool, path))) {
+		git_blame_free(blame);
+		return NULL;
 	}
 
-	/* Diff to the reference blob */
-	git_diff_blob_to_buffer(reference->final_blob, blame->path,
-		buffer, buffer_len, blame->path, &diffopts,
-		NULL, NULL, buffer_hunk_cb, buffer_line_cb, blame);
-
-	*out = blame;
-	return 0;
+	return blame;
 }
 
 int git_blame_options_init(git_blame_options *opts, unsigned int version)
@@ -655,9 +1050,317 @@ int git_blame_options_init(git_blame_options *opts, unsigned int version)
 	return 0;
 }
 
+int git_blame_file(
+	git_blame         **out,
+	git_repository     *repo,
+	const char         *path,
+	git_blame_options  *options)
+{
+	git_blame_options  opts = GIT_BLAME_OPTIONS_INIT;
+	git_blame         *blame = NULL;
+	git_commit        *start_commit = NULL;
+	git_oid            start_id;
+	size_t             first, last, i;
+	int error = 0;
+
+	GIT_ASSERT_ARG(out);
+	GIT_ASSERT_ARG(repo);
+	GIT_ASSERT_ARG(path);
+
+	if (options) {
+		GIT_ERROR_CHECK_VERSION(
+			options, GIT_BLAME_OPTIONS_VERSION, "git_blame_options");
+		opts = *options;
+	}
+
+	blame = git_blame__alloc(repo, opts, path);
+	GIT_ERROR_CHECK_ALLOC(blame);
+
+	if (opts.flags & GIT_BLAME_USE_MAILMAP &&
+	    (error = git_mailmap_from_repository(&blame->mailmap, repo)) < 0)
+		goto done;
+
+	/* Resolve the starting commit */
+	if (!git_oid_is_zero(&opts.newest_commit))
+		git_oid_cpy(&start_id, &opts.newest_commit);
+	else if ((error = git_reference_name_to_id(&start_id, repo, "HEAD")) < 0)
+		goto done;
+
+	if ((error = git_commit_lookup(&start_commit, repo, &start_id)) < 0 ||
+	    (error = commit_blob_bypath(&blame->final_blob, start_commit, path)) < 0)
+		goto done;
+
+	if ((error = split_into_lines(&blame->line_ptrs, &blame->line_lens,
+	                              &blame->line_count,
+	                              git_blob_rawcontent(blame->final_blob),
+	                              (size_t)git_blob_rawsize(blame->final_blob))) < 0)
+		goto done;
+
+	if (blame->line_count > 0) {
+		blame->attribution = git__calloc(blame->line_count,
+			sizeof(blame_line_attr));
+		if (!blame->attribution) {
+			error = -1;
+			goto done;
+		}
+	}
+
+	/* Only lines in [min_line, max_line] are blamed */
+	first = opts.min_line > 0 ? opts.min_line - 1 : 0;
+	last  = opts.max_line > 0 ? opts.max_line : blame->line_count;
+
+	if (last > blame->line_count)
+		last = blame->line_count;
+	if (first > last)
+		first = last;
+
+	/* Mark lines outside the range as already attributed */
+	for (i = 0; i < blame->line_count; i++) {
+		if (i < first || i >= last)
+			blame->attribution[i].path = ""; /* sentinel */
+	}
+
+	blame->remaining = last - first;
+
+	if (blame->remaining > 0 &&
+	    (error = run_blame(blame, start_commit,
+		(uint32_t)first, (uint32_t)(last - first))) < 0)
+		goto done;
+
+	if ((error = collect_hunks(blame)) < 0 ||
+	    (error = build_lines_array(blame)) < 0)
+		goto done;
+
+	*out = blame;
+	blame = NULL;
+
+done:
+	git_commit_free(start_commit);
+	git_blame_free(blame);
+	return error;
+}
+
+int git_blame_file_from_buffer(
+	git_blame         **out,
+	git_repository     *repo,
+	const char         *path,
+	const char         *contents,
+	size_t              contents_len,
+	git_blame_options  *options)
+{
+	git_blame *base  = NULL;
+	int error;
+
+	GIT_ASSERT_ARG(out);
+	GIT_ASSERT_ARG(repo);
+	GIT_ASSERT_ARG(path);
+
+	if ((error = git_blame_file(&base, repo, path, options)) < 0)
+		return error;
+
+	/*
+	 * No buffer means there is no working copy to compare against:
+	 * the result is the blame of the committed file.  An empty buffer
+	 * is different: it is a file whose contents were removed.
+	 */
+	if (!contents) {
+		*out = base;
+		return 0;
+	}
+
+	error = git_blame_buffer(out, base, contents, contents_len);
+	git_blame_free(base);
+	return error;
+}
+
+int git_blame_buffer(
+	git_blame      **out,
+	git_blame       *base,
+	const char      *buffer,
+	size_t           buffer_len)
+{
+	git_blame            *blame = NULL;
+	mapping_state         st = {0};
+	const git_blame_hunk *hunk = NULL;
+	const char           *hunk_path = NULL;
+	size_t                base_line_count, i;
+	int error = 0;
+
+	GIT_ASSERT_ARG(out);
+	GIT_ASSERT_ARG(base);
+	GIT_ASSERT_ARG(buffer);
+
+	blame = git_blame__alloc(base->repo, base->options,
+		base->path ? base->path : "");
+	GIT_ERROR_CHECK_ALLOC(blame);
+
+	if ((error = split_into_lines(&blame->line_ptrs, &blame->line_lens,
+	                              &blame->line_count, buffer, buffer_len)) < 0)
+		goto done;
+
+	if (blame->line_count == 0)
+		goto finish;
+
+	blame->attribution = git__calloc(blame->line_count, sizeof(blame_line_attr));
+	if (!blame->attribution) {
+		error = -1;
+		goto done;
+	}
+
+	base_line_count = git_blame_linecount(base);
+
+	/*
+	 * Diff the committed blob against the buffer.  Use the same mapping
+	 * machinery as the history traversal: context lines inherit attribution
+	 * from the corresponding base line; addition lines get a zero OID.
+	 *
+	 * This correctly handles files with repeated identical lines (e.g. the
+	 * same content attributed to different commits) because we follow the
+	 * diff's LCS alignment rather than a naive positional mapping.
+	 */
+	if ((error = mapping_init(&st, blame->line_count)) < 0 ||
+	    (error = diff_into_mapping(&st,
+			base->final_blob ? git_blob_rawcontent(base->final_blob) : "",
+			base->final_blob ? (size_t)git_blob_rawsize(base->final_blob) : 0,
+			buffer, buffer_len, base->options.flags)) < 0)
+		goto done;
+
+	for (i = 0; i < blame->line_count; i++) {
+		blame_line_attr *attr = &blame->attribution[i];
+		int32_t base_line = st.mapping[i];  /* 0-based, or -1 if new */
+
+		if (base_line >= 0 && (size_t)base_line < base_line_count) {
+			size_t lineno = (size_t)base_line + 1;
+
+			/* Consecutive lines usually share a hunk. */
+			if (!hunk ||
+			    lineno < hunk->final_start_line_number ||
+			    lineno >= hunk->final_start_line_number + hunk->lines_in_hunk) {
+				if ((hunk = git_blame_hunk_byline(base, lineno)) != NULL) {
+					/* `base` may be freed before this blame is. */
+					hunk_path = git_pool_strdup(&blame->path_pool,
+						hunk->orig_path ? hunk->orig_path : "");
+					if (!hunk_path) {
+						error = -1;
+						goto done;
+					}
+				}
+			}
+
+			if (hunk) {
+				git_oid_cpy(&attr->commit_id, &hunk->final_commit_id);
+				attr->path      = hunk_path;
+				attr->orig_line = (uint32_t)(hunk->orig_start_line_number - 1 +
+					(lineno - hunk->final_start_line_number));
+				attr->boundary  = hunk->boundary;
+				continue;
+			}
+		}
+
+		/* New in buffer (or beyond base): uncommitted */
+		git_oid_clear(&attr->commit_id, GIT_OID_SHA1);
+		attr->path      = blame->path;
+		attr->orig_line = (uint32_t)i; /* buffer index */
+		attr->boundary  = false;
+	}
+
+finish:
+	if ((error = collect_hunks(blame)) < 0 ||
+	    (error = build_lines_array(blame)) < 0)
+		goto done;
+
+	*out = blame;
+	blame = NULL;
+
+done:
+	git__free(st.mapping);
+	git_blame_free(blame);
+	return error;
+}
+
+/* -------------------------------------------------------------------------
+ * Query API
+ * ---------------------------------------------------------------------- */
+
+size_t git_blame_linecount(git_blame *blame)
+{
+	GIT_ASSERT_ARG(blame);
+	return blame->line_count;
+}
+
+size_t git_blame_hunkcount(git_blame *blame)
+{
+	GIT_ASSERT_ARG(blame);
+	return git_array_size(blame->hunks);
+}
+
+const git_blame_hunk *git_blame_hunk_byindex(git_blame *blame, size_t index)
+{
+	GIT_ASSERT_ARG_WITH_RETVAL(blame, NULL);
+	return git_array_get(blame->hunks, index);
+}
+
+const git_blame_hunk *git_blame_hunk_byline(git_blame *blame, size_t lineno)
+{
+	size_t lo = 0, hi;
+
+	GIT_ASSERT_ARG_WITH_RETVAL(blame, NULL);
+
+	if (lineno == 0 || lineno > blame->line_count)
+		return NULL;
+
+	/* Hunks are sorted by final_start_line_number and do not overlap */
+	hi = git_array_size(blame->hunks);
+
+	while (lo < hi) {
+		size_t mid = lo + (hi - lo) / 2;
+		git_blame_hunk *hunk = git_array_get(blame->hunks, mid);
+
+		if (lineno < hunk->final_start_line_number)
+			hi = mid;
+		else if (lineno >= hunk->final_start_line_number + hunk->lines_in_hunk)
+			lo = mid + 1;
+		else
+			return hunk;
+	}
+
+	return NULL;
+}
+
+const git_blame_line *git_blame_line_byindex(git_blame *blame, size_t idx)
+{
+	GIT_ASSERT_ARG_WITH_RETVAL(blame, NULL);
+
+	if (idx == 0 || idx > blame->line_count)
+		return NULL;
+
+	return git_array_get(blame->lines, idx - 1);
+}
+
+/* -------------------------------------------------------------------------
+ * Deprecated API shims
+ * ---------------------------------------------------------------------- */
+
 #ifndef GIT_DEPRECATE_HARD
+
 int git_blame_init_options(git_blame_options *opts, unsigned int version)
 {
 	return git_blame_options_init(opts, version);
 }
+
+uint32_t git_blame_get_hunk_count(git_blame *blame)
+{
+	return (uint32_t)git_blame_hunkcount(blame);
+}
+
+const git_blame_hunk *git_blame_get_hunk_byindex(git_blame *blame, uint32_t index)
+{
+	return git_blame_hunk_byindex(blame, (size_t)index);
+}
+
+const git_blame_hunk *git_blame_get_hunk_byline(git_blame *blame, size_t lineno)
+{
+	return git_blame_hunk_byline(blame, lineno);
+}
+
 #endif

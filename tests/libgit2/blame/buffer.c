@@ -434,3 +434,26 @@ void test_blame_buffer__reblame_buffer_result(void)
 
 	git_blame_free(reblame);
 }
+
+void test_blame_buffer__empty_buffer_from_file(void)
+{
+	git_blame_free(g_bufferblame);
+	g_bufferblame = NULL;
+
+	/* An empty buffer is an emptied file, not "no buffer". */
+	cl_git_pass(git_blame_file_from_buffer(&g_bufferblame, g_repo,
+		"b.txt", "", 0, NULL));
+	cl_assert_equal_i(0, git_blame_linecount(g_bufferblame));
+	cl_assert_equal_i(0, git_blame_hunkcount(g_bufferblame));
+}
+
+void test_blame_buffer__null_buffer_from_file(void)
+{
+	/* A NULL buffer means "no working copy": blame the committed file. */
+	cl_git_pass(git_blame_file_from_buffer(&g_bufferblame, g_repo,
+		"b.txt", NULL, 0, NULL));
+	cl_assert_equal_i(git_blame_linecount(g_fileblame),
+		git_blame_linecount(g_bufferblame));
+	cl_assert_equal_i(git_blame_hunkcount(g_fileblame),
+		git_blame_hunkcount(g_bufferblame));
+}
