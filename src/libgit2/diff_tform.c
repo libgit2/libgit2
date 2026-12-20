@@ -1037,12 +1037,50 @@ static uint16_t source_threshold(
 	return opts->copy_threshold;
 }
 
+static const char *path_basename(const char *path)
+{
+	const char *slash = strrchr(path, '/');
+	return slash ? slash + 1 : path;
+}
+
+static bool same_basename(const git_diff_delta *src, const git_diff_delta *tgt)
+{
+	return strcmp(path_basename(src->old_file.path),
+		path_basename(tgt->new_file.path)) == 0;
+}
+
+/*
+ * The only source with the same file name as the target, if there is
+ * exactly one; otherwise -1.
+ */
+static ssize_t unique_basename_source(git_diff *diff, size_t t)
+{
+	git_diff_delta *delta = GIT_VECTOR_GET(&diff->deltas, t);
+	const char *base = path_basename(delta->new_file.path);
+	ssize_t found = -1;
+	size_t s;
+
+	git_vector_foreach(&diff->deltas, s, delta) {
+		if (s == t || !(delta->flags & GIT_DIFF_FLAG__IS_RENAME_SOURCE) ||
+		    strcmp(path_basename(delta->old_file.path), base) != 0)
+			continue;
+
+		if (found >= 0)
+			return -1;
+
+		found = (ssize_t)s;
+	}
+
+	return found;
+}
+
 int git_diff__find_similar_source(
 	size_t *src_idx,
 	uint16_t *similarity,
 	git_diff *diff,
 	const char *path,
-	const git_diff_find_options *given_opts)
+	const git_diff_find_options *given_opts,
+	unsigned int flags)
 {
 	git_diff_find_options opts = GIT_DIFF_FIND_OPTIONS_INIT;
 	git_diff_delta *delta, *tgt = NULL;
@@ -1050,7 +1088,7 @@ int git_diff__find_similar_source(
 	void **sigcache = NULL;
 	size_t num_deltas, sigcache_size, tried = 0, best_idx = 0, s, t = 0, i;
 	int best = -1, score, error = 0;
-	bool exact_only, flags_saved = false;
+	bool exact_only, flags_saved = false, best_same_name = false;
 
 	GIT_ASSERT_ARG(src_idx);
 	GIT_ASSERT_ARG(similarity);
@@ -1125,6 +1163,35 @@ int git_diff__find_similar_source(
 	}
 
 	/*
+	 * As git does: try the one source with the same name first, and
+	 * if it is close enough (halfway from the threshold to identical)
+	 * look no further.  This is only for renames: copy detection is
+	 * asked for to find more, and breaking rewrites says that a name
+	 * says nothing about the contents.
+	 */
+	if (best < 100 && !exact_only &&
+	    (flags & GIT_DIFF_FIND_SOURCE_BASENAME) &&
+	    !(opts.flags & (GIT_DIFF_FIND_COPIES |
+	                    GIT_DIFF_FIND_COPIES_FROM_UNMODIFIED |
+	                    GIT_DIFF_FIND_REWRITES |
+	                    GIT_DIFF_BREAK_REWRITES))) {
+		ssize_t b = unique_basename_source(diff, t);
+
+		if (b >= 0) {
+			if ((error = similarity_measure(&score, diff, &opts,
+					sigcache, 2 * (size_t)b, 2 * t + 1)) < 0)
+				goto done;
+
+			if (2 * score >= 100 + source_threshold(&opts,
+					GIT_VECTOR_GET(&diff->deltas, (size_t)b), tgt)) {
+				best = score;
+				best_idx = (size_t)b;
+				goto found;
+			}
+		}
+	}
+
+	/*
 	 * Otherwise measure only this target against each source, rather
 	 * than every target against every source.  Ties go to the first
 	 * source, as in git_diff_find_similar.
@@ -1138,9 +1205,17 @@ int git_diff__find_similar_source(
 					sigcache, 2 * s, 2 * t + 1)) < 0)
 				goto done;
 
-			if (score > best) {
+			/*
+			 * As git does with the basename option: of equally
+			 * similar sources, one with the same name wins.
+			 */
+			if (score > best ||
+			    (score == best && score >= 0 &&
+			     (flags & GIT_DIFF_FIND_SOURCE_BASENAME) &&
+			     !best_same_name && same_basename(delta, tgt))) {
 				best = score;
 				best_idx = s;
+				best_same_name = same_basename(delta, tgt);
 			}
 
 			if (++tried > opts.rename_limit)
@@ -1156,6 +1231,7 @@ int git_diff__find_similar_source(
 		goto done;
 	}
 
+found:
 	*src_idx = best_idx;
 	*similarity = (uint16_t)(best > 100 ? 100 : best);
 

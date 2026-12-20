@@ -778,7 +778,7 @@ static int find_rename_in_parent(
 	find_opts.flags = GIT_DIFF_FIND_RENAMES;
 
 	error = git_diff__find_similar_source(&src_idx, &similarity,
-		diff, new_path, &find_opts);
+		diff, new_path, &find_opts, 0);
 
 	if (error == GIT_ENOTFOUND) {
 		git_error_clear();

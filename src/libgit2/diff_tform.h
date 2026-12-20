@@ -35,12 +35,31 @@ extern int git_diff_find_similar__calc_similarity(
  * source delta (its `old_file` is the source) and `similarity` its
  * score (100 for an exact match).  Returns GIT_ENOTFOUND if `path` is
  * not a rename target or no source is similar enough.
+ *
+ * `flags` are GIT_DIFF_FIND_SOURCE_* values, which change the search
+ * from what git_diff_find_similar would find.
  */
+typedef enum {
+	/*
+	 * Like git's rename detection: when looking only for renames (not
+	 * copies, and not breaking rewrites), if exactly one source has the
+	 * same file name as the target (in any directory), and it is at
+	 * least halfway from the rename threshold to identical, take it
+	 * without comparing any other source.  Otherwise search as usual.
+	 * A different source could be more similar; git accepts that, as
+	 * files are mostly moved without being renamed.  And in the full
+	 * search, of equally similar sources, prefer one with the same file
+	 * name, as git does.
+	 */
+	GIT_DIFF_FIND_SOURCE_BASENAME = (1u << 0)
+} git_diff_find_source_t;
+
 extern int git_diff__find_similar_source(
 	size_t *src_idx,
 	uint16_t *similarity,
 	git_diff *diff,
 	const char *path,
-	const git_diff_find_options *opts);
+	const git_diff_find_options *opts,
+	unsigned int flags);
 
 #endif
