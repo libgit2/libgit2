@@ -1081,6 +1081,28 @@ static void print_download_speed_info(size_t received_size, size_t elapsed_time)
 }
 
 /*
+ * print_download_info
+ * --------------------
+ * Prints human-readable file size and destination path before downloading,
+ * so the user can see which file is about to be fetched (restores the
+ * pre-upstream-switch behaviour that listed each file name as it started).
+ */
+static void print_download_info(const char *filename, size_t bytes)
+{
+	double recv_len = (double)bytes;
+	size_t recv_unit_idx = 0;
+
+	while (recv_len > 1000 && lfs_size_units[recv_unit_idx + 1]) {
+		recv_len /= 1000.0;
+		recv_unit_idx++;
+	}
+
+	printf("\nDownloading lfs size: %.2f %s file: %s\n", recv_len,
+	        lfs_size_units[recv_unit_idx], filename);
+}
+
+
+/*
  * print_progress
  * ---------------
  * Renders a progress bar with percentage, size, and transfer speed.
@@ -2068,6 +2090,7 @@ static void lfs_transfer(git_filter *self, void *payload)
 		        dl_curl, &ftpfile, g_lfs_resume_attempts,
 		        g_lfs_resume_interval_secs);
 	} else {
+		print_download_info(la->full_path, (size_t)lfs_expected_size);
 		/* Perform the request, res gets the return code */
 		if (lfs_shutdown_requested()) {
 			res = CURLE_ABORTED_BY_CALLBACK;
