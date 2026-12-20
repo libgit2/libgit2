@@ -57,6 +57,9 @@ typedef struct {
 	/* The path in this commit's trees, if already known */
 	blame_tree_path tree_path;
 
+	/* The file's contents, if already read */
+	git_blob *blob;
+
 	blame_range *ranges;
 	size_t range_count;
 	size_t range_alloc;
@@ -169,6 +172,7 @@ static void candidate_free(blame_candidate *candidate)
 		return;
 
 	tree_path_dispose(&candidate->tree_path);
+	git_blob_free(candidate->blob);
 	git__free(candidate->ranges);
 	git__free(candidate);
 }
@@ -536,6 +540,11 @@ static int push_candidate(git_blame *blame, blame_candidate *candidate)
 		if (!existing->tree_path.count)
 			tree_path_move(&existing->tree_path, &candidate->tree_path);
 
+		if (!existing->blob) {
+			existing->blob = candidate->blob;
+			candidate->blob = NULL;
+		}
+
 		candidate_free(candidate);
 		return 0;
 	}
@@ -853,6 +862,10 @@ static int assign_all_to_parent(
 
 	tree_path_move(&passed->tree_path, &parent->tree_path);
 
+	/* The file is unchanged, so the parent has the same contents. */
+	passed->blob = candidate->blob;
+	candidate->blob = NULL;
+
 	for (i = 0; i < candidate->range_count; i++) {
 		range = &candidate->ranges[i];
 
@@ -883,7 +896,7 @@ static int lookup_commit(git_commit **out, git_blame *blame, const git_oid *id)
 static int process_candidate(git_blame *blame, blame_candidate *candidate)
 {
 	git_commit *commit = NULL;
-	git_blob *blob = NULL, *parent_blob = NULL;
+	git_blob *parent_blob = NULL;
 	blame_parent *parents = NULL;
 	blame_candidate *passed = NULL;
 	blame_candidate remaining = { { 0 } }, next = { { 0 } };
@@ -966,12 +979,14 @@ static int process_candidate(git_blame *blame, blame_candidate *candidate)
 		contents = blame->contents;
 		contents_len = blame->contents_len;
 	} else {
-		if ((error = git_blob_lookup(&blob, blame->repo,
+		/* The child that passed us these lines may have read them. */
+		if (!candidate->blob &&
+		    (error = git_blob_lookup(&candidate->blob, blame->repo,
 				tree_path_blob_id(&candidate->tree_path))) < 0)
 			goto done;
 
-		contents = git_blob_rawcontent(blob);
-		contents_len = (size_t)git_blob_rawsize(blob);
+		contents = git_blob_rawcontent(candidate->blob);
+		contents_len = (size_t)git_blob_rawsize(candidate->blob);
 	}
 
 	line_count = count_lines(contents, contents_len);
@@ -993,9 +1008,6 @@ static int process_candidate(git_blame *blame, blame_candidate *candidate)
 				blame->options.flags)) < 0)
 			goto done;
 
-		git_blob_free(parent_blob);
-		parent_blob = NULL;
-
 		if ((passed = candidate_alloc(
 				git_commit_id(parents[i].commit),
 				git_commit_time(parents[i].commit),
@@ -1004,7 +1016,10 @@ static int process_candidate(git_blame *blame, blame_candidate *candidate)
 			goto done;
 		}
 
+		/* The parent will need these again when it is processed. */
 		tree_path_move(&passed->tree_path, &parents[i].tree_path);
+		passed->blob = parent_blob;
+		parent_blob = NULL;
 
 		for (j = 0; j < remaining.range_count; j++) {
 			range = &remaining.ranges[j];
@@ -1052,7 +1067,6 @@ done:
 	git__free(next.ranges);
 	blame_parents_free(parents, parent_count);
 	git_blob_free(parent_blob);
-	git_blob_free(blob);
 	git_commit_free(commit);
 	return error;
 }
