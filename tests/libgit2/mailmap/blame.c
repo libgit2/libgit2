@@ -62,3 +62,36 @@ void test_mailmap_blame__hunks_no_mailmap(void)
 		cl_assert_equal_s(hunk->final_signature->email, resolved[idx].replace_email);
 	}
 }
+
+/* Blaming a buffer looks the commits up again: it must use the mailmap too. */
+void test_mailmap_blame__buffer_hunks(void)
+{
+	git_blame *buffer_blame;
+	git_blob *blob;
+	git_object *obj;
+	const git_blame_hunk *hunk = NULL;
+	git_blame_options opts = GIT_BLAME_OPTIONS_INIT;
+	size_t idx;
+
+	g_repo = cl_git_sandbox_init("mailmap");
+
+	opts.flags |= GIT_BLAME_USE_MAILMAP;
+
+	cl_git_pass(git_blame_file(&g_blame, g_repo, "file.txt", &opts));
+	cl_git_pass(git_revparse_single(&obj, g_repo, "HEAD:file.txt"));
+	blob = (git_blob *)obj;
+
+	cl_git_pass(git_blame_buffer(&buffer_blame, g_blame,
+		git_blob_rawcontent(blob), (size_t)git_blob_rawsize(blob)));
+
+	for (idx = 0; idx < ARRAY_SIZE(resolved); ++idx) {
+		hunk = git_blame_hunk_byline(buffer_blame, idx + 1);
+
+		cl_assert(hunk->final_signature != NULL);
+		cl_assert_equal_s(hunk->final_signature->name, resolved[idx].real_name);
+		cl_assert_equal_s(hunk->final_signature->email, resolved[idx].real_email);
+	}
+
+	git_blame_free(buffer_blame);
+	git_blob_free(blob);
+}

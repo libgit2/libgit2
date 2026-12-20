@@ -2189,6 +2189,11 @@ int git_blame_buffer(
 
 	git_oid_cpy(&blame->start_commit, &base->start_commit);
 
+	if ((base->options.flags & GIT_BLAME_USE_MAILMAP) &&
+	    (error = git_mailmap_from_repository(&blame->mailmap,
+			base->repo)) < 0)
+		goto done;
+
 	if ((error = split_into_lines(&blame->line_ptrs, &blame->line_lens,
 	                              &blame->line_count, buffer, buffer_len)) < 0)
 		goto done;
