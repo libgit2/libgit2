@@ -27,6 +27,17 @@
  * tests/libgit2/online/ssh_timeout.c.
  */
 
+/*
+ * git_lfs_error_callback_set() is not exposed through any public
+ * libgit2_fork header (only linked with external linkage from
+ * lfs_filter.c), so declare it locally here the same way embedders
+ * such as OVMS do.
+ */
+typedef void (*git_lfs_error_cb)(
+        const char *path, const char *oid, const char *message,
+        void *payload);
+extern void git_lfs_error_callback_set(git_lfs_error_cb cb, void *payload);
+
 static git_repository *g_repo = NULL;
 
 #ifdef _WIN32
@@ -42,6 +53,13 @@ static HANDLE server_thread;
 #endif
 static git_atomic32 server_running;
 
+/* Set by blackhole_server() right after it accepts the client's
+ * connection (i.e. once the request is genuinely blocked waiting for
+ * a response that will never come), and read by the main thread to
+ * know it is now safe to request cancellation without racing the
+ * client thread's connection setup. */
+static git_atomic32 blackhole_connection_accepted;
+
 /* Set by the credentials-capturing server from its accept thread; only
  * ever written once per test before the client-side request completes,
  * and only read after joining that thread, so no extra locking is
@@ -51,6 +69,23 @@ static char captured_authorization[512];
 static void reset_captured_authorization(void)
 {
 	captured_authorization[0] = '\0';
+}
+
+/* Set by test_lfs_transfer_error_cb() (invoked synchronously from
+ * within lfs_transfer() on the background client thread, before
+ * git_thread_join() returns), and only read after that join completes,
+ * so no extra locking is needed. */
+static int transfer_error_cb_invoked;
+
+static void test_lfs_transfer_error_cb(
+        const char *path, const char *oid, const char *message,
+        void *payload)
+{
+	GIT_UNUSED(path);
+	GIT_UNUSED(oid);
+	GIT_UNUSED(message);
+	GIT_UNUSED(payload);
+	transfer_error_cb_invoked = 1;
 }
 
 static int start_local_server(void)
@@ -252,6 +287,7 @@ static void *blackhole_server(void *param)
 		        (struct sockaddr *)&client_addr, &client_len);
 		if (client_socket == INVALID_SOCKET)
 			break;
+		git_atomic32_set(&blackhole_connection_accepted, 1);
 		/* Never reply; keep the connection open until the test
 		 * tears the server down. */
 		while (git_atomic32_get(&server_running))
@@ -262,6 +298,7 @@ static void *blackhole_server(void *param)
 		        (struct sockaddr *)&client_addr, &client_len);
 		if (client_socket < 0)
 			break;
+		git_atomic32_set(&blackhole_connection_accepted, 1);
 		while (git_atomic32_get(&server_running))
 			usleep(50000);
 		close(client_socket);
@@ -281,6 +318,8 @@ void test_filter_lfs_online__initialize(void)
 	git_lfs_cancel_set(0);
 	git_lfs_credentials_clear();
 	reset_captured_authorization();
+	transfer_error_cb_invoked = 0;
+	git_atomic32_set(&blackhole_connection_accepted, 0);
 	server_socket =
 #ifdef _WIN32
 	        INVALID_SOCKET;
@@ -295,6 +334,10 @@ void test_filter_lfs_online__cleanup(void)
 	stop_local_server();
 	git_lfs_cancel_set(0);
 	git_lfs_credentials_clear();
+	/* Always unregister: leaving a stale callback pointing at this
+	 * test's stack frame would be observed (use-after-return) by any
+	 * later LFS transfer failure elsewhere in the process. */
+	git_lfs_error_callback_set(NULL, NULL);
 	cl_git_sandbox_cleanup();
 	g_repo = NULL;
 }
@@ -401,7 +444,18 @@ struct smudge_thread_args {
 
 /* Must match git_thread_create()'s portable void *(*)(void *) signature
  * on every platform; the win32 git_thread shim wraps this into a real
- * Windows thread procedure internally. */
+ * Windows thread procedure internally.
+ *
+ * NOTE: lfs_transfer() (the actual network transfer) is wired as the
+ * filter's `cleanup` callback, which libgit2 only invokes from
+ * git_filter_list_free() - never from apply_to_buffer()/apply_to_data()
+ * /stream_buffer(). So git_filter_list_apply_to_buffer() alone never
+ * touches the network at all; it just runs lfs_insert_id() (the
+ * `apply` stage), which parses the pointer file text and returns
+ * almost instantly. To actually exercise (and be able to cancel) the
+ * blocking network transfer, git_filter_list_free() must be called
+ * from this same background thread, immediately after apply_to_buffer()
+ * succeeds. */
 static void *apply_smudge_in_background(void *param)
 {
 	struct smudge_thread_args *args = (struct smudge_thread_args *)param;
@@ -410,6 +464,12 @@ static void *apply_smudge_in_background(void *param)
 	args->result = git_filter_list_apply_to_buffer(
 	        &out, args->fl, args->pointer, strlen(args->pointer));
 	git_buf_dispose(&out);
+
+	/* Triggers the filter's `cleanup` callback (lfs_transfer()),
+	 * which performs the actual (blocking, cancellable) network
+	 * download. */
+	git_filter_list_free(args->fl);
+	args->fl = NULL;
 
 	return NULL;
 }
@@ -423,10 +483,14 @@ static void *apply_smudge_in_background(void *param)
  * this request would instead block until CURLOPT_LOW_SPEED_TIME (30s)
  * or an OS-level connection timeout.
  *
- * The filter apply call is made on a background thread because
- * lfs_transfer() runs synchronously as part of it (see the "cleanup"
- * stage) and would otherwise block this test's only thread, making it
- * impossible to arm cancellation while the request is in flight.
+ * Both the filter-apply call AND the git_filter_list_free() call are
+ * made on a background thread: lfs_transfer() (the actual network
+ * transfer) is wired as the filter's `cleanup` callback, which
+ * libgit2 only invokes from git_filter_list_free(), not from
+ * apply_to_buffer(). Doing the free() on the main thread instead
+ * would block it synchronously for the lifetime of the (blocked)
+ * download, making it impossible to arm cancellation while the
+ * request is in flight.
  */
 void test_filter_lfs_online__smudge_cancellation_interrupts_blocked_download(void)
 {
@@ -439,6 +503,7 @@ void test_filter_lfs_online__smudge_cancellation_interrupts_blocked_download(voi
 	struct smudge_thread_args args = { 0 };
 	git_thread client_thread;
 
+	git_lfs_error_callback_set(test_lfs_transfer_error_cb, NULL);
 	cl_git_pass(start_local_server());
 #ifdef _WIN32
 	server_thread = CreateThread(NULL, 0, blackhole_server, NULL, 0, NULL);
@@ -459,14 +524,32 @@ void test_filter_lfs_online__smudge_cancellation_interrupts_blocked_download(voi
 	cl_git_pass(git_thread_create(
 	        &client_thread, apply_smudge_in_background, &args));
 
-	/* Give the client time to connect and start blocking on the
-	 * blackhole server's (non-)response before requesting
-	 * cancellation. */
+	/* Wait for the client to actually establish its connection to
+	 * the blackhole server (i.e. for the request to genuinely be
+	 * blocked waiting on a response) before requesting cancellation.
+	 * A fixed sleep here would race under system load (e.g. when run
+	 * as part of the full test suite, where scheduling the client
+	 * thread can be delayed well past any short fixed duration),
+	 * intermittently cancelling before the download is actually in
+	 * flight and so never triggering the code path under test. Poll
+	 * with a generous bound (10s) rather than hanging forever if the
+	 * connection is never made for some other reason. */
+	{
+		int waited_ms = 0;
+		while (!git_atomic32_get(&blackhole_connection_accepted) &&
+		       waited_ms < 10000) {
 #ifdef _WIN32
-	Sleep(300);
+			Sleep(10);
 #else
-	usleep(300000);
+			usleep(10000);
 #endif
+			waited_ms += 10;
+		}
+		cl_assert_(git_atomic32_get(&blackhole_connection_accepted),
+		        "timed out waiting for blackhole server to accept "
+		        "the client connection");
+	}
+
 	git_lfs_cancel_set(1);
 
 	/* If cancellation is not honored promptly, this call hangs for the
@@ -476,9 +559,21 @@ void test_filter_lfs_online__smudge_cancellation_interrupts_blocked_download(voi
 	 * a regression here surfaces as a hung/timed-out test run. */
 	cl_git_pass(git_thread_join(&client_thread, NULL));
 
-	cl_assert(args.result != 0);
+	/*
+	 * NOTE: lfs_transfer() is registered as the filter's `cleanup`
+	 * callback, which is declared `void` in libgit2's filter vtable;
+	 * nothing it does (success, failure, or cancellation) can change
+	 * git_filter_list_apply_to_buffer()'s own return value, since
+	 * lfs_insert_id() (the actual `apply` callback) already returned
+	 * success once the pointer file was parsed, before the network
+	 * transfer even starts. So `args.result` is *always* 0 here and
+	 * cannot be used to detect cancellation; the LFS transfer-error
+	 * callback (registered above) is the only channel lfs_transfer()
+	 * uses to report a failed/cancelled transfer synchronously back
+	 * to the caller, so assert on that instead.
+	 */
+	cl_assert(transfer_error_cb_invoked);
 
-	git_filter_list_free(fl);
 	stop_local_server();
 	git_lfs_cancel_set(0);
 }
