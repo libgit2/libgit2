@@ -138,6 +138,17 @@ struct git_http_client {
 	git_http_response early_response;
 };
 
+static int read_response(
+	git_http_response *response,
+	git_http_client *client,
+	bool expect_continue);
+
+static bool is_interim_response(int status)
+{
+	return status >= 100 && status < 200 &&
+	       status != GIT_HTTP_STATUS_SWITCHING_PROTOCOLS;
+}
+
 bool git_http_response_is_redirect(git_http_response *response)
 {
 	return (response->status == GIT_HTTP_MOVED_PERMANENTLY ||
@@ -166,6 +177,9 @@ static int on_header_complete(git_http_parser *parser)
 
 	git_str *name = &ctx->parse_header_name;
 	git_str *value = &ctx->parse_header_value;
+
+	if (is_interim_response(git_http_parser_status_code(parser)))
+		return 0;
 
 	if (!strcasecmp("Content-Type", name->ptr)) {
 		if (response->content_type) {
@@ -1319,7 +1333,7 @@ int git_http_client_send_request(
 	client->state = SENT_REQUEST;
 
 	if (request->expect_continue) {
-		if ((error = git_http_client_read_response(&response, client)) < 0 ||
+		if ((error = read_response(&response, client, true)) < 0 ||
 		    (error = git_http_client_skip_body(client)) < 0)
 			goto done;
 
@@ -1417,9 +1431,10 @@ static int complete_request(git_http_client *client)
 	return error;
 }
 
-int git_http_client_read_response(
+static int read_response(
 	git_http_response *response,
-	git_http_client *client)
+	git_http_client *client,
+	bool expect_continue)
 {
 	http_parser_context parser_context = {0};
 	int error;
@@ -1453,16 +1468,28 @@ int git_http_client_read_response(
 		git_vector_dispose_deep(&client->server.auth_challenges);
 	}
 
-	client->state = READING_RESPONSE;
-	client->keepalive = 0;
-	client->parser.data = &parser_context;
-
 	parser_context.client = client;
 	parser_context.response = response;
 
-	while (client->state == READING_RESPONSE) {
-		if ((error = client_read_and_parse(client)) < 0)
-			goto done;
+	for (;;) {
+		client->state = READING_RESPONSE;
+		client->keepalive = 0;
+		client->parser.data = &parser_context;
+
+		while (client->state == READING_RESPONSE) {
+			if ((error = client_read_and_parse(client)) < 0)
+				goto done;
+		}
+
+		if (!is_interim_response(response->status) ||
+		    (expect_continue && response->status == GIT_HTTP_STATUS_CONTINUE))
+			break;
+
+		git_http_response_dispose(response);
+		git_str_clear(&parser_context.parse_header_name);
+		git_str_clear(&parser_context.parse_header_value);
+		parser_context.parse_header_state = PARSE_HEADER_NONE;
+		reset_parser(client);
 	}
 
 	GIT_ASSERT(client->state == READING_BODY || client->state == DONE);
@@ -1473,6 +1500,13 @@ done:
 	client->parser.data = NULL;
 
 	return error;
+}
+
+int git_http_client_read_response(
+	git_http_response *response,
+	git_http_client *client)
+{
+	return read_response(response, client, false);
 }
 
 int git_http_client_read_body(
