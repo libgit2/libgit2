@@ -276,7 +276,8 @@ static int build_untracked_tree(
 	git_tree **tree_out,
 	git_repository *repo,
 	git_commit *i_commit,
-	uint32_t flags)
+	uint32_t flags,
+	const git_strarray *paths)
 {
 	git_index *i_index = NULL;
 	git_tree *i_tree = NULL;
@@ -299,6 +300,12 @@ static int build_untracked_tree(
 		opts.flags |= GIT_DIFF_INCLUDE_IGNORED |
 			GIT_DIFF_RECURSE_IGNORED_DIRS;
 		data.include_ignored = true;
+	}
+
+	/* A path-limited stash saves only the selected untracked files. */
+	if (paths) {
+		opts.pathspec = *paths;
+		opts.flags |= GIT_DIFF_DISABLE_PATHSPEC_MATCH;
 	}
 
 	if ((error = git_commit_tree(&i_tree, i_commit)) < 0)
@@ -325,14 +332,15 @@ static int commit_untracked(
 	const git_signature *stasher,
 	const char *message,
 	git_commit *i_commit,
-	uint32_t flags)
+	uint32_t flags,
+	const git_strarray *paths)
 {
 	git_tree *u_tree = NULL;
 	git_oid u_commit_oid;
 	git_str msg = GIT_STR_INIT;
 	int error;
 
-	if ((error = build_untracked_tree(&u_tree, repo, i_commit, flags)) < 0)
+	if ((error = build_untracked_tree(&u_tree, repo, i_commit, flags, paths)) < 0)
 		goto cleanup;
 
 	if ((error = git_str_printf(&msg, "untracked files on %s\n", message)) < 0)
@@ -658,9 +666,57 @@ static int ensure_there_are_changes_to_stash_paths(
 	return error;
 }
 
-static int reset_index_and_workdir(git_repository *repo, git_commit *commit, uint32_t flags)
+static int reset_index_paths(
+	git_index *index,
+	git_tree *tree,
+	const git_strarray *paths)
+{
+	git_tree_entry *tree_entry = NULL;
+	git_index_entry entry;
+	size_t i;
+	int error = 0;
+
+	for (i = 0; i < paths->count; i++) {
+		error = git_tree_entry_bypath(&tree_entry, tree, paths->strings[i]);
+
+		if (error == GIT_ENOTFOUND) {
+			git_error_clear();
+
+			error = git_index_remove(index, paths->strings[i], 0);
+
+			if (error == GIT_ENOTFOUND) {
+				git_error_clear();
+				error = 0;
+			}
+		} else if (error == 0) {
+			memset(&entry, 0, sizeof(entry));
+			entry.mode = git_tree_entry_filemode(tree_entry);
+			git_oid_cpy(&entry.id, git_tree_entry_id(tree_entry));
+			entry.path = paths->strings[i];
+
+			error = git_index_add(index, &entry);
+		}
+
+		git_tree_entry_free(tree_entry);
+		tree_entry = NULL;
+
+		if (error < 0)
+			break;
+	}
+
+	return error;
+}
+
+static int reset_index_and_workdir(
+	git_repository *repo,
+	git_commit *commit,
+	uint32_t flags,
+	const git_strarray *paths)
 {
 	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+	git_index *index = NULL;
+	git_tree *tree = NULL;
+	int error;
 
 	opts.checkout_strategy = GIT_CHECKOUT_FORCE;
 	if (flags & GIT_STASH_INCLUDE_UNTRACKED)
@@ -668,7 +724,36 @@ static int reset_index_and_workdir(git_repository *repo, git_commit *commit, uin
 	if (flags & GIT_STASH_INCLUDE_IGNORED)
 		opts.checkout_strategy |= GIT_CHECKOUT_REMOVE_IGNORED;
 
-	return git_checkout_tree(repo, (git_object *)commit, &opts);
+	/* A path-limited stash must leave files outside its paths alone. */
+	if (paths) {
+		opts.paths = *paths;
+		opts.checkout_strategy |= GIT_CHECKOUT_DISABLE_PATHSPEC_MATCH;
+	}
+
+	if ((error = git_checkout_tree(repo, (git_object *)commit, &opts)) < 0)
+		return error;
+
+	/*
+	 * Checkout skips a file whose working tree contents already match
+	 * the target, so it does not rewrite that file's index entry.  Reset
+	 * the index from the target tree, as a hard reset does.
+	 */
+	if ((error = git_commit_tree(&tree, commit)) < 0 ||
+	    (error = git_repository_index(&index, repo)) < 0)
+		goto cleanup;
+
+	if (paths)
+		error = reset_index_paths(index, tree, paths);
+	else
+		error = git_index_read_tree(index, tree);
+
+	if (error == 0)
+		error = git_index_write(index);
+
+cleanup:
+	git_tree_free(tree);
+	git_index_free(index);
+	return error;
 }
 
 int git_stash_save(
@@ -733,7 +818,8 @@ int git_stash_save_with_opts(
 
 	if ((opts->flags & (GIT_STASH_INCLUDE_UNTRACKED | GIT_STASH_INCLUDE_IGNORED)) &&
 	    (error = commit_untracked(&u_commit, repo, opts->stasher,
-			  git_str_cstr(&msg), i_commit, opts->flags)) < 0)
+			  git_str_cstr(&msg), i_commit, opts->flags,
+			  has_paths ? &opts->paths : NULL)) < 0)
 		goto cleanup;
 
 	if ((error = prepare_worktree_commit_message(&msg, opts->message)) < 0)
@@ -761,7 +847,8 @@ int git_stash_save_with_opts(
 
 	if (!(opts->flags & GIT_STASH_KEEP_ALL) &&
 	    (error = reset_index_and_workdir(repo,
-		  (opts->flags & GIT_STASH_KEEP_INDEX) ? i_commit : b_commit,opts->flags)) < 0)
+		  (opts->flags & GIT_STASH_KEEP_INDEX) ? i_commit : b_commit,
+		  opts->flags, has_paths ? &opts->paths : NULL)) < 0)
 		goto cleanup;
 
 cleanup:

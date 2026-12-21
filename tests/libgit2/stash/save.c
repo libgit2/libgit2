@@ -536,3 +536,87 @@ void test_stash_save__option_paths(void)
 	assert_blob_oid("refs/stash:.gitignore", "ac4d88de61733173d9959e4b77c69b9f17a00980");
 	assert_blob_oid("refs/stash:just.ignore", NULL);
 }
+
+void test_stash_save__restores_index_when_workdir_matches_head(void)
+{
+	/* "what" is staged as "goodbye", but the worktree matches HEAD. */
+	cl_git_rewritefile("stash/what", "hello\n");
+	assert_status(repo, "what", GIT_STATUS_INDEX_MODIFIED | GIT_STATUS_WORKDIR_MODIFIED);
+
+	cl_git_pass(git_stash_save(&stash_tip_oid, repo, signature, NULL, GIT_STASH_DEFAULT));
+
+	assert_status(repo, "what", GIT_STATUS_CURRENT);
+	assert_blob_oid("refs/stash:what", "ce013625030ba8dba906f756967f9e9ca394464a");
+	assert_blob_oid("refs/stash^2:what", "dd7e1c6f0fefe118f0b63d9f10908c460aa317a6");
+}
+
+void test_stash_save__paths_preserve_unselected_changes(void)
+{
+	git_stash_save_options options = GIT_STASH_SAVE_OPTIONS_INIT;
+	char *paths[] = { "who" };
+
+	options.stasher = signature;
+	options.paths.strings = paths;
+	options.paths.count = 1;
+	cl_git_pass(git_stash_save_with_opts(&stash_tip_oid, repo, &options));
+
+	assert_status(repo, "who", GIT_STATUS_CURRENT);
+	assert_status(repo, "what", GIT_STATUS_INDEX_MODIFIED | GIT_STATUS_WORKDIR_MODIFIED);
+	assert_status(repo, "how", GIT_STATUS_INDEX_MODIFIED);
+	assert_status(repo, "where", GIT_STATUS_INDEX_NEW | GIT_STATUS_WORKDIR_MODIFIED);
+	assert_status(repo, "when", GIT_STATUS_WORKDIR_NEW);
+	cl_assert_equal_file("see you later\n", 0, "stash/what");
+}
+
+void test_stash_save__paths_restore_index_when_workdir_matches_head(void)
+{
+	git_stash_save_options options = GIT_STASH_SAVE_OPTIONS_INIT;
+	char *paths[] = { "what" };
+
+	/* "what" is staged as "goodbye", but the worktree matches HEAD. */
+	cl_git_rewritefile("stash/what", "hello\n");
+
+	options.stasher = signature;
+	options.paths.strings = paths;
+	options.paths.count = 1;
+	cl_git_pass(git_stash_save_with_opts(&stash_tip_oid, repo, &options));
+
+	assert_status(repo, "what", GIT_STATUS_CURRENT);
+	assert_status(repo, "how", GIT_STATUS_INDEX_MODIFIED);
+	assert_blob_oid("refs/stash^2:what", "dd7e1c6f0fefe118f0b63d9f10908c460aa317a6");
+}
+
+void test_stash_save__paths_remove_staged_new_file(void)
+{
+	git_stash_save_options options = GIT_STASH_SAVE_OPTIONS_INIT;
+	char *paths[] = { "where" };
+
+	options.stasher = signature;
+	options.paths.strings = paths;
+	options.paths.count = 1;
+	cl_git_pass(git_stash_save_with_opts(&stash_tip_oid, repo, &options));
+
+	assert_status(repo, "where", GIT_ENOTFOUND);
+	assert_status(repo, "what", GIT_STATUS_INDEX_MODIFIED | GIT_STATUS_WORKDIR_MODIFIED);
+	assert_blob_oid("refs/stash:where", "e3d6434ec12eb76af8dfa843a64ba6ab91014a0b");
+}
+
+void test_stash_save__paths_include_untracked(void)
+{
+	git_stash_save_options options = GIT_STASH_SAVE_OPTIONS_INIT;
+	char *paths[] = { "who" };
+
+	cl_git_mkfile("stash/untracked", "stay\n");
+
+	options.stasher = signature;
+	options.flags = GIT_STASH_INCLUDE_UNTRACKED;
+	options.paths.strings = paths;
+	options.paths.count = 1;
+	cl_git_pass(git_stash_save_with_opts(&stash_tip_oid, repo, &options));
+
+	/* Untracked files outside the paths are neither saved nor removed. */
+	assert_status(repo, "when", GIT_STATUS_WORKDIR_NEW);
+	assert_status(repo, "untracked", GIT_STATUS_WORKDIR_NEW);
+	assert_blob_oid("refs/stash^3:when", NULL);
+	assert_blob_oid("refs/stash^3:untracked", NULL);
+}
