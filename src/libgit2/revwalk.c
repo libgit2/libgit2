@@ -148,6 +148,7 @@ int git_revwalk__push_glob(git_revwalk *walk, const char *glob, const git_revwal
 	git_reference *ref;
 	git_reference_iterator *iter;
 	size_t wildcard;
+	bool sort_once;
 
 	GIT_ASSERT_ARG(walk);
 	GIT_ASSERT_ARG(glob);
@@ -170,6 +171,16 @@ int git_revwalk__push_glob(git_revwalk *walk, const char *glob, const git_revwal
 	if ((error = git_reference_iterator_glob_new(&iter, walk->repo, buf.ptr)) < 0)
 		goto out;
 
+	/*
+	 * Inserting each reference by date scans the list from its head,
+	 * which is quadratic in the number of references.  When the walk
+	 * is empty, push them in iteration order and sort the list once
+	 * afterwards; the stable sort gives the same order.
+	 */
+	sort_once = opts.insert_by_date && walk->user_input == NULL;
+	if (sort_once)
+		opts.insert_by_date = 0;
+
 	opts.from_glob = true;
 	while ((error = git_reference_next(&ref, iter)) == 0) {
 		error = git_revwalk__push_ref(walk, git_reference_name(ref), &opts);
@@ -181,6 +192,23 @@ int git_revwalk__push_glob(git_revwalk *walk, const char *glob, const git_revwal
 
 	if (error == GIT_ITEROVER)
 		error = 0;
+
+	if (!error && sort_once) {
+		git_commit_list *pushed = walk->user_input, *list = NULL, *next;
+
+		for (; pushed; pushed = next) {
+			next = pushed->next;
+			pushed->next = list;
+			list = pushed;
+		}
+		walk->user_input = list;
+
+		for (; list; list = list->next)
+			if ((error = git_commit_list_parse(walk, list->item)) < 0)
+				goto out;
+
+		walk->user_input = git_commit_list_sort_by_date(walk->user_input);
+	}
 out:
 	git_str_dispose(&buf);
 	return error;
