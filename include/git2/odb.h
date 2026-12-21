@@ -149,9 +149,6 @@ GIT_EXTERN(int) git_odb_open_ext(
  * Note that the added path must point to an `objects`, not
  * to a full repository, to use it as an alternate store.
  *
- * Alternate backends are always checked for objects *after*
- * all the main backends have been exhausted.
- *
  * Writing is disabled on alternate backends.
  *
  * @param odb database to add the backend to
@@ -585,14 +582,13 @@ GIT_EXTERN(git_object_t) git_odb_object_type(git_odb_object *object);
 /**
  * Add a custom backend to an existing Object DB
  *
- * The backends are checked in relative ordering, based on the
- * value of the `priority` parameter.
+ * Backends with higher priority values are checked first.
  *
  * Read <sys/odb_backend.h> for more information.
  *
  * @param odb database to add the backend to
  * @param backend pointer to a git_odb_backend instance
- * @param priority Value for ordering the backends queue
+ * @param priority Lookup priority of this backend
  * @return 0 on success, error code otherwise
  */
 GIT_EXTERN(int) git_odb_add_backend(git_odb *odb, git_odb_backend *backend, int priority);
@@ -601,11 +597,9 @@ GIT_EXTERN(int) git_odb_add_backend(git_odb *odb, git_odb_backend *backend, int 
  * Add a custom backend to an existing Object DB; this
  * backend will work as an alternate.
  *
- * Alternate backends are always checked for objects *after*
- * all the main backends have been exhausted.
- *
- * The backends are checked in relative ordering, based on the
- * value of the `priority` parameter.
+ * Main and alternate backends are checked in descending priority
+ * order. At the same priority, an alternate is checked before a
+ * main backend.
  *
  * Writing is disabled on alternate backends.
  *
@@ -613,7 +607,7 @@ GIT_EXTERN(int) git_odb_add_backend(git_odb *odb, git_odb_backend *backend, int 
  *
  * @param odb database to add the backend to
  * @param backend pointer to a git_odb_backend instance
- * @param priority Value for ordering the backends queue
+ * @param priority Lookup priority of this backend
  * @return 0 on success, error code otherwise
  */
 GIT_EXTERN(int) git_odb_add_alternate(git_odb *odb, git_odb_backend *backend, int priority);
@@ -627,11 +621,14 @@ GIT_EXTERN(int) git_odb_add_alternate(git_odb *odb, git_odb_backend *backend, in
 GIT_EXTERN(size_t) git_odb_num_backends(git_odb *odb);
 
 /**
- * Lookup an ODB backend object by index
+ * Look up an ODB backend by its position in the lookup order.
+ *
+ * Position zero is the highest-priority backend. Adding a backend
+ * can change the positions of existing backends.
  *
  * @param[out] out output pointer to ODB backend at pos
  * @param odb object database
- * @param pos index into object database backend list
+ * @param pos zero-based index into the backend list
  * @return 0 on success, GIT_ENOTFOUND if pos is invalid, other errors < 0
  */
 GIT_EXTERN(int) git_odb_get_backend(git_odb_backend **out, git_odb *odb, size_t pos);
