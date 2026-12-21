@@ -24,6 +24,7 @@ struct {
 	{ "general",      lg2_general,      0 },
 	{ "index-pack",   lg2_index_pack,   1 },
 	{ "init",         lg2_init,         0 },
+	{ "lfs",          lg2_lfs,          1 },
 	{ "log",          lg2_log,          1 },
 	{ "ls-files",     lg2_ls_files,     1 },
 	{ "ls-remote",    lg2_ls_remote,    1 },

@@ -1,0 +1,31 @@
+if(USE_LFS STREQUAL ON)
+	find_package(CURL)
+
+	if(NOT CURL_FOUND)
+		message(FATAL_ERROR "CURL not found. Set CMAKE_PREFIX_PATH if it is installed outside of the default search path.")
+	endif()
+
+	list(APPEND LIBGIT2_SYSTEM_INCLUDES ${CURL_INCLUDE_DIRS})
+	list(APPEND LIBGIT2_SYSTEM_LIBS ${CURL_LIBRARIES})
+	list(APPEND LIBGIT2_PC_LIBS ${CURL_LIBRARIES})
+
+	set(GIT_LFS 1)
+	add_feature_info(LFS ON "using cURL")
+
+	if(USE_LFS_PROGRESS STREQUAL ON)
+		set(GIT_LFS_PROGRESS 1)
+		add_feature_info(LFSProgress ON "stdout progress/status output")
+	elseif(USE_LFS_PROGRESS STREQUAL OFF OR USE_LFS_PROGRESS STREQUAL "")
+		add_feature_info(LFSProgress OFF "stdout progress/status output")
+	else()
+		message(FATAL_ERROR "unknown LFS_PROGRESS option: ${USE_LFS_PROGRESS}")
+	endif()
+elseif(USE_LFS STREQUAL OFF OR USE_LFS STREQUAL "")
+	add_feature_info(LFS OFF "Git LFS filter support")
+
+	if(NOT (USE_LFS_PROGRESS STREQUAL OFF OR USE_LFS_PROGRESS STREQUAL ""))
+		message(FATAL_ERROR "USE_LFS_PROGRESS requires USE_LFS to be enabled")
+	endif()
+else()
+	message(FATAL_ERROR "unknown LFS option: ${USE_LFS}")
+endif()
