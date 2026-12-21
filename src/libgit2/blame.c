@@ -2691,6 +2691,15 @@ int git_blame_buffer(
 		base->path ? base->path : "");
 	GIT_ERROR_CHECK_ALLOC(blame);
 
+	/* Keep a copy: the lines point into it. */
+	if (buffer_len) {
+		blame->final_buf = git__malloc(buffer_len);
+		GIT_ERROR_CHECK_ALLOC(blame->final_buf);
+		memcpy(blame->final_buf, buffer, buffer_len);
+	}
+
+	blame->final_len = buffer_len;
+
 	git_oid_cpy(&blame->start_commit, &base->start_commit);
 
 	if ((base->options.flags & GIT_BLAME_USE_MAILMAP) &&
@@ -2699,7 +2708,7 @@ int git_blame_buffer(
 		goto done;
 
 	if ((error = split_into_lines(&blame->line_ptrs, &blame->line_lens,
-	                              &blame->line_count, buffer, buffer_len)) < 0)
+			&blame->line_count, blame->final_buf, blame->final_len)) < 0)
 		goto done;
 
 	if (blame->line_count == 0)
@@ -2728,7 +2737,7 @@ int git_blame_buffer(
 				(base->final_buf ? base->final_buf : ""),
 			base->final_blob ? (size_t)git_blob_rawsize(base->final_blob) :
 				base->final_len,
-			buffer, buffer_len, base->options.flags)) < 0)
+			blame->final_buf, blame->final_len, base->options.flags)) < 0)
 		goto done;
 
 	for (i = 0; i < blame->line_count; i++) {
