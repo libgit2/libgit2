@@ -2471,6 +2471,7 @@ static int refdb_reflog_fs__rename(git_refdb_backend *_backend, const char *old_
 	git_str normalized = GIT_STR_INIT;
 	git_repository *repo;
 	refdb_fs_backend *backend;
+	const char *temp_base;
 
 	GIT_ASSERT_ARG(_backend);
 	GIT_ASSERT_ARG(old_name);
@@ -2483,13 +2484,17 @@ static int refdb_reflog_fs__rename(git_refdb_backend *_backend, const char *old_
 		&normalized, new_name, GIT_REFERENCE_FORMAT_ALLOW_ONELEVEL)) < 0)
 			return error;
 
-	if (git_str_joinpath(&temp_path, repo->gitdir, GIT_REFLOG_DIR) < 0)
+	/* The temporary file is created next to the old reflog. */
+	temp_base = git_reference__is_per_worktree_ref(old_name) ?
+		repo->gitdir : repo->commondir;
+
+	if (git_str_joinpath(&temp_path, temp_base, GIT_REFLOG_DIR) < 0)
 		return -1;
 
-	if ((error = loose_path(&old_path, git_str_cstr(&temp_path), old_name)) < 0)
+	if ((error = reflog_path(&old_path, repo, old_name)) < 0)
 		return error;
 
-	if ((error = loose_path(&new_path, git_str_cstr(&temp_path), git_str_cstr(&normalized))) < 0)
+	if ((error = reflog_path(&new_path, repo, git_str_cstr(&normalized))) < 0)
 		return error;
 
 	if (!git_fs_path_exists(git_str_cstr(&old_path))) {
