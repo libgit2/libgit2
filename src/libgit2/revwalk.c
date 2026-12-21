@@ -695,17 +695,51 @@ static int get_revision(git_commit_list_node **out, git_revwalk *walk, git_commi
 	return 0;
 }
 
+/* A date-ordered topological frontier is stable among equal timestamps.
+ * The linked-list traversal is already stable; the heap needs an explicit
+ * insertion key for commits that become ready at different steps. */
+static int compare_topo_date(const void *a, const void *b)
+{
+	const git_commit_list_node *left = a, *right = b;
+	int cmp = git_commit_list_time_cmp(a, b);
+
+	if (cmp)
+		return cmp;
+	if (left->topo_order < right->topo_order)
+		return -1;
+	if (left->topo_order > right->topo_order)
+		return 1;
+	return 0;
+}
+
+static int topo_queue_insert(
+	git_pqueue *queue,
+	git_commit_list_node *commit,
+	uint32_t *order)
+{
+	if (order) {
+		if (*order == UINT32_MAX) {
+			git_error_set(GIT_ERROR_INVALID, "too many commits for date-topological sorting");
+			return -1;
+		}
+
+		commit->topo_order = (*order)++;
+	}
+	return git_pqueue_insert(queue, commit);
+}
+
 static int sort_in_topological_order(git_commit_list **out, git_revwalk *walk, git_commit_list *list)
 {
-	git_commit_list *ll = NULL, *newlist, **pptr;
+	git_commit_list *ll = NULL, *newlist = NULL, **pptr;
 	git_commit_list_node *next;
 	git_pqueue queue;
 	git_vector_cmp queue_cmp = NULL;
+	uint32_t order = 0;
 	unsigned short i;
 	int error;
 
 	if (walk->sorting & GIT_SORT_TIME)
-		queue_cmp = git_commit_list_time_cmp;
+		queue_cmp = compare_topo_date;
 
 	if ((error = git_pqueue_init(&queue, 0, 8, queue_cmp)))
 		return error;
@@ -739,7 +773,7 @@ static int sort_in_topological_order(git_commit_list **out, git_revwalk *walk, g
 	 */
 	for(ll = list; ll; ll = ll->next) {
 		if (ll->item->in_degree == 1) {
-			if ((error = git_pqueue_insert(&queue, ll->item)))
+			if ((error = topo_queue_insert(&queue, ll->item, queue_cmp ? &order : NULL)))
 				goto cleanup;
 		}
 	}
@@ -754,7 +788,6 @@ static int sort_in_topological_order(git_commit_list **out, git_revwalk *walk, g
 
 
 	pptr = &newlist;
-	newlist = NULL;
 	while ((next = git_pqueue_pop(&queue)) != NULL) {
 		for (i = 0; i < next->out_degree; ++i) {
 			git_commit_list_node *parent = next->parents[i];
@@ -762,7 +795,7 @@ static int sort_in_topological_order(git_commit_list **out, git_revwalk *walk, g
 				continue;
 
 			if (--parent->in_degree == 1) {
-				if ((error = git_pqueue_insert(&queue, parent)))
+				if ((error = topo_queue_insert(&queue, parent, queue_cmp ? &order : NULL)))
 					goto cleanup;
 			}
 		}
@@ -777,6 +810,8 @@ static int sort_in_topological_order(git_commit_list **out, git_revwalk *walk, g
 	error = 0;
 
 cleanup:
+	if (error)
+		git_commit_list_free(&newlist);
 	git_pqueue_free(&queue);
 	return error;
 }

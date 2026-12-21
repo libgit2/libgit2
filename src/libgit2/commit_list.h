@@ -36,6 +36,7 @@ typedef struct git_commit_list_node {
 
 	uint16_t in_degree;
 	uint16_t out_degree;
+	uint32_t topo_order;
 
 	struct git_commit_list_node **parents;
 } git_commit_list_node;

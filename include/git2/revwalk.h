@@ -34,7 +34,8 @@ typedef enum {
 	/**
 	 * Sort the repository contents in topological order (no parents before
 	 * all of its children are shown); this sorting mode can be combined
-	 * with time sorting to produce `git`'s `--date-order``.
+	 * with time sorting to produce `git`'s `--date-order`. Commits with
+	 * equal timestamps are then visited in the order they became ready.
 	 */
 	GIT_SORT_TOPOLOGICAL = 1 << 0,
 

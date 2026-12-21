@@ -147,6 +147,122 @@ void test_revwalk_basic__sorting_modes(void)
 	cl_git_pass(test_walk(_walk, &id, GIT_SORT_TOPOLOGICAL | GIT_SORT_REVERSE, commit_sorting_topo_reverse, 2));
 }
 
+static void create_date_commit(
+	git_oid *id,
+	git_tree *tree,
+	git_time_t time,
+	const char *message,
+	size_t parent_count,
+	const git_commit **parents)
+{
+	git_signature *sig;
+
+	cl_git_pass(git_signature_new(&sig, "Date Order", "date@example.com", time, 0));
+	cl_git_pass(git_commit_create(id, _repo, NULL, sig, sig, NULL,
+		message, tree, parent_count, parents));
+	git_signature_free(sig);
+}
+
+/* M has parents A, B, C in that order. All four intermediate commits
+ * have the same date; X becomes ready only after A. R is newer than
+ * its children, but cannot be shown until all of them have been shown.
+ *
+ *      M
+ *    / | \\
+ *   A  B  C
+ *   | /  /
+ *   X   /
+ *    \\|/
+ *     R
+ *
+ * git rev-list --date-order M: M A B C X R
+ */
+static void date_order_fixture(git_oid ids[6])
+{
+	git_treebuilder *builder;
+	git_tree *tree;
+	git_oid tree_id;
+	git_commit *root, *x, *a, *b, *c;
+	const git_commit *parents[3];
+
+	revwalk_basic_setup_walk("empty_bare.git");
+	cl_git_pass(git_treebuilder_new(&builder, _repo, NULL));
+	cl_git_pass(git_treebuilder_write(&tree_id, builder));
+	cl_git_pass(git_tree_lookup(&tree, _repo, &tree_id));
+	git_treebuilder_free(builder);
+
+	create_date_commit(&ids[5], tree, 600, "R", 0, NULL);
+	cl_git_pass(git_commit_lookup(&root, _repo, &ids[5]));
+	parents[0] = root;
+	create_date_commit(&ids[4], tree, 300, "X", 1, parents);
+	create_date_commit(&ids[2], tree, 300, "B", 1, parents);
+	create_date_commit(&ids[3], tree, 300, "C", 1, parents);
+	cl_git_pass(git_commit_lookup(&x, _repo, &ids[4]));
+	parents[0] = x;
+	create_date_commit(&ids[1], tree, 300, "A", 1, parents);
+	cl_git_pass(git_commit_lookup(&a, _repo, &ids[1]));
+	cl_git_pass(git_commit_lookup(&b, _repo, &ids[2]));
+	cl_git_pass(git_commit_lookup(&c, _repo, &ids[3]));
+	parents[0] = a;
+	parents[1] = b;
+	parents[2] = c;
+	create_date_commit(&ids[0], tree, 400, "M", 3, parents);
+
+	git_commit_free(c);
+	git_commit_free(b);
+	git_commit_free(a);
+	git_commit_free(x);
+	git_commit_free(root);
+	git_tree_free(tree);
+}
+
+static void check_date_order(
+	git_oid ids[6],
+	unsigned int flags,
+	bool hide_root)
+{
+	git_oid oid;
+	size_t i, count = hide_root ? 5 : 6;
+
+	cl_git_pass(git_revwalk_sorting(_walk, GIT_SORT_TOPOLOGICAL | GIT_SORT_TIME | flags));
+	cl_git_pass(git_revwalk_push(_walk, &ids[0]));
+	if (hide_root)
+		cl_git_pass(git_revwalk_hide(_walk, &ids[5]));
+
+	for (i = 0; i < count; i++) {
+		cl_git_pass(git_revwalk_next(&oid, _walk));
+		cl_assert_equal_oid(&ids[(flags & GIT_SORT_REVERSE) ? count - i - 1 : i], &oid);
+	}
+	cl_git_fail_with(git_revwalk_next(&oid, _walk), GIT_ITEROVER);
+}
+
+void test_revwalk_basic__date_order_stable_ties(void)
+{
+	git_oid ids[6];
+
+	date_order_fixture(ids);
+	check_date_order(ids, 0, false);
+	/* Reused walkers must establish fresh ready-queue insertion order. */
+	check_date_order(ids, 0, false);
+}
+
+void test_revwalk_basic__date_order_stable_ties_reverse(void)
+{
+	git_oid ids[6];
+
+	date_order_fixture(ids);
+	check_date_order(ids, GIT_SORT_REVERSE, false);
+}
+
+void test_revwalk_basic__date_order_stable_ties_hidden(void)
+{
+	git_oid ids[6];
+
+	date_order_fixture(ids);
+	check_date_order(ids, 0, true);
+	check_date_order(ids, GIT_SORT_REVERSE, true);
+}
+
 void test_revwalk_basic__glob_heads(void)
 {
 	int i = 0;
