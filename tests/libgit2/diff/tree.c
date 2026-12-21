@@ -410,6 +410,81 @@ void test_diff_tree__symlink_blob_mode_changed_to_regular_file_as_typechange(voi
 	cl_assert_equal_i(1, expect.file_status[GIT_DELTA_TYPECHANGE]);
 }
 
+static void assert_tree_typechange(bool old_is_tree, const git_oid *blob_id)
+{
+	const git_diff_delta *delta;
+	const git_diff_file *tree_file, *blob_file;
+
+	cl_assert_equal_sz(2, git_diff_num_deltas(diff));
+	delta = git_diff_get_delta(diff, 0);
+	cl_assert_equal_i(GIT_DELTA_TYPECHANGE, delta->status);
+	cl_assert_equal_s("file", delta->old_file.path);
+	cl_assert_equal_s("file", delta->new_file.path);
+
+	tree_file = old_is_tree ? &delta->old_file : &delta->new_file;
+	blob_file = old_is_tree ? &delta->new_file : &delta->old_file;
+	cl_assert_equal_i(GIT_FILEMODE_TREE, tree_file->mode);
+	cl_assert(git_oid_is_zero(&tree_file->id));
+	cl_assert_equal_i(GIT_FILEMODE_BLOB, blob_file->mode);
+	cl_assert_equal_oid(blob_id, &blob_file->id);
+
+	delta = git_diff_get_delta(diff, 1);
+	cl_assert_equal_i(old_is_tree ? GIT_DELTA_DELETED : GIT_DELTA_ADDED,
+		delta->status);
+	cl_assert_equal_s("file/child", delta->old_file.path);
+	cl_assert_equal_s("file/child", delta->new_file.path);
+}
+
+static void check_reversed_tree_typechange(bool old_is_tree)
+{
+	git_treebuilder *builder;
+	git_oid blob_id, subtree_id, file_root_id, tree_root_id;
+	git_tree *old_tree, *new_tree;
+
+	g_repo = cl_git_sandbox_init("empty_standard_repo");
+	cl_git_pass(git_blob_create_from_buffer(&blob_id, g_repo,
+		"file\n", 5));
+	cl_git_pass(git_treebuilder_new(&builder, g_repo, NULL));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, "child",
+		&blob_id, GIT_FILEMODE_BLOB));
+	cl_git_pass(git_treebuilder_write(&subtree_id, builder));
+	cl_git_pass(git_treebuilder_clear(builder));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, "file",
+		&blob_id, GIT_FILEMODE_BLOB));
+	cl_git_pass(git_treebuilder_write(&file_root_id, builder));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, "file",
+		&subtree_id, GIT_FILEMODE_TREE));
+	cl_git_pass(git_treebuilder_write(&tree_root_id, builder));
+	git_treebuilder_free(builder);
+
+	cl_git_pass(git_tree_lookup(&a, g_repo, &file_root_id));
+	cl_git_pass(git_tree_lookup(&b, g_repo, &tree_root_id));
+	old_tree = old_is_tree ? b : a;
+	new_tree = old_is_tree ? a : b;
+
+	opts.flags = GIT_DIFF_INCLUDE_TYPECHANGE_TREES;
+	cl_git_pass(git_diff_tree_to_tree(&diff, g_repo,
+		old_tree, new_tree, &opts));
+	assert_tree_typechange(old_is_tree, &blob_id);
+	git_diff_free(diff);
+	diff = NULL;
+
+	opts.flags |= GIT_DIFF_REVERSE;
+	cl_git_pass(git_diff_tree_to_tree(&diff, g_repo,
+		old_tree, new_tree, &opts));
+	assert_tree_typechange(!old_is_tree, &blob_id);
+}
+
+void test_diff_tree__file_to_tree_as_reversed_typechange(void)
+{
+	check_reversed_tree_typechange(false);
+}
+
+void test_diff_tree__tree_to_file_as_reversed_typechange(void)
+{
+	check_reversed_tree_typechange(true);
+}
+
 void test_diff_tree__regular_blob_mode_changed_to_executable_file(void)
 {
 	/*
