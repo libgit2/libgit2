@@ -195,3 +195,25 @@ void test_attr_macro__recursive_macro_resolves(void)
 	cl_git_pass(git_attr_get(&value, g_repo, 0, "file.txt", "key"));
 	cl_assert_equal_s(value, "value");
 }
+
+void test_attr_macro__macro_survives_reloading_the_file_that_defined_it(void)
+{
+	const char *value;
+
+	g_repo = cl_git_sandbox_init("empty_standard_repo");
+
+	cl_git_rewritefile("empty_standard_repo/.gitattributes",
+			   "[attr]customattr key=value\n"
+			   "file customattr\n");
+	cl_git_pass(git_attr_get(&value, g_repo, 0, "file", "key"));
+	cl_assert_equal_s(value, "value");
+
+	/*
+	 * Drop the definition but keep using the macro; the smaller file
+	 * is reloaded and the one that defined the macro is freed.
+	 */
+	cl_git_rewritefile("empty_standard_repo/.gitattributes",
+			   "file customattr\n");
+	cl_git_pass(git_attr_get(&value, g_repo, 0, "file", "key"));
+	cl_assert_equal_s(value, "value");
+}
