@@ -15,7 +15,7 @@ static void test_object_and_ref_inrepo(
 	git_repository *repo,
 	bool assert_reference_retrieval)
 {
-	char objstr[64] = {0};
+	char objstr[GIT_OID_MAX_HEXSIZE + 1] = {0};
 	git_object *obj = NULL;
 	git_reference *ref = NULL;
 	int error;
@@ -243,6 +243,50 @@ void test_refs_revparse__to_type(void)
 	test_object("wrapped_tag^{tree}", "944c0f6e4dfa41595e6eb3ceecdb14f50fe18162");
 	test_object("point_to_blob^{blob}", "1385f264afb75a56a5bec74243be9b367ba4ca08");
 	test_object("master^{commit}^{commit}", "a65fedf39aefe402d3bb6e24df4d4f5fe4547750");
+}
+
+void test_refs_revparse__to_object(void)
+{
+	test_object_and_ref("HEAD^{object}", "a65fedf39aefe402d3bb6e24df4d4f5fe4547750", NULL);
+	test_object("tags/test^{object}", "b25fa35b38051e4ae45d4222e795f9df2e43f1d1");
+	test_object("tags/test^{object}^{object}", "b25fa35b38051e4ae45d4222e795f9df2e43f1d1");
+	test_object("tags/test^{}^{object}", "e90810b8df3e80c413d903f631643c716887138d");
+	test_object("tags/test^{object}^{commit}", "e90810b8df3e80c413d903f631643c716887138d");
+	test_object("annotated_tag_to_blob^{object}", "521d87c1ec3aef9824daf6d96cc0ae3710766d91");
+	test_object("point_to_blob^{object}", "1385f264afb75a56a5bec74243be9b367ba4ca08");
+	test_object("master^{tree}^{object}", "944c0f6e4dfa41595e6eb3ceecdb14f50fe18162");
+	test_object("a65fedf39aefe402d3bb6e24df4d4f5fe4547750^{object}", "a65fedf39aefe402d3bb6e24df4d4f5fe4547750");
+	test_object("a65fedf^{object}", "a65fedf39aefe402d3bb6e24df4d4f5fe4547750");
+	test_object("wrapped_tag^{object}^", "be3563ae3f795b2b4353bcce3a527ad0a4f7f644");
+	test_object("wrapped_tag^{object}:branch_file.txt", "3697d64be941a53d4ae8f6a271e4e3fa56b022cc");
+	test_object("HEAD@{0}^{object}", "a65fedf39aefe402d3bb6e24df4d4f5fe4547750");
+	test_object("HEAD^{/Merge}^{object}", "be3563ae3f795b2b4353bcce3a527ad0a4f7f644");
+
+	test_rangelike("master^{object}^..master^{object}",
+		"be3563ae3f795b2b4353bcce3a527ad0a4f7f644",
+		"a65fedf39aefe402d3bb6e24df4d4f5fe4547750", GIT_REVSPEC_RANGE);
+
+	cl_git_fail_with(git_revparse_single(&g_obj, g_repo, "does-not-exist^{object}"), GIT_ENOTFOUND);
+	cl_assert(!g_obj);
+	assert_invalid_single_spec("^{object}");
+	assert_invalid_single_spec("master^{object");
+	assert_invalid_single_spec("master^{OBJECT}");
+	assert_invalid_single_spec("point_to_blob^{object}^");
+}
+
+void test_refs_revparse__to_object_sha256(void)
+{
+	cl_git_sandbox_cleanup();
+	g_repo = cl_git_sandbox_init("testrepo_256.git");
+
+	test_object_and_ref("HEAD^{object}", "decaff3051968d1f3a2defd3d4a80ced03101555e1fd8913b3544026c0717d4f", NULL);
+	test_object("tags/test^{object}^{object}", "c258f010a08328a29cde33411d955520e0375fcbbcc14b7636a70f7536c32ef6");
+	test_object("tags/test^{}^{object}", "4d46d9719e425ef2dfb5bfba098d0b62e21b2b92d0731892eef70db0870e3744");
+	test_object("annotated_tag_to_blob^{object}", "d88b60d2641df3656381dc8e201abb820a414de03eb63c065b06a2ab37d3f5ca");
+	test_object("point_to_blob^{object}", "33e415b835a670bb5c3c760efa0433ac0cbd2d44679f68f2df3a9ae7014cf2a8");
+	test_object("master^{tree}^{object}", "f2a108f86a3b4fd9ad75ed55e9cb3cb46e348fca3b9dba3db64f7c9f64b8a736");
+	test_object("wrapped_tag^{object}^", "1b4b74772bd83ff28bf44cda9be93f4afc2279623bb5b36c9194a660b7623c24");
+	test_object("wrapped_tag^{object}:branch_file.txt", "bdf2066a28e11603a1af04157ee4aad97814279fe500340eb3465797cbd3be23");
 }
 
 void test_refs_revparse__linear_history(void)
