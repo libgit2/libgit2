@@ -175,8 +175,11 @@ void test_win32_forbidden__can_query_submodules(void)
 
 void test_win32_forbidden__can_blame_file(void)
 {
+	git_blame_options opts = GIT_BLAME_OPTIONS_INIT;
 	git_blame *blame;
 
-	cl_git_pass(git_blame_file(&blame, repo, "aux", NULL));
+	/* The file cannot be checked out: blame the committed file. */
+	cl_git_pass(git_reference_name_to_id(&opts.newest_commit, repo, "HEAD"));
+	cl_git_pass(git_blame_file(&blame, repo, "aux", &opts));
 	git_blame_free(blame);
 }

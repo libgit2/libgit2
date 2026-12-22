@@ -467,3 +467,164 @@ void test_blame_contents__buffer_uncommitted_has_no_signature(void)
 	git_blame_free(base);
 #endif
 }
+
+/* With no newest commit, git_blame_file blames the working directory. */
+static int blame_workdir(const char *path, uint32_t flags)
+{
+	git_blame_options opts = GIT_BLAME_OPTIONS_INIT;
+
+	git_blame_free(g_blame);
+	g_blame = NULL;
+
+	opts.flags = flags;
+	return git_blame_file(&g_blame, g_repo, path, &opts);
+}
+
+/* Blame `path` as it is committed in `newest`. */
+static int blame_contents_committed(const char *path, const git_oid *newest)
+{
+	git_blame_options opts = GIT_BLAME_OPTIONS_INIT;
+
+	git_blame_free(g_blame);
+	g_blame = NULL;
+
+	git_oid_cpy(&opts.newest_commit, newest);
+	return git_blame_file(&g_blame, g_repo, path, &opts);
+}
+
+/* A commit of `f` that is checked out: HEAD, the index and the file. */
+static void commit_checkout(git_oid *out, const char *f)
+{
+	commit2(out, f, NULL);
+	cl_git_pass(git_repository_set_head_detached(g_repo, out));
+	cl_git_mkfile("blame_contents/f", f);
+}
+
+/*
+ * HEAD:     f = X
+ * workdir:  f = SMALL X
+ */
+void test_blame_contents__workdir_changes_are_uncommitted(void)
+{
+	git_oid a;
+
+	commit_checkout(&a, X);
+	cl_git_rewritefile("blame_contents/f", SMALL X);
+
+	cl_git_pass(blame_workdir("f", 0));
+	cl_assert_equal_i(5, git_blame_linecount(g_blame));
+	check_uncommitted(1, 1, &a, "f");
+	check_lines(2, 5, &a, "f", 1);
+}
+
+/* Moves in the working directory are found, as in contents given. */
+void test_blame_contents__workdir_finds_moves(void)
+{
+	git_oid a;
+
+	commit_checkout(&a, X Y);
+	cl_git_rewritefile("blame_contents/f", Y X);
+
+	cl_git_pass(blame_workdir("f", GIT_BLAME_TRACK_COPIES_SAME_FILE));
+	check_lines(1, 4, &a, "f", 5);
+	check_lines(5, 8, &a, "f", 1);
+}
+
+/* An unchanged file has nothing uncommitted. */
+void test_blame_contents__workdir_unchanged(void)
+{
+	git_oid a;
+
+	commit_checkout(&a, X);
+
+	cl_git_pass(blame_workdir("f", 0));
+	cl_assert_equal_i(1, git_blame_hunkcount(g_blame));
+	check_lines(1, 4, &a, "f", 1);
+}
+
+/* The file is read as it would be added: here, with CRLF made LF. */
+void test_blame_contents__workdir_is_filtered(void)
+{
+	git_oid a;
+
+	commit_checkout(&a, "one\ntwo\n");
+	cl_repo_set_string(g_repo, "core.autocrlf", "true");
+	cl_git_rewritefile("blame_contents/f", "one\r\ntwo\r\n");
+
+	cl_git_pass(blame_workdir("f", 0));
+	cl_assert_equal_i(1, git_blame_hunkcount(g_blame));
+	check_lines(1, 2, &a, "f", 1);
+}
+
+/* A file that is not in the working directory cannot be blamed. */
+void test_blame_contents__workdir_missing_file(void)
+{
+	git_oid a;
+
+	commit_checkout(&a, X);
+	cl_must_pass(p_unlink("blame_contents/f"));
+
+	cl_git_fail_with(GIT_ENOTFOUND, blame_workdir("f", 0));
+}
+
+/* With a newest commit, only what is committed is blamed. */
+void test_blame_contents__newest_commit_ignores_workdir(void)
+{
+	git_oid a;
+
+	commit_checkout(&a, X);
+	cl_git_rewritefile("blame_contents/f", SMALL X);
+
+	cl_git_pass(blame_contents_committed("f", &a));
+	cl_assert_equal_i(4, git_blame_linecount(g_blame));
+	check_lines(1, 4, &a, "f", 1);
+
+	/* As with no contents given to git_blame_file_from_buffer. */
+	git_blame_free(g_blame);
+	g_blame = NULL;
+	cl_git_pass(git_blame_file_from_buffer(&g_blame, g_repo, "f",
+		NULL, 0, NULL));
+	cl_assert_equal_i(4, git_blame_linecount(g_blame));
+	check_lines(1, 4, &a, "f", 1);
+}
+
+/* Like core git, a file that replaces a symlink is new, even if it matches. */
+void test_blame_contents__workdir_type_change(void)
+{
+	git_index *index;
+	git_index_entry entry = {{0}};
+	git_oid tree_id, a;
+	git_tree *tree;
+	git_signature *signature;
+
+	entry.path = "f";
+	entry.mode = GIT_FILEMODE_LINK;
+
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_add_from_buffer(index, &entry, "target", 6));
+	cl_git_pass(git_index_write(index));
+	cl_git_pass(git_index_write_tree(&tree_id, index));
+	cl_git_pass(git_tree_lookup(&tree, g_repo, &tree_id));
+	cl_git_pass(git_signature_new(&signature, "T", "t@example.com", 1000000000, 0));
+	cl_git_pass(git_commit_create(&a, g_repo, "HEAD", signature, signature,
+		NULL, "link", tree, 0, NULL));
+
+	cl_git_mkfile("blame_contents/f", "target");
+	cl_git_pass(blame_workdir("f", 0));
+	check_uncommitted(1, 1, NULL, NULL);
+
+	git_signature_free(signature);
+	git_tree_free(tree);
+	git_index_free(index);
+}
+
+/* A file that is only in the working directory can't be blamed. */
+void test_blame_contents__workdir_untracked_file(void)
+{
+	git_oid a;
+
+	commit_checkout(&a, X);
+	cl_git_mkfile("blame_contents/h", Y);
+
+	cl_git_fail_with(GIT_ENOTFOUND, blame_workdir("h", 0));
+}

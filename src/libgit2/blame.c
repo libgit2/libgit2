@@ -30,6 +30,7 @@
 #include "odb.h"
 #include "pool.h"
 #include "pqueue.h"
+#include "reader.h"
 #include "tree.h"
 #include "util.h"
 
@@ -2133,7 +2134,7 @@ static int setup_contents(git_blame *blame, const char *buf, size_t buf_len)
 	return setup_lines(blame);
 }
 
-static int setup_start_path(git_blame *blame)
+static int setup_start_path(git_blame *blame, git_filemode_t file_mode)
 {
 	blame_tree_path tree_path = {0};
 	blame_parent parent = {0};
@@ -2144,7 +2145,9 @@ static int setup_start_path(git_blame *blame)
 	error = tree_path_lookup(&tree_path, blame->repo,
 		git_commit_tree_id(blame->start_commit), blame->path, NULL);
 
-	if (error == 0)
+	/* When the type changed (eg, from a symlink), it's a new file. */
+	if (error == 0 && (!file_mode ||
+	    GIT_MODE_TYPE(file_mode) == GIT_MODE_TYPE(tree_path.file_mode)))
 		blame->start_path = blame->path;
 
 	if (error != GIT_ENOTFOUND)
@@ -2173,13 +2176,14 @@ done:
 static int setup_blame_from_buffer(
 	git_blame *blame,
 	const char *buf,
-	size_t buf_len)
+	size_t buf_len,
+	git_filemode_t file_mode)
 {
 	int error;
 
 	if ((error = setup_start_commit(blame)) < 0 ||
 	    (error = setup_fake_commit(blame)) < 0 ||
-	    (error = setup_start_path(blame)) < 0)
+	    (error = setup_start_path(blame, file_mode)) < 0)
 		return error;
 
 	return setup_contents(blame, buf, buf_len);
@@ -2247,6 +2251,7 @@ static int blame_file(
 	const char *path,
 	const char *buffer,
 	size_t buffer_len,
+	git_filemode_t file_mode,
 	const git_blame_options *given_opts,
 	bool describe_uncommitted)
 {
@@ -2275,7 +2280,7 @@ static int blame_file(
 		goto done;
 
 	if (buffer)
-		error = setup_blame_from_buffer(blame, buffer, buffer_len);
+		error = setup_blame_from_buffer(blame, buffer, buffer_len, file_mode);
 	else
 		error = setup_blame_from_commit(blame);
 
@@ -2317,13 +2322,49 @@ done:
 	return error;
 }
 
+/* Blame the working directory's copy of the file, filtered as for `git add`. */
+static int blame_workdir(
+	git_blame **out,
+	git_repository *repo,
+	const char *path,
+	const git_blame_options *options)
+{
+	git_reader *reader = NULL;
+	git_str contents = GIT_STR_INIT;
+	git_filemode_t file_mode;
+	int error;
+
+	if ((error = git_reader_for_workdir(&reader, repo, false)) < 0 ||
+	    (error = git_reader_read(&contents, NULL, &file_mode, reader, path)) < 0)
+		goto done;
+
+	error = blame_file(out, repo, path, contents.ptr, contents.size,
+		file_mode, options, true);
+
+done:
+	git_str_dispose(&contents);
+	git_reader_free(reader);
+	return error;
+}
+
 int git_blame_file(
 	git_blame **out,
 	git_repository *repo,
 	const char *path,
 	git_blame_options *options)
 {
-	return blame_file(out, repo, path, NULL, 0, options, true);
+	GIT_ASSERT_ARG(out);
+	GIT_ASSERT_ARG(repo);
+	GIT_ASSERT_ARG(path);
+
+	GIT_ERROR_CHECK_VERSION(
+		options, GIT_BLAME_OPTIONS_VERSION, "git_blame_options");
+
+	if ((!options || git_oid_is_zero(&options->newest_commit)) &&
+	    !git_repository_is_bare(repo))
+		return blame_workdir(out, repo, path, options);
+
+	return blame_file(out, repo, path, NULL, 0, 0, options, true);
 }
 
 int git_blame_file_from_buffer(
@@ -2334,7 +2375,7 @@ int git_blame_file_from_buffer(
 	size_t buffer_len,
 	git_blame_options *options)
 {
-	return blame_file(out, repo, path, buffer, buffer_len, options, true);
+	return blame_file(out, repo, path, buffer, buffer_len, 0, options, true);
 }
 
 /*
@@ -2366,7 +2407,7 @@ static int blame_update(
 		opts.max_line = 0;
 
 		return blame_file(out, base->repo, base->path,
-			buffer, buffer_len, &opts, describe_uncommitted);
+			buffer, buffer_len, 0, &opts, describe_uncommitted);
 	}
 
 	blame = blame_alloc(base->repo, base->options, base->path);

@@ -25,8 +25,12 @@ void test_blame_simple__cleanup(void)
  */
 void test_blame_simple__trivial_testrepo(void)
 {
+	git_blame_options opts = GIT_BLAME_OPTIONS_INIT;
+
+	/* The fixture has no working directory files: blame HEAD. */
 	cl_git_pass(git_repository_open(&g_repo, cl_fixture("testrepo/.gitted")));
-	cl_git_pass(git_blame_file(&g_blame, g_repo, "branch_file.txt", NULL));
+	cl_git_pass(git_reference_name_to_id(&opts.newest_commit, g_repo, "HEAD"));
+	cl_git_pass(git_blame_file(&g_blame, g_repo, "branch_file.txt", &opts));
 
 	cl_assert_equal_i(2, git_blame_hunkcount(g_blame));
 	check_blame_hunk_index(g_repo, g_blame, 0, 1, 1, 0, "c47800c7", "branch_file.txt");

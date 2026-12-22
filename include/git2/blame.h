@@ -113,7 +113,11 @@ typedef struct git_blame_options {
 	 */
 	git_oid oldest_commit;
 
-	/** The id of the newest commit to consider. The default is HEAD. */
+	/**
+	 * The id of the newest commit to consider. The default is HEAD; in
+	 * that case, `git_blame_file` also blames the uncommitted changes in
+	 * the working directory.
+	 */
 	git_oid newest_commit;
 
 	/**
@@ -367,6 +371,11 @@ GIT_EXTERN(const git_blame_hunk *) git_blame_get_hunk_byline(
 /**
  * Get the blame for a single file in the repository.
  *
+ * If there is no `newest_commit` in the options, this blames the file in
+ * the working directory, which must exist. Lines that have changed since
+ * HEAD have the status `GIT_BLAME_HUNK_UNCOMMITTED`. In a bare repository,
+ * this blames the file in HEAD.
+ *
  * @param[out] out pointer that will receive the blame object
  * @param repo repository whose history is to be walked
  * @param path path to file to consider
@@ -394,7 +403,8 @@ GIT_EXTERN(int) git_blame_file(
  * @param[out] out pointer that will receive the blame object
  * @param repo repository whose history is to be walked
  * @param path path to file to consider
- * @param contents the uncommitted changes
+ * @param contents the uncommitted changes, or NULL to blame the file in
+ *                 the newest commit
  * @param contents_len the length of the changes buffer
  * @param options options for the blame operation or NULL
  * @return 0 on success, or an error code
@@ -426,7 +436,8 @@ GIT_EXTERN(int) git_blame_file_from_buffer(
  *
  * @param[out] out pointer that will receive the resulting blame data
  * @param base existing blame of the file (usually the output from
- *             git_blame_file)
+ *             git_blame_file); set its `newest_commit` to compare the
+ *             buffer to a commit instead of the working directory
  * @param buffer the (possibly) modified contents of the file
  * @param buffer_len number of valid bytes in the buffer
  * @return 0 on success, or an error code
