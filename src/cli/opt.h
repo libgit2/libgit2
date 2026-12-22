@@ -82,6 +82,23 @@ typedef enum {
 	 * A collection of arguments.  This is useful when you want to take
 	 * a list of arguments, for example, multiple paths.  When specified,
 	 * the value will be set to the first argument in the list.
+	 *
+	 * This takes all the remaining arguments, except that it leaves
+	 * one for each required `CLI_OPT_TYPE_ARG` that follows it in the
+	 * spec list.  For example, if `paths` is followed by a required
+	 * `destination`, then for "one two three", `paths` will be "one"
+	 * and "two" and `destination` will be "three".  The required
+	 * arguments are filled first: if there are only enough for them,
+	 * the list is not given and its value is not set.
+	 *
+	 * An `CLI_OPT_TYPE_ARG` that follows this must be required (or be
+	 * in a required choice); one that is optional is never set.
+	 *
+	 * If there is an `CLI_OPT_TYPE_LITERAL` between this and a required
+	 * `CLI_OPT_TYPE_ARG`, then a "--" on the command line ends the list,
+	 * and is not in it: everything before the "--" is the list, and
+	 * everything after it is for the arguments that follow.  When the
+	 * "--" is not given, the list is as described above.
 	 */
 	CLI_OPT_TYPE_ARGS,
 } cli_opt_type_t;
@@ -94,7 +111,12 @@ typedef enum {
 	/** Defaults for the argument. */
 	CLI_OPT_USAGE_DEFAULT  = 0,
 
-	/** This argument is required. */
+	/**
+	 * This argument is required.  A required argument, or a required
+	 * argument and the choices that follow it, is a required group;
+	 * the specs given to `cli_opt_parse` can have up to 64 of them, or
+	 * it fails with `CLI_OPT_STATUS_TOO_MANY_REQUIRED`.
+	 */
 	CLI_OPT_USAGE_REQUIRED = (1u << 0),
 
 	/**
@@ -111,7 +133,12 @@ typedef enum {
 	 */
 	CLI_OPT_USAGE_STOP_PARSING = (1u << 2),
 
-	/** The argument's value is optional ("-n" or "-n foo") */
+	/**
+	 * The argument's value is optional.  When it is given, it must be
+	 * attached to the option: "-n" or "-nfoo", "--name" or "--name=foo".
+	 * A following argument is never taken as its value, so "-n foo" is
+	 * the option "-n" without a value and then the argument "foo".
+	 */
 	CLI_OPT_USAGE_VALUE_OPTIONAL = (1u << 3),
 
 	/** This argument should not be displayed in usage. */
@@ -119,7 +146,32 @@ typedef enum {
 
 	/** In usage, show the long format instead of the abbreviated format. */
 	CLI_OPT_USAGE_SHOW_LONG = (1u << 5),
+
+	/**
+	 * This value argument may be given more than once, and every value
+	 * is kept, in the order given: the spec's `value` is an array of
+	 * `CLI_OPT_REPEATABLE_SIZE` `char *`s, which the caller initializes
+	 * to `NULL`.  The values given are set in it and it is kept `NULL`
+	 * terminated, so it holds up to `CLI_OPT_REPEATABLE_SIZE - 1`
+	 * values.  An optional value that is not given is kept as an empty
+	 * string, so that each time the option is given is in the array.
+	 */
+	CLI_OPT_USAGE_REPEATABLE = (1u << 6),
+
+	/**
+	 * The argument's value may be empty: "--name=" is the option
+	 * "--name" with an empty string as its value.  The value is still
+	 * required, unlike `CLI_OPT_USAGE_VALUE_OPTIONAL`, so "--name" alone
+	 * is missing its value.  Without this, "--name=" is, too.
+	 */
+	CLI_OPT_USAGE_VALUE_EMPTY = (1u << 7),
 } cli_opt_usage_t;
+
+/**
+ * The size of the array that keeps the values of an option with
+ * `CLI_OPT_USAGE_REPEATABLE`, including its `NULL` terminator.
+ */
+#define CLI_OPT_REPEATABLE_SIZE 64
 
 typedef enum {
 	/** Default parsing behavior. */
@@ -167,11 +219,15 @@ typedef struct cli_opt_spec {
 	 * If this spec is of type `CLI_OPT_TYPE_VALUE`,
 	 * `CLI_OPT_TYPE_VALUE_OPTIONAL`, or `CLI_OPT_TYPE_ARG`, this is
 	 * a pointer to a `char *` that will be set to the value
-	 * specified on the command line.
+	 * specified on the command line.  If the spec has the usage
+	 * `CLI_OPT_USAGE_REPEATABLE`, this is instead an array of
+	 * `CLI_OPT_REPEATABLE_SIZE` `char *`s that every value is set in.
 	 *
 	 * If this spec is of type `CLI_OPT_TYPE_ARGS`, this is a pointer
-	 * to a `char **` that will be set to the remaining values
-	 * specified on the command line.
+	 * to a `char **` that will be set to the first of the values in
+	 * the list.  The list is not `NULL` terminated: the number of
+	 * values is the `args_len` of the `cli_opt`, and values for any
+	 * required arguments that follow the list are after it.
 	 */
 	void *value;
 
@@ -230,6 +286,18 @@ typedef enum {
 
 	/** A required argument was not provided. */
 	CLI_OPT_STATUS_MISSING_ARGUMENT = 4,
+
+	/**
+	 * A repeatable argument was given more times than its array can
+	 * hold (`CLI_OPT_REPEATABLE_SIZE - 1`).
+	 */
+	CLI_OPT_STATUS_TOO_MANY_VALUES = 5,
+
+	/**
+	 * The specs have more than 64 required arguments, or choices of
+	 * required arguments, which is more than can be validated.
+	 */
+	CLI_OPT_STATUS_TOO_MANY_REQUIRED = 6,
 } cli_opt_status_t;
 
 /** An option provided on the command-line. */
@@ -257,7 +325,7 @@ typedef struct cli_opt {
 
 	/**
 	 * If the argument is of type `CLI_OPT_ARGS`, this is the number of
-	 * arguments remaining.  This value is persisted even when parsing
+	 * arguments in the list.  This value is persisted even when parsing
 	 * is complete and `status` == `CLI_OPT_STATUS_DONE`.
 	 */
 	size_t args_len;
@@ -275,6 +343,9 @@ typedef struct cli_opt_parser {
 	size_t arg_idx;
 	size_t in_args;
 	size_t in_short;
+	const cli_opt_spec *args_spec;
+	const cli_opt_spec *separator;
+	uint64_t given;
 	unsigned int needs_sort : 1,
 	             in_literal : 1;
 } cli_opt_parser;
