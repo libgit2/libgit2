@@ -283,6 +283,49 @@ void test_transports_smart_packet__error_pkt(void)
 	assert_error_parses("000EERR ERRMSG", "ERRMSG", 6);
 }
 
+static int read_eof(git_smart_subtransport_stream *stream, char *buffer,
+	size_t size, size_t *bytes_read)
+{
+	GIT_UNUSED(stream);
+	GIT_UNUSED(buffer);
+	GIT_UNUSED(size);
+
+	*bytes_read = 0;
+	return 0;
+}
+
+static void assert_download_error(const char *packet, int expected, const char *message)
+{
+	git_repository *repo = cl_git_sandbox_init("empty_standard_repo");
+	git_smart_subtransport_stream stream = { 0 };
+	transport_smart t = { 0 };
+	git_indexer_progress stats;
+
+	stream.read = read_eof;
+	t.current_stream = &stream;
+	t.caps.side_band_64k = 1;
+	cl_git_pass(git_remote_create_anonymous(&t.owner, repo, "git://example.org/repo"));
+
+	/* The last packet is already buffered. A further read returns EOF. */
+	git_staticstr_init(&t.buffer, GIT_SMART_BUFFER_SIZE);
+	memcpy(t.buffer.data, packet, strlen(packet));
+	t.buffer.len = strlen(packet);
+
+	cl_git_fail_with(expected, git_smart__download_pack(&t.parent, repo, &stats));
+	cl_assert_equal_i(GIT_ERROR_NET, git_error_last()->klass);
+	cl_assert_equal_s(message, git_error_last()->message);
+
+	git_remote_free(t.owner);
+	cl_git_sandbox_cleanup();
+}
+
+void test_transports_smart_packet__download_reports_remote_errors(void)
+{
+	assert_download_error("000eERR denied", GIT_ERROR, "remote error: denied");
+	assert_download_error("000b\003denied", GIT_ERROR, "remote error: denied");
+	assert_download_error("", GIT_EEOF, "could not read from remote repository");
+}
+
 void test_transports_smart_packet__comment_pkt(void)
 {
 	assert_comment_parses("0005#", "");
