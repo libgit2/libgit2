@@ -9,6 +9,12 @@
 
 #include "common.h"
 
+/* Collect statistics, optionally appending the generated patch text. */
+int git_diff__get_stats(
+	git_diff_stats **out,
+	git_diff *diff,
+	git_str *patches);
+
 int git_diff__stats_to_buf(
 	git_str *out,
 	const git_diff_stats *stats,

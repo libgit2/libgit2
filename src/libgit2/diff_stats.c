@@ -178,6 +178,14 @@ int git_diff_get_stats(
 	git_diff_stats **out,
 	git_diff *diff)
 {
+	return git_diff__get_stats(out, diff, NULL);
+}
+
+int git_diff__get_stats(
+	git_diff_stats **out,
+	git_diff *diff,
+	git_str *patches)
+{
 	size_t i, deltas;
 	size_t total_insertions = 0, total_deletions = 0;
 	git_diff_stats *stats = NULL;
@@ -229,6 +237,9 @@ int git_diff_get_stats(
 
 		/* and, of course, count the line stats */
 		error = git_patch_line_stats(NULL, &add, &remove, patch);
+
+		if (!error && patches)
+			error = git_patch__to_buf(patches, patch);
 
 		git_patch_free(patch);
 
