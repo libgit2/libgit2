@@ -362,7 +362,8 @@ static int handle_at_syntax(git_object **out, git_reference **ref, const char *s
 		goto cleanup;
 	}
 
-	if (!strcmp(curly_braces_content, "u") || !strcmp(curly_braces_content, "upstream")) {
+	if (!git__strcasecmp(curly_braces_content, "u") ||
+	    !git__strcasecmp(curly_braces_content, "upstream")) {
 		error = retrieve_remote_tracking_reference(ref, git_str_cstr(&identifier), repo);
 
 		goto cleanup;
