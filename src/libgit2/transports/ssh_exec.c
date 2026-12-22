@@ -161,7 +161,9 @@ static int get_ssh_cmdline(
 		*use_shell = false;
 	else if (error != GIT_ENOTFOUND)
 		goto done;
-	else if ((error = git_config__get_string_buf(&ssh_cmd, cfg, "core.sshcommand")) < 0 && error != GIT_ENOTFOUND)
+	else if ((error = git_config__get_string_buf(&ssh_cmd, cfg, "core.sshcommand")) == 0)
+		*use_shell = true;
+	else if (error != GIT_ENOTFOUND)
 		goto done;
 
 	git_error_clear();
