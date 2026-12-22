@@ -212,7 +212,6 @@ git_repository *git_patch_owner(const git_patch *patch)
 
 int git_patch_from_diff(git_patch **out, git_diff *diff, size_t idx)
 {
-	GIT_ASSERT_ARG(out);
 	GIT_ASSERT_ARG(diff);
 	GIT_ASSERT_ARG(diff->patch_fn);
 	return diff->patch_fn(out, diff, idx);

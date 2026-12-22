@@ -48,10 +48,10 @@ GIT_EXTERN(git_repository *) git_patch_owner(const git_patch *patch);
  * created, the output will be set to NULL, and the `binary` flag will be
  * set true in the `git_diff_delta` structure.
  *
- * It is okay to pass NULL for either of the output parameters; if you pass
- * NULL for the `git_patch`, then the text diff will not be calculated.
+ * Pass NULL for `out` to update binary information without calculating
+ * the text diff. For parsed diffs, the patch data is already available.
  *
- * @param[out] out Output parameter for the delta patch object
+ * @param[out] out Output parameter for the delta patch object, or NULL
  * @param diff Diff list object
  * @param idx Index into diff list
  * @return 0 on success, other value < 0 on error

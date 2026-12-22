@@ -1131,8 +1131,10 @@ int git_patch_parsed_from_diff(git_patch **out, git_diff *d, size_t idx)
 	if ((p = git_vector_get(&diff->patches, idx)) == NULL)
 		return -1;
 
-	GIT_REFCOUNT_INC(p);
-	*out = p;
+	if (out) {
+		GIT_REFCOUNT_INC(p);
+		*out = p;
+	}
 
 	return 0;
 }
