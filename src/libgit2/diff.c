@@ -133,8 +133,12 @@ int git_diff_foreach(
 	int error = 0;
 	git_diff_delta *delta;
 	size_t idx;
+	bool skip_content;
 
 	GIT_ASSERT_ARG(diff);
+
+	skip_content = (diff->opts.flags & GIT_DIFF_SKIP_BINARY_CHECK) &&
+		!binary_cb && !hunk_cb && !data_cb;
 
 	git_vector_foreach(&diff->deltas, idx, delta) {
 		git_patch *patch;
@@ -144,14 +148,19 @@ int git_diff_foreach(
 		if (git_diff_delta__should_skip(&diff->opts, delta))
 			continue;
 
-		if ((error = git_patch_from_diff(&patch, diff, idx)) != 0)
-			break;
-
 		progress = (float)idx / (float)git_diff_num_deltas(diff);
 
-		error = git_patch__invoke_callbacks(patch, file_cb, binary_cb,
-						    hunk_cb, data_cb, progress, payload);
-		git_patch_free(patch);
+		if (skip_content) {
+			if (file_cb)
+				error = file_cb(delta, progress, payload);
+		} else {
+			if ((error = git_patch_from_diff(&patch, diff, idx)) != 0)
+				break;
+
+			error = git_patch__invoke_callbacks(patch, file_cb,
+				binary_cb, hunk_cb, data_cb, progress, payload);
+			git_patch_free(patch);
+		}
 
 		if (error)
 			break;
