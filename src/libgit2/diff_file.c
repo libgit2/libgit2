@@ -120,6 +120,17 @@ int git_diff_file_content__init_from_diff(
 	case GIT_DELTA_COPIED:
 	case GIT_DELTA_RENAMED:
 		break;
+	case GIT_DELTA_TYPECHANGE:
+		/*
+		 * File-to-file typechanges have contents on both sides.
+		 * Keep tree and unreadable transitions metadata-only.
+		 */
+		has_data =
+			delta->old_file.mode != GIT_FILEMODE_TREE &&
+			delta->new_file.mode != GIT_FILEMODE_TREE &&
+			delta->old_file.mode != GIT_FILEMODE_UNREADABLE &&
+			delta->new_file.mode != GIT_FILEMODE_UNREADABLE;
+		break;
 	default:
 		has_data = false;
 		break;
