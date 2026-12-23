@@ -1594,20 +1594,7 @@ static int refdb_reftable_write_reflog_table(struct reftable_writer *writer, voi
 		goto out;
 	}
 
-	if (updates_nr) {
-		update_index = 0;
-		min_update_index = UINT64_MAX;
-
-		for (i = 0; i < updates_nr; i++) {
-			if (updates[i].update_index > update_index)
-				update_index = updates[i].update_index;
-		}
-
-		update_index++;
-	} else {
-		update_index = reftable_stack_next_update_index(data->stack->stack);
-		min_update_index = reftable_stack_next_update_index(data->stack->stack);
-	}
+	min_update_index = update_index = reftable_stack_next_update_index(data->stack->stack);
 
 	reflog_entries = git_reflog_entrycount(data->reflog);
 	updates = git__reallocarray(updates, updates_nr + reflog_entries, sizeof(*updates));

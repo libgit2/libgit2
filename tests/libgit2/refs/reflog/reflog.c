@@ -97,6 +97,48 @@ void test_refs_reflog_reflog__append_then_read(void)
 	git_signature_free(committer);
 }
 
+void test_refs_reflog_reflog__writing_an_old_reflog_keeps_newer_entries(void)
+{
+	git_reference *ref, *updated;
+	git_reflog *reflog;
+	git_signature *committer;
+	git_oid oids[2];
+	int i;
+
+	git_oid_from_string(&oids[0], current_master_tip, GIT_OID_SHA1);
+	git_oid_from_string(&oids[1], "be3563ae3f795b2b4353bcce3a527ad0a4f7f644", GIT_OID_SHA1);
+
+	cl_git_pass(git_reference_create(&ref, g_repo, new_ref, &oids[0], 0, NULL));
+	git_reference_free(ref);
+
+	cl_git_pass(git_reference_create(&ref, g_repo, "refs/heads/newer", &oids[0], 0, NULL));
+
+	for (i = 1; i <= 10; i++) {
+		if (i == 5) {
+			cl_git_pass(git_signature_now(&committer, "foo", "foo@bar"));
+			cl_git_pass(git_reflog_read(&reflog, g_repo, new_ref));
+			cl_git_pass(git_reflog_append(reflog, &oids[0], committer, commit_msg));
+			cl_git_pass(git_reflog_write(reflog));
+			git_reflog_free(reflog);
+			git_signature_free(committer);
+		}
+
+		cl_git_pass(git_reference_set_target(&updated, ref, &oids[i % 2], NULL));
+		git_reference_free(ref);
+		ref = updated;
+	}
+
+	git_reference_free(ref);
+
+	cl_git_pass(git_reflog_read(&reflog, g_repo, new_ref));
+	cl_assert_equal_sz(2, git_reflog_entrycount(reflog));
+	git_reflog_free(reflog);
+
+	cl_git_pass(git_reflog_read(&reflog, g_repo, "refs/heads/newer"));
+	cl_assert_equal_sz(11, git_reflog_entrycount(reflog));
+	git_reflog_free(reflog);
+}
+
 void test_refs_reflog_reflog__renaming_the_reference_moves_the_reflog(void)
 {
 	git_reference *master, *new_master;
