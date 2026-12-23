@@ -346,6 +346,63 @@ void test_refs_reflog_reflog__cannot_write_a_moved_reflog(void)
 	git_str_dispose(&master_log_path);
 }
 
+static void assert_entrycount(size_t expected, const char *name)
+{
+	git_reflog *reflog;
+
+	cl_git_pass(git_reflog_read(&reflog, g_repo, name));
+	cl_assert_equal_sz(expected, git_reflog_entrycount(reflog));
+	git_reflog_free(reflog);
+}
+
+void test_refs_reflog_reflog__can_rename_a_reflog(void)
+{
+	git_reflog *reflog;
+	size_t entries;
+
+	cl_git_pass(git_reflog_read(&reflog, g_repo, "refs/heads/master"));
+	entries = git_reflog_entrycount(reflog);
+	cl_assert(entries > 0);
+	git_reflog_free(reflog);
+
+	cl_git_pass(git_reflog_rename(g_repo, "refs/heads/master", "refs/heads/moved"));
+
+	assert_entrycount(0, "refs/heads/master");
+	assert_entrycount(entries, "refs/heads/moved");
+}
+
+void test_refs_reflog_reflog__can_rename_a_reflog_to_itself(void)
+{
+	git_reflog *reflog;
+	size_t entries;
+
+	cl_git_pass(git_reflog_read(&reflog, g_repo, "refs/heads/master"));
+	entries = git_reflog_entrycount(reflog);
+	cl_assert(entries > 1);
+	git_reflog_free(reflog);
+
+	cl_git_pass(git_reflog_rename(g_repo, "refs/heads/master", "refs/heads/master"));
+
+	assert_entrycount(entries, "refs/heads/master");
+}
+
+void test_refs_reflog_reflog__renaming_a_missing_reflog_returns_ENOTFOUND(void)
+{
+	cl_git_fail_with(GIT_ENOTFOUND,
+		git_reflog_rename(g_repo, "refs/heads/not-there", "refs/heads/moved"));
+}
+
+void test_refs_reflog_reflog__can_delete_a_reflog(void)
+{
+	cl_git_pass(git_reflog_delete(g_repo, "refs/heads/master"));
+	assert_entrycount(0, "refs/heads/master");
+}
+
+void test_refs_reflog_reflog__can_delete_a_missing_reflog(void)
+{
+	cl_git_pass(git_reflog_delete(g_repo, "refs/heads/not-there"));
+}
+
 void test_refs_reflog_reflog__renaming_with_an_invalid_name_returns_EINVALIDSPEC(void)
 {
 	cl_assert_equal_i(GIT_EINVALIDSPEC,

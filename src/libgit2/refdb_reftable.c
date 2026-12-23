@@ -1667,6 +1667,7 @@ static int refdb_reftable_reflog_write_rename_table(struct reftable_writer *writ
 	refdb_reftable_reflog_rename_data *data = cb_data;
 	struct reftable_log_record *updates = NULL;
 	size_t updates_nr = 0, i;
+	uint64_t update_index;
 	int error;
 
 	if ((error = refdb_reftable_updates_for_reflog_delete_or_rename(data->stack, data->old_name,
@@ -1675,7 +1676,19 @@ static int refdb_reftable_reflog_write_rename_table(struct reftable_writer *writ
 		goto out;
 	}
 
-	if ((error = reftable_writer_set_limits(writer, updates[0].update_index, updates[0].update_index)) < 0 ||
+	if (!updates_nr) {
+		git_error_set(GIT_ERROR_REFERENCE, "no reflog for '%s'", data->old_name);
+		data->error = error = GIT_ENOTFOUND;
+		goto out;
+	}
+
+	/* A table must not have a deletion and an update with the same key. */
+	if (!strcmp(data->old_name, data->new_name))
+		goto out;
+
+	update_index = reftable_stack_next_update_index(data->stack->stack);
+
+	if ((error = reftable_writer_set_limits(writer, update_index, update_index)) < 0 ||
 	    (error = reftable_writer_add_logs(writer, updates, updates_nr)) < 0) {
 		data->error = refdb_reftable_error(error, "writing rename log records");
 		goto out;
@@ -1732,7 +1745,8 @@ static int refdb_reftable_reflog_write_delete_table(struct reftable_writer *writ
 {
 	refdb_reftable_reflog_delete_data *data = cb_data;
 	struct reftable_log_record *deletions = NULL;
-	size_t deletions_nr;
+	size_t deletions_nr = 0, i;
+	uint64_t update_index;
 	int error;
 
 	if ((error = refdb_reftable_updates_for_reflog_delete_or_rename(data->stack, data->name, NULL,
@@ -1741,13 +1755,17 @@ static int refdb_reftable_reflog_write_delete_table(struct reftable_writer *writ
 		goto out;
 	}
 
-	if ((error = reftable_writer_set_limits(writer, deletions[0].update_index, deletions[0].update_index)) < 0 ||
+	update_index = reftable_stack_next_update_index(data->stack->stack);
+
+	if ((error = reftable_writer_set_limits(writer, update_index, update_index)) < 0 ||
 	    (error = reftable_writer_add_logs(writer, deletions, deletions_nr)) < 0) {
 		data->error = refdb_reftable_error(error, "writing reflog deletion records");
 		goto out;
 	}
 
 out:
+	for (i = 0; i < deletions_nr; i++)
+		reftable_log_record_release(&deletions[i]);
 	git__free(deletions);
 	return error;
 }
