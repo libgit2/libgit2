@@ -131,8 +131,8 @@ else()
 		add_c_flag_if_supported(-fvisibility=hidden)
 	endif()
 
-	if(BUILD_SHARED_LIBS)
-		set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fPIC")
+	if(BUILD_SHARED_LIBS AND NOT WIN32)
+		add_c_flag_if_supported(-fPIC)
 	endif()
 
 	if(MINGW)
