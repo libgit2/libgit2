@@ -14,6 +14,7 @@
 #include "git2/object.h"
 #include "git2/patch.h"
 #include "git2/refs.h"
+#include "git2/repository.h"
 #include "git2/revwalk.h"
 #include "git2/signature.h"
 #include "git2/tree.h"
@@ -145,8 +146,17 @@ struct git_blame {
 	git_commit *start_commit;
 	git_commit *fake_commit;
 
-	/* The file in the start commit; NULL if it's only in the index */
-	const char *start_path;
+	/*
+	 * The parents of the uncommitted contents, until they're processed;
+	 * all the lines go to the unchanged parent, if there is one.
+	 */
+	blame_parent *uncommitted_parents;
+	size_t uncommitted_parent_count;
+	blame_parent *unchanged_parent;
+
+	/* The previous version of uncommitted lines; the path may be NULL */
+	git_oid previous_commit_id;
+	const char *previous_path;
 
 	/* Backcompat for uncommitted line behavior */
 	bool describe_uncommitted;
@@ -393,6 +403,22 @@ static void copy_cache_clear(git_blame *blame)
 	blame->copy_cache_size = 0;
 }
 
+static void blame_parents_free(blame_parent *parents, size_t count)
+{
+	size_t i;
+
+	if (!parents)
+		return;
+
+	for (i = 0; i < count; i++) {
+		git_commit_free(parents[i].commit);
+		git_blob_free(parents[i].blob);
+		tree_path_dispose(&parents[i].tree_path);
+	}
+
+	git__free(parents);
+}
+
 void git_blame_free(git_blame *blame)
 {
 	blame_candidate *candidate;
@@ -406,6 +432,9 @@ void git_blame_free(git_blame *blame)
 	git__free(blame->lines);
 	git__free(blame->alnum_counts);
 	git__free(blame->line_hashes);
+
+	blame_parents_free(blame->uncommitted_parents,
+		blame->uncommitted_parent_count);
 
 	copy_cache_clear(blame);
 	blame_copy_cache_dispose(&blame->copy_cache);
@@ -813,22 +842,6 @@ done:
 	return error;
 }
 
-static void blame_parents_free(blame_parent *parents, size_t count)
-{
-	size_t i;
-
-	if (!parents)
-		return;
-
-	for (i = 0; i < count; i++) {
-		git_commit_free(parents[i].commit);
-		git_blob_free(parents[i].blob);
-		tree_path_dispose(&parents[i].tree_path);
-	}
-
-	git__free(parents);
-}
-
 /*
  * Look up the ids of the trees and file along `path`, copying them from
  * `child_tree_path` (if given) from the first tree that is the same in both.
@@ -948,7 +961,7 @@ static int parent_file_bypath(
 
 	if (error == GIT_ENOTFOUND) {
 		git_error_clear();
-	} else if (error == 0 &&
+	} else if (error == 0 && file_mode &&
 	           GIT_MODE_TYPE(out->file_mode) != GIT_MODE_TYPE(file_mode)) {
 		tree_path_dispose(out);
 		error = GIT_ENOTFOUND;
@@ -1034,20 +1047,6 @@ static void drop_duplicate_parent(blame_parent *parents, size_t idx)
 			return;
 		}
 	}
-}
-
-static int resolve_start_commit(blame_parent *out, git_blame *blame)
-{
-	int error;
-
-	if ((error = git_commit_dup(&out->commit, blame->start_commit)) < 0 ||
-	    !blame->start_path)
-		return error;
-
-	out->path = blame->start_path;
-
-	return tree_path_lookup(&out->tree_path, blame->repo,
-		git_commit_tree_id(out->commit), out->path, NULL);
 }
 
 static int resolve_parents(
@@ -1748,6 +1747,14 @@ static int lookup_commit(git_commit **out, git_blame *blame, const git_oid *id)
 	return git_commit_lookup(out, blame->repo, id);
 }
 
+static size_t parent_count_for(git_blame *blame, const git_commit *commit)
+{
+	size_t count = git_commit_parentcount(commit);
+
+	return (blame->options.flags & GIT_BLAME_FIRST_PARENT) ?
+		min(count, 1) : count;
+}
+
 /* The oldest commit and its ancestors are boundaries, as in git. */
 static bool is_out_of_range(git_blame *blame, const git_commit *commit)
 {
@@ -1784,10 +1791,7 @@ static int process_candidate(git_blame *blame, blame_candidate *candidate)
 	if ((error = lookup_commit(&commit, blame, &candidate->commit_id)) < 0)
 		return error;
 
-	parent_count = git_commit_parentcount(commit);
-
-	if ((blame->options.flags & GIT_BLAME_FIRST_PARENT) && parent_count > 1)
-		parent_count = 1;
+	parent_count = parent_count_for(blame, commit);
 
 	/* A boundary commit takes everything */
 	if (parent_count == 0 || is_out_of_range(blame, commit)) {
@@ -1797,19 +1801,20 @@ static int process_candidate(git_blame *blame, blame_candidate *candidate)
 		goto done;
 	}
 
-	if ((parents = git__calloc(parent_count, sizeof(blame_parent))) == NULL) {
-		error = -1;
-		goto done;
+	if (commit == blame->fake_commit) {
+		parents = blame->uncommitted_parents;
+		unchanged = blame->unchanged_parent;
+		blame->uncommitted_parents = NULL;
+	} else {
+		if ((parents = git__calloc(parent_count, sizeof(blame_parent))) == NULL) {
+			error = -1;
+			goto done;
+		}
+
+		if ((error = resolve_parents(&unchanged, parents, parent_count,
+				blame, commit, candidate)) < 0)
+			goto done;
 	}
-
-	if (commit == blame->fake_commit)
-		error = resolve_start_commit(&parents[0], blame);
-	else
-		error = resolve_parents(&unchanged, parents, parent_count,
-			blame, commit, candidate);
-
-	if (error < 0)
-		goto done;
 
 	if (unchanged) {
 		error = assign_all_to_parent(blame, candidate, unchanged);
@@ -2091,7 +2096,8 @@ static int setup_start_commit(git_blame *blame)
 	return git_commit_lookup(&blame->start_commit, blame->repo, &start_id);
 }
 
-static int setup_fake_commit(git_blame *blame)
+/* `source` is where the uncommitted contents are from. */
+static int setup_fake_commit(git_blame *blame, const char *source)
 {
 	git_commit *commit;
 	git_oid *parent_id;
@@ -2116,11 +2122,39 @@ static int setup_fake_commit(git_blame *blame)
 	if (git_signature_now(&commit->author,
 			"Not Committed Yet", "not.committed.yet") < 0 ||
 	    git_signature_dup(&commit->committer, commit->author) < 0 ||
-	    git_str_printf(&message, "Version of %s from buffer", blame->path) < 0)
+	    git_str_printf(&message, "Version of %s from %s", blame->path, source) < 0)
 		return -1;
 
 	commit->raw_message = git_str_detach(&message);
 	return 0;
+}
+
+static int add_merge_parent(const git_oid *id, void *payload)
+{
+	git_commit *commit = payload;
+	git_oid *parent_id;
+
+	parent_id = git_array_alloc(commit->parent_ids);
+	GIT_ERROR_CHECK_ALLOC(parent_id);
+	git_oid_cpy(parent_id, id);
+
+	return 0;
+}
+
+/* Like core git, an unfinished merge's other commits are parents, too. */
+static int setup_merge_parents(git_blame *blame)
+{
+	int error;
+
+	error = git_repository_mergehead_foreach(blame->repo,
+		add_merge_parent, blame->fake_commit);
+
+	if (error == GIT_ENOTFOUND) {
+		git_error_clear();
+		error = 0;
+	}
+
+	return error;
 }
 
 static int setup_contents(git_blame *blame, const char *buf, size_t buf_len)
@@ -2134,42 +2168,85 @@ static int setup_contents(git_blame *blame, const char *buf, size_t buf_len)
 	return setup_lines(blame);
 }
 
-static int setup_start_path(git_blame *blame, git_filemode_t file_mode)
+/*
+ * Uncommitted contents must be for a file that is in one of the parents,
+ * even if its type has changed since, or in the index.
+ */
+static int validate_uncommitted_path(git_blame *blame)
 {
-	blame_tree_path tree_path = {0};
-	blame_parent parent = {0};
+	blame_tree_path tree_path = { 0 };
 	git_index *index = NULL;
-	size_t position;
+	size_t i;
 	int error;
 
-	error = tree_path_lookup(&tree_path, blame->repo,
-		git_commit_tree_id(blame->start_commit), blame->path, NULL);
+	for (i = 0; i < blame->uncommitted_parent_count; i++) {
+		error = parent_file_bypath(&tree_path,
+			blame->uncommitted_parents[i].commit, blame->path, 0, NULL);
 
-	/* When the type changed (eg, from a symlink), it's a new file. */
-	if (error == 0 && (!file_mode ||
-	    GIT_MODE_TYPE(file_mode) == GIT_MODE_TYPE(tree_path.file_mode)))
-		blame->start_path = blame->path;
+		if (error == 0)
+			tree_path_dispose(&tree_path);
 
-	if (error != GIT_ENOTFOUND)
+		if (error != GIT_ENOTFOUND)
+			return error;
+	}
+
+	if ((error = git_repository_index(&index, blame->repo)) == 0 &&
+	    (error = git_index_read(index, false)) == 0)
+		error = git_index_find(NULL, index, blame->path);
+
+	git_index_free(index);
+	return error;
+}
+
+/* Find the file that the uncommitted contents came from in each parent. */
+static int setup_uncommitted_parents(
+	git_blame *blame,
+	git_filemode_t file_mode)
+{
+	git_object_id_options id_opts = GIT_OBJECT_ID_OPTIONS_INIT;
+	blame_candidate candidate = { { 0 } };
+	blame_parent *parent;
+	size_t count, i;
+	int error;
+
+	count = parent_count_for(blame, blame->fake_commit);
+
+	blame->uncommitted_parents = git__calloc(count, sizeof(blame_parent));
+	GIT_ERROR_CHECK_ALLOC(blame->uncommitted_parents);
+	blame->uncommitted_parent_count = count;
+
+	/* There are no trees that lead to the contents, only a blob. */
+	candidate.path = blame->path;
+	candidate.tree_path.ids = git__malloc(sizeof(git_oid));
+	GIT_ERROR_CHECK_ALLOC(candidate.tree_path.ids);
+	candidate.tree_path.count = 1;
+	candidate.tree_path.file_mode = file_mode;
+
+	id_opts.object_type = GIT_OBJECT_BLOB;
+	id_opts.oid_type = blame->repo->oid_type;
+
+	if ((error = git_object_id_from_buffer(candidate.tree_path.ids,
+			blame->contents, blame->contents_len, &id_opts)) < 0 ||
+	    (error = resolve_parents(&blame->unchanged_parent,
+			blame->uncommitted_parents, count, blame,
+			blame->fake_commit, &candidate)) < 0)
 		goto done;
 
-	if ((error = git_repository_index(&index, blame->repo)) < 0 ||
-	    (error = git_index_read(index, false)) < 0 ||
-	    (error = git_index_find(&position, index, blame->path)) < 0)
-		goto done;
+	for (i = 0; i < count; i++) {
+		parent = &blame->uncommitted_parents[i];
 
-	git_error_clear();
-	tree_path.file_mode = git_index_get_byindex(index, position)->mode;
-	parent.commit = blame->start_commit;
+		if (parent->path) {
+			git_oid_cpy(&blame->previous_commit_id,
+				git_commit_id(parent->commit));
+			blame->previous_path = parent->path;
+			goto done;
+		}
+	}
 
-	if ((error = resolve_parent_rename(&parent, blame, blame->fake_commit,
-			blame->path, &tree_path)) == 0)
-		blame->start_path = parent.path;
+	error = validate_uncommitted_path(blame);
 
 done:
-	tree_path_dispose(&tree_path);
-	tree_path_dispose(&parent.tree_path);
-	git_index_free(index);
+	tree_path_dispose(&candidate.tree_path);
 	return error;
 }
 
@@ -2179,14 +2256,19 @@ static int setup_blame_from_buffer(
 	size_t buf_len,
 	git_filemode_t file_mode)
 {
+	const char *source;
 	int error;
 
+	/* Only a file in the working directory has a mode. */
+	source = file_mode ? blame->path : "buffer";
+
 	if ((error = setup_start_commit(blame)) < 0 ||
-	    (error = setup_fake_commit(blame)) < 0 ||
-	    (error = setup_start_path(blame, file_mode)) < 0)
+	    (error = setup_fake_commit(blame, source)) < 0 ||
+	    (error = setup_merge_parents(blame)) < 0 ||
+	    (error = setup_contents(blame, buf, buf_len)) < 0)
 		return error;
 
-	return setup_contents(blame, buf, buf_len);
+	return setup_uncommitted_parents(blame, file_mode);
 }
 
 static int setup_blame_from_commit(git_blame *blame)
@@ -2198,7 +2280,8 @@ static int setup_blame_from_commit(git_blame *blame)
 			(git_object *)blame->start_commit, blame->path, GIT_OBJECT_BLOB)) < 0)
 		return error;
 
-	blame->start_path = blame->path;
+	git_oid_cpy(&blame->previous_commit_id, git_commit_id(blame->start_commit));
+	blame->previous_path = blame->path;
 	blame->contents = git_blob_rawcontent(blame->contents_blob);
 	blame->contents_len = (size_t)git_blob_rawsize(blame->contents_blob);
 
@@ -2210,6 +2293,7 @@ static int setup_commit_range(git_blame *blame)
 {
 	git_revwalk *walk = NULL;
 	git_oid commit_id, *key;
+	size_t i;
 	int error;
 
 	if (git_oid_is_zero(&blame->options.oldest_commit))
@@ -2219,6 +2303,13 @@ static int setup_commit_range(git_blame *blame)
 	    (error = git_revwalk_push(walk, git_commit_id(blame->start_commit))) < 0 ||
 	    (error = git_revwalk_hide(walk, &blame->options.oldest_commit)) < 0)
 		goto done;
+
+	/* The other commits in an unfinished merge */
+	for (i = 1; i < blame->uncommitted_parent_count; i++) {
+		if ((error = git_revwalk_push(walk, git_commit_parent_id(
+				blame->fake_commit, (unsigned int)i))) < 0)
+			goto done;
+	}
 
 	if ((blame->options.flags & GIT_BLAME_FIRST_PARENT) &&
 	    (error = git_revwalk_simplify_first_parent(walk)) < 0)
@@ -2415,9 +2506,12 @@ static int blame_update(
 
 	blame->describe_uncommitted = describe_uncommitted;
 
-	if (base->start_path) {
-		blame->start_path = git_pool_strdup(&blame->path_pool, base->start_path);
-		GIT_ERROR_CHECK_ALLOC(blame->start_path);
+	git_oid_cpy(&blame->previous_commit_id, &base->previous_commit_id);
+
+	if (base->previous_path) {
+		blame->previous_path = git_pool_strdup(&blame->path_pool,
+			base->previous_path);
+		GIT_ERROR_CHECK_ALLOC(blame->previous_path);
 	}
 
 	if ((blame->options.flags & GIT_BLAME_USE_MAILMAP) &&
@@ -2425,7 +2519,7 @@ static int blame_update(
 		goto done;
 
 	if ((error = git_commit_dup(&blame->start_commit, base->start_commit)) < 0 ||
-	    (describe_uncommitted && (error = setup_fake_commit(blame)) < 0) ||
+	    (describe_uncommitted && (error = setup_fake_commit(blame, "buffer")) < 0) ||
 	    (error = setup_contents(blame, buffer, buffer_len)) < 0 ||
 	    (error = line_map_init(&map, blame->line_count)) < 0 ||
 	    (error = line_map_from_diff(&map,
@@ -2450,10 +2544,10 @@ static int blame_update(
 				base_result->status : GIT_BLAME_HUNK_UNCOMMITTED;
 
 			if (result->status == GIT_BLAME_HUNK_UNCOMMITTED &&
-			    blame->start_path) {
+			    blame->previous_path) {
 				git_oid_cpy(&result->previous_commit_id,
-					git_commit_id(blame->start_commit));
-				result->previous_path = blame->start_path;
+					&blame->previous_commit_id);
+				result->previous_path = blame->previous_path;
 			}
 
 			continue;

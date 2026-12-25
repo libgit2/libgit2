@@ -398,7 +398,8 @@ GIT_EXTERN(int) git_blame_file(
  * placeholders that describe an uncommitted change.
  *
  * The file must be in the newest commit or in the index, which is used to
- * find uncommitted renames and copies.
+ * find uncommitted renames and copies. During a merge, lines can also come
+ * from the commits that are being merged.
  *
  * @param[out] out pointer that will receive the blame object
  * @param repo repository whose history is to be walked

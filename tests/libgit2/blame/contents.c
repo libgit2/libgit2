@@ -506,6 +506,7 @@ static void commit_checkout(git_oid *out, const char *f)
  */
 void test_blame_contents__workdir_changes_are_uncommitted(void)
 {
+	const git_blame_hunk *hunk;
 	git_oid a;
 
 	commit_checkout(&a, X);
@@ -515,6 +516,10 @@ void test_blame_contents__workdir_changes_are_uncommitted(void)
 	cl_assert_equal_i(5, git_blame_linecount(g_blame));
 	check_uncommitted(1, 1, &a, "f");
 	check_lines(2, 5, &a, "f", 1);
+
+	hunk = git_blame_hunk_byline(g_blame, 1);
+	cl_assert_equal_s("Not Committed Yet", hunk->final_signature->name);
+	cl_assert_equal_s("Version of f from f", hunk->summary);
 }
 
 /* Moves in the working directory are found, as in contents given. */
@@ -613,6 +618,14 @@ void test_blame_contents__workdir_type_change(void)
 	cl_git_pass(blame_workdir("f", 0));
 	check_uncommitted(1, 1, NULL, NULL);
 
+	/* It doesn't need to be in the index, since it's in the commit. */
+	cl_git_pass(git_index_remove_bypath(index, "f"));
+	cl_git_pass(git_index_write(index));
+	git_blame_free(g_blame);
+	g_blame = NULL;
+	cl_git_pass(blame_workdir("f", 0));
+	check_uncommitted(1, 1, NULL, NULL);
+
 	git_signature_free(signature);
 	git_tree_free(tree);
 	git_index_free(index);
@@ -627,4 +640,79 @@ void test_blame_contents__workdir_untracked_file(void)
 	cl_git_mkfile("blame_contents/h", Y);
 
 	cl_git_fail_with(GIT_ENOTFOUND, blame_workdir("h", 0));
+}
+
+/*
+ * During a merge, lines can also come from the commit that is being merged.
+ *
+ * base:   f = X
+ * HEAD:   f = SMALL X
+ * merged: f = X Y,  g = Y
+ */
+static void start_merge(git_oid *base, git_oid *head, git_oid *merged)
+{
+	blame_file files[2] = {{ "f", X Y, 0 }, { "g", Y, 0 }};
+	char id[GIT_OID_MAX_HEXSIZE + 1];
+
+	blame_commit_file(base, g_repo, X, 0, 1000000000, NULL, 0);
+	blame_commit_file(head, g_repo, SMALL X, 0, 1000000100, base, 1);
+	blame_commit_files(merged, g_repo, files, 2, 1000000200, base, 1);
+
+	cl_git_pass(git_repository_set_head_detached(g_repo, head));
+	stage("f", SMALL X Y);
+	stage("g", Y);
+
+	git_oid_tostr(id, sizeof(id), merged);
+	cl_git_mkfile("blame_contents/.git/MERGE_HEAD", id);
+	cl_git_append2file("blame_contents/.git/MERGE_HEAD", "\n");
+}
+
+void test_blame_contents__merge(void)
+{
+	git_blame *update;
+	git_oid base, head, merged;
+
+	start_merge(&base, &head, &merged);
+	cl_git_mkfile("blame_contents/f", SMALL X Y "new\n");
+
+	cl_git_pass(blame_workdir("f", 0));
+	check_lines(1, 1, &head, "f", 1);
+	check_lines(2, 5, &base, "f", 1);
+	check_lines(6, 9, &merged, "f", 5);
+	check_uncommitted(10, 10, &head, "f");
+
+	cl_git_pass(blame_workdir("f", GIT_BLAME_FIRST_PARENT));
+	check_lines(1, 1, &head, "f", 1);
+	check_uncommitted(6, 10, &head, "f");
+
+	/* The merged file is not in HEAD. */
+	cl_git_mkfile("blame_contents/g", Y "new\n");
+	cl_git_pass(blame_workdir("g", 0));
+	check_lines(1, 4, &merged, "g", 1);
+	check_uncommitted(5, 5, &merged, "g");
+
+	cl_git_pass(git_blame_update_from_buffer(&update, g_blame,
+		SMALL Y, strlen(SMALL Y)));
+	git_blame_free(g_blame);
+	g_blame = update;
+	check_uncommitted(1, 1, &merged, "g");
+	check_lines(2, 5, &merged, "g", 1);
+}
+
+/* The commits being merged are not boundaries, but their ancestors may be. */
+void test_blame_contents__merge_with_oldest_commit(void)
+{
+	git_blame_options opts = GIT_BLAME_OPTIONS_INIT;
+	git_oid base, head, merged;
+
+	start_merge(&base, &head, &merged);
+	cl_git_mkfile("blame_contents/f", SMALL X Y);
+
+	git_oid_cpy(&opts.oldest_commit, &base);
+	cl_git_pass(git_blame_file(&g_blame, g_repo, "f", &opts));
+	check_lines(6, 9, &merged, "f", 5);
+
+	cl_assert_equal_i(0, git_blame_hunk_byline(g_blame, 1)->boundary);
+	cl_assert_equal_i(1, git_blame_hunk_byline(g_blame, 2)->boundary);
+	cl_assert_equal_i(0, git_blame_hunk_byline(g_blame, 6)->boundary);
 }
