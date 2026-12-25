@@ -461,7 +461,7 @@ void git_blame_free(git_blame *blame)
 
 static int setup_lines(git_blame *blame)
 {
-	size_t line_start = 0, line_idx = 0, line_len, i;
+	size_t line_start = 0, line_idx = 0, i;
 
 	for (i = 0; i < blame->contents_len; i++) {
 		if (blame->contents[i] == '\n')
@@ -483,16 +483,11 @@ static int setup_lines(git_blame *blame)
 
 	for (i = 0; i <= blame->contents_len; i++) {
 		if (i == blame->contents_len || blame->contents[i] == '\n') {
-			line_len = i - line_start;
-
-			if (i < blame->contents_len)
-				line_len++; /* include the '\n' */
-
-			if (line_len == 0 && i == blame->contents_len)
+			if (line_start == blame->contents_len)
 				break;
 
 			blame->lines[line_idx].ptr = blame->contents + line_start;
-			blame->lines[line_idx].len = line_len;
+			blame->lines[line_idx].len = i - line_start;
 			line_idx++;
 
 			line_start = i + 1;
@@ -1264,15 +1259,19 @@ static int find_match(
 	git_blob *source,
 	size_t source_idx)
 {
-	const git_blame_line *first_line = &blame->lines[range->final_start];
-	const git_blame_line *last_line = first_line + range->count - 1;
-	size_t len = (size_t)(last_line->ptr + last_line->len - first_line->ptr);
+	const char *range_start = blame->lines[range->final_start].ptr;
+	const char *range_end = blame->contents + blame->contents_len;
+	size_t next_line = range->final_start + range->count;
 	ssize_t *source_lines = NULL;
 	size_t start, end, score;
 	int error;
 
+	/* The text of the range includes its last newline, if there is one. */
+	if (next_line < blame->line_count)
+		range_end = blame->lines[next_line].ptr;
+
 	if ((error = build_line_mapping(&source_lines, source,
-			first_line->ptr, len, range->count,
+			range_start, (size_t)(range_end - range_start), range->count,
 			blame->options.flags)) < 0)
 		return error;
 

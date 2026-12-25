@@ -599,6 +599,7 @@ void test_blame_buffer__update_from_limited_blame(void)
 			cl_git_pass(git_str_puts(&buffer, "abc\n"));
 
 		cl_git_pass(git_str_put(&buffer, line->ptr, line->len));
+		cl_git_pass(git_str_putc(&buffer, '\n'));
 	}
 
 	cl_git_pass(git_blame_update_from_buffer(&g_bufferblame, g_fileblame,

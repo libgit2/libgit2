@@ -377,7 +377,7 @@ static void check_line(size_t idx, const char *expected)
 
 void test_blame_simple__line_byindex(void)
 {
-	/* The last line has no trailing newline. */
+	/* Lines don't include the newline, and the last one has none. */
 	const char *buffer = "first\n\nthird\nlast";
 
 	cl_git_pass(git_repository_open(&g_repo, cl_fixture("blametest.git")));
@@ -388,9 +388,9 @@ void test_blame_simple__line_byindex(void)
 
 	/* Lines are numbered from 1. */
 	cl_assert(git_blame_line_byindex(g_blame, 0) == NULL);
-	check_line(1, "first\n");
-	check_line(2, "\n");
-	check_line(3, "third\n");
+	check_line(1, "first");
+	check_line(2, "");
+	check_line(3, "third");
 	check_line(4, "last");
 	cl_assert(git_blame_line_byindex(g_blame, 5) == NULL);
 }

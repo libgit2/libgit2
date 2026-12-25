@@ -275,7 +275,8 @@ typedef struct git_blame_hunk {
 } git_blame_hunk;
 
 /**
- * Structure that represents a line in a blamed file.
+ * Structure that represents a line in a blamed file. The length does not
+ * include the newline.
  */
 typedef struct git_blame_line {
 	const char *ptr;
