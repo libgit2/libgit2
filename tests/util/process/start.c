@@ -3,6 +3,7 @@
 #include "vector.h"
 
 #ifndef GIT_WIN32
+# include <fcntl.h>
 # include <signal.h>
 #endif
 
@@ -290,4 +291,33 @@ void test_process_start__cannot_chdir_to_nonexistent_dir(void)
 	cl_git_pass(git_process_new(&process, args_array, ARRAY_SIZE(args_array), NULL, 0, &opts));
 	cl_git_fail(git_process_start(process));
 	git_process_free(process);
+}
+
+void test_process_start__closes_status_pipe(void)
+{
+#ifdef GIT_WIN32
+	cl_skip();
+#else
+	const char *args_array[] = { "/bin/sh", "-c", "exit 0" };
+	git_process *process;
+	git_process_options opts = GIT_PROCESS_OPTIONS_INIT;
+	int before, after;
+
+	/*
+	 * A new descriptor gets the lowest free number. Without captured
+	 * streams, the status pipe is the only one that can take it.
+	 */
+	cl_must_pass((before = open("/dev/null", O_RDONLY)));
+	cl_must_pass(close(before));
+
+	cl_git_pass(git_process_new(&process, args_array, ARRAY_SIZE(args_array), NULL, 0, &opts));
+	cl_git_pass(git_process_start(process));
+	cl_git_pass(git_process_wait(NULL, process));
+	git_process_free(process);
+
+	cl_must_pass((after = open("/dev/null", O_RDONLY)));
+	cl_must_pass(close(after));
+
+	cl_assert_equal_i(before, after);
+#endif
 }
