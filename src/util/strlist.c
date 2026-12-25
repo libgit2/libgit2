@@ -77,7 +77,7 @@ bool git_strlist_contains_key(
 	}
 
 	return *c ?
-	       git_strlist_contains_prefix(strings, len, key, (c - key)) :
+	       git_strlist_contains_prefix(strings, len, key, (c - key) + 1) :
 	       false;
 }
 
