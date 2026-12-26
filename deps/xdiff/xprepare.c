@@ -134,7 +134,8 @@ static int xdl_classify_record(unsigned int pass, xdlclassifier_t *cf, xrecord_t
 static void xdl_free_ctx(xdfile_t *xdf)
 {
 	xdl_free(xdf->reference_index);
-	xdl_free(xdf->changed - 1);
+	if (xdf->changed)
+		xdl_free(xdf->changed - 1);
 	xdl_free(xdf->recs);
 }
 
