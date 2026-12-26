@@ -437,14 +437,11 @@ static int diff_file_content_load_workdir(
 		error = diff_file_content_load_workdir_file(fc, &path, diff_opts);
 
 	/* once data is loaded, update OID if we didn't have it previously */
-	if (!error && (fc->file->flags & GIT_DIFF_FLAG_VALID_ID) == 0) {
-		if ((diff_opts->flags & GIT_DIFF_SKIP_ID_CALCULATION) == 0)
-			error = git_object_id_from_buffer(&fc->file->id,
-				fc->map.data, fc->map.len, &id_opts);
-
-		/* the diff may have needed the OID, even if we don't */
-		if (!git_oid_is_zero(&fc->file->id))
-			fc->file->flags |= GIT_DIFF_FLAG_VALID_ID;
+	if (!error && (fc->file->flags & GIT_DIFF_FLAG_VALID_ID) == 0 &&
+	    (diff_opts->flags & GIT_DIFF_SKIP_ID_CALCULATION) == 0) {
+		error = git_object_id_from_buffer(&fc->file->id,
+			fc->map.data, fc->map.len, &id_opts);
+		fc->file->flags |= GIT_DIFF_FLAG_VALID_ID;
 	}
 
 	git_str_dispose(&path);

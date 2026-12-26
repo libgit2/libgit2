@@ -283,7 +283,7 @@ static int diff_delta__from_two(
 		delta->old_file.flags |= GIT_DIFF_FLAG_EXISTS;
 		delta->new_file.flags |= GIT_DIFF_FLAG_EXISTS;
 
-		if (!git_oid_is_zero(&new_entry->id))
+		if (!git_oid_is_zero(new_id))
 			delta->new_file.flags |= GIT_DIFF_FLAG_VALID_ID;
 	}
 

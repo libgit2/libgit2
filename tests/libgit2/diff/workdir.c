@@ -2556,3 +2556,45 @@ void test_diff_workdir__can_skip_id_calculation(void)
 	assert_skip_id_matches(GIT_DIFF_FORCE_TEXT);
 	assert_skip_id_matches(GIT_DIFF_REVERSE);
 }
+
+void test_diff_workdir__calculated_ids_are_valid(void)
+{
+	git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
+	git_diff *diff;
+	git_index *index;
+	const git_diff_delta *delta;
+	git_oid id;
+
+	g_repo = cl_git_sandbox_init("empty_standard_repo");
+
+	cl_git_mkfile("empty_standard_repo/calculated", "");
+	cl_git_mkfile("empty_standard_repo/unknown", "a\n");
+
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_add_bypath(index, "calculated"));
+	cl_git_pass(git_index_add_bypath(index, "unknown"));
+	cl_git_pass(git_index_write(index));
+
+	cl_git_rewritefile("empty_standard_repo/calculated", "a\n");
+	cl_git_rewritefile("empty_standard_repo/unknown", "a\nb\n");
+
+	cl_git_pass(git_diff_index_to_workdir(&diff, g_repo, NULL, &opts));
+	cl_assert_equal_sz(2, git_diff_num_deltas(diff));
+
+	/* An empty index entry is always compared by ID. */
+	cl_git_pass(git_oid_from_string(&id,
+		"78981922613b2afb6025042ff6bd878ac1994e85", GIT_OID_SHA1));
+	delta = git_diff_get_delta(diff, 0);
+	cl_assert_equal_i(GIT_DELTA_MODIFIED, delta->status);
+	cl_assert_equal_oid(&id, &delta->new_file.id);
+	cl_assert((delta->new_file.flags & GIT_DIFF_FLAG_VALID_ID) != 0);
+
+	/* A different size is enough to know that a file changed. */
+	delta = git_diff_get_delta(diff, 1);
+	cl_assert_equal_i(GIT_DELTA_MODIFIED, delta->status);
+	cl_assert(git_oid_is_zero(&delta->new_file.id));
+	cl_assert((delta->new_file.flags & GIT_DIFF_FLAG_VALID_ID) == 0);
+
+	git_diff_free(diff);
+	git_index_free(index);
+}
