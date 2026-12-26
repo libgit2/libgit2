@@ -1,4 +1,5 @@
 #include "clar_libgit2.h"
+#include "clar_libgit2_alloc.h"
 #include "refs.h"
 
 void test_refs_crashes__double_free(void)
@@ -41,4 +42,22 @@ void test_refs_crashes__empty_packedrefs(void)
 
 	cl_git_sandbox_cleanup();
 	git_str_dispose(&temp_path);
+}
+
+void test_refs_crashes__refdb_open_oom(void)
+{
+	git_repository *repo;
+	git_refdb *db = NULL;
+	int error;
+
+	repo = cl_git_sandbox_init("empty_bare.git");
+
+	cl_alloc_limit(0);
+	error = git_refdb_open(&db, repo);
+	cl_alloc_reset();
+
+	cl_assert(error < 0);
+	cl_assert_equal_p(NULL, db);
+
+	cl_git_sandbox_cleanup();
 }
