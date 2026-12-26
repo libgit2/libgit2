@@ -289,11 +289,7 @@ void test_merge_trees_renames__cache_recomputation(void)
 	cl_git_pass(git_oid_from_string(&blob, "a2d8d1824c68541cca94ffb90f79291eba495921", GIT_OID_SHA1));
 
 	/*
-	 * Create a 50MB blob that consists of NUL bytes only. It is important
-	 * that this blob is of a special format, most importantly it cannot
-	 * contain more than four non-consecutive newlines or NUL bytes. This
-	 * is because of git_hashsig's inner workings where all files with less
-	 * than four "lines" are deemed to small.
+	 * Create a 50MB blob that consists of NUL bytes only.
 	 */
 	blob_size = 50 * 1024 * 1024;
 	cl_assert(data = git__calloc(blob_size, 1));
@@ -326,11 +322,9 @@ void test_merge_trees_renames__cache_recomputation(void)
 	cl_git_pass(git_treebuilder_write(&theirs_oid, builder));
 
 	/*
-	 * Now merge ancestor, ours and theirs. As `git_hashsig` refuses to
-	 * create a hash signature for the 50MB binary file, we historically
-	 * didn't cache the hashsig computation for it. As a result, we now
-	 * started looking up the 50MB blob and scanning it at least 1000
-	 * times, which takes a long time.
+	 * Now merge ancestor, ours and theirs. If the signature of the 50MB
+	 * binary file isn't cached, then the blob is looked up and scanned at
+	 * least 1000 times, which takes a long time.
 	 *
 	 * The number of 1000 blobs is chosen in such a way that it's
 	 * noticeable when the bug creeps in again, as it takes around 12
@@ -368,4 +362,125 @@ void test_merge_trees_renames__emptyfile_renames(void)
 		opts));
 	cl_assert(merge_test_index(index, merge_index_entries, 4));
 	git_index_free(index);
+}
+
+static void create_tree(git_tree **out, const char *path, const char *content)
+{
+	git_treebuilder *builder;
+	git_oid blob_id, tree_id;
+
+	cl_git_pass(git_blob_create_from_buffer(&blob_id, repo,
+		content, strlen(content)));
+	cl_git_pass(git_treebuilder_new(&builder, repo, NULL));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, path,
+		&blob_id, GIT_FILEMODE_BLOB));
+	cl_git_pass(git_treebuilder_write(&tree_id, builder));
+	cl_git_pass(git_tree_lookup(out, repo, &tree_id));
+
+	git_treebuilder_free(builder);
+}
+
+static void assert_entry(
+	git_index *index,
+	const char *path,
+	int stage,
+	const char *expected)
+{
+	const git_index_entry *entry;
+	git_blob *blob;
+
+	cl_assert((entry = git_index_get_bypath(index, path, stage)));
+	cl_git_pass(git_blob_lookup(&blob, repo, &entry->id));
+	cl_assert_equal_s(expected, git_blob_rawcontent(blob));
+	git_blob_free(blob);
+}
+
+/*
+ * Merge a side that renames a file (changing `original` to `renamed`) with
+ * a side that edits the file in place, each as ours and as theirs.  When
+ * the rename is found, the result is `merged`; if that is NULL, then the
+ * file must be a modify/delete conflict, instead.
+ */
+static void check_rename(
+	const char *original,
+	const char *renamed,
+	const char *edited,
+	const char *merged,
+	unsigned int threshold)
+{
+	git_merge_options opts = GIT_MERGE_OPTIONS_INIT;
+	git_tree *ancestor_tree, *renamed_tree, *edited_tree;
+	git_index *index;
+	int edited_stage;
+
+	opts.rename_threshold = threshold;
+
+	create_tree(&ancestor_tree, "original.txt", original);
+	create_tree(&renamed_tree, "renamed.txt", renamed);
+	create_tree(&edited_tree, "original.txt", edited);
+
+	for (edited_stage = 2; edited_stage <= 3; edited_stage++) {
+		cl_git_pass(git_merge_trees(&index, repo, ancestor_tree,
+			edited_stage == 2 ? edited_tree : renamed_tree,
+			edited_stage == 2 ? renamed_tree : edited_tree,
+			&opts));
+
+		if (merged) {
+			cl_assert_equal_i(1, git_index_entrycount(index));
+			assert_entry(index, "renamed.txt", 0, merged);
+		} else {
+			cl_assert_equal_i(3, git_index_entrycount(index));
+			assert_entry(index, "original.txt", 1, original);
+			assert_entry(index, "original.txt", edited_stage, edited);
+			assert_entry(index, "renamed.txt", 0, renamed);
+		}
+
+		git_index_free(index);
+	}
+
+	git_tree_free(ancestor_tree);
+	git_tree_free(renamed_tree);
+	git_tree_free(edited_tree);
+}
+
+#define SHORT_LINES "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n"
+#define SHORT_LINES_CHANGED "ONE\nTWO\nTHREE\nFOUR\nFIVE\nSIX\nSEVEN\nEIGHT\n"
+#define LONG_LINE "a long line, with more bytes than all of the lines above it\n"
+#define LONG_LINE_CHANGED "another line, that is as long as the one that it is replacing\n"
+
+/*
+ * Similarity is the share of bytes that are the same, not of lines.  Core
+ * git has the same results for the merges in these tests.
+ */
+void test_merge_trees_renames__most_bytes_unchanged(void)
+{
+	/* Most lines are changed, but the files are 62% similar. */
+	check_rename(
+		SHORT_LINES LONG_LINE "\nlast\n",
+		SHORT_LINES_CHANGED LONG_LINE "\nlast\n",
+		SHORT_LINES LONG_LINE "\nlast, edited\n",
+		SHORT_LINES_CHANGED LONG_LINE "\nlast, edited\n",
+		0);
+}
+
+void test_merge_trees_renames__most_bytes_changed(void)
+{
+	/* Only one line is changed, but the files are 42% similar. */
+	check_rename(
+		SHORT_LINES LONG_LINE "last\n",
+		SHORT_LINES LONG_LINE_CHANGED "last\n",
+		SHORT_LINES LONG_LINE "last, edited\n",
+		NULL,
+		0);
+}
+
+void test_merge_trees_renames__threshold(void)
+{
+	const char *original = SHORT_LINES LONG_LINE "\nlast\n";
+	const char *renamed = SHORT_LINES_CHANGED LONG_LINE "\nlast\n";
+	const char *edited = SHORT_LINES LONG_LINE "\nlast, edited\n";
+	const char *merged = SHORT_LINES_CHANGED LONG_LINE "\nlast, edited\n";
+
+	check_rename(original, renamed, edited, merged, 62);
+	check_rename(original, renamed, edited, NULL, 63);
 }

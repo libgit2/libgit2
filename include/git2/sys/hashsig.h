@@ -57,9 +57,8 @@ typedef enum {
 /**
  * Compute a similarity signature for a text buffer
  *
- * If you have passed the option GIT_HASHSIG_IGNORE_WHITESPACE, then the
- * whitespace will be removed from the buffer while it is being processed,
- * modifying the buffer in place. Sorry about that!
+ * Files are scored like core git's rename detection, unless you have
+ * passed an option to ignore whitespace.
  *
  * @param[out] out The computed similarity signature.
  * @param buf The input buffer.
@@ -78,8 +77,8 @@ GIT_EXTERN(int) git_hashsig_create(
 /**
  * Compute a similarity signature for a text file
  *
- * This walks through the file, only loading a maximum of 4K of file data at
- * a time. Otherwise, it acts just like `git_hashsig_create`.
+ * This loads the entire file. Otherwise, it acts just like
+ * `git_hashsig_create`.
  *
  * @param[out] out The computed similarity signature.
  * @param path The path to the input file.

@@ -127,7 +127,7 @@ void test_email_create__rename(void)
 	" 1 file changed, 2 insertions(+), 2 deletions(-)\n" \
 	"\n" \
 	"diff --git a/file1.txt b/file1.txt.renamed\n" \
-	"similarity index 86%\n" \
+	"similarity index 79%\n" \
 	"rename from file1.txt\n" \
 	"rename to file1.txt.renamed\n" \
 	"index af8f41d..a97157a 100644\n" \

@@ -539,8 +539,9 @@ void test_diff_rename__working_directory_changes(void)
 
 	cl_git_pass(git_diff_tree_to_workdir(&diff, g_repo, tree, &diffopts));
 
+	/* the file with CRLFs is 81% similar */
 	opts.flags = GIT_DIFF_FIND_ALL | GIT_DIFF_FIND_DONT_IGNORE_WHITESPACE;
-	opts.rename_threshold = 70;
+	opts.rename_threshold = 85;
 	cl_git_pass(git_diff_find_similar(diff, &opts));
 
 	memset(&exp, 0, sizeof(exp));
@@ -1655,11 +1656,9 @@ void test_diff_rename__by_config_doesnt_mess_with_whitespace_settings(void)
 	cl_git_pass(git_diff_find_similar(diff, &opts));
 	cl_git_pass(git_diff_foreach(diff,
 				diff_file_cb, diff_binary_cb, diff_hunk_cb, diff_line_cb, &exp));
-	cl_assert_equal_i(5, exp.files);
+	cl_assert_equal_i(4, exp.files);
 	cl_assert_equal_i(2, exp.file_status[GIT_DELTA_MODIFIED]);
-	cl_assert_equal_i(1, exp.file_status[GIT_DELTA_RENAMED]);
-	cl_assert_equal_i(1, exp.file_status[GIT_DELTA_DELETED]);
-	cl_assert_equal_i(1, exp.file_status[GIT_DELTA_ADDED]);
+	cl_assert_equal_i(2, exp.file_status[GIT_DELTA_RENAMED]);
 	git_diff_free(diff);
 
 	/* Cleanup */
@@ -1764,7 +1763,7 @@ void test_diff_rename__blank_files_not_renamed_when_not_ignoring_whitespace(void
 {
 	expect_files_not_renamed("", "\r\n\r\n\r\n",  GIT_DIFF_FIND_DONT_IGNORE_WHITESPACE);
 	expect_files_not_renamed("", "\n\n\n\n",  GIT_DIFF_FIND_DONT_IGNORE_WHITESPACE);
-	expect_files_not_renamed("\n\n\n\n", "\r\n\r\n\r\n",  GIT_DIFF_FIND_DONT_IGNORE_WHITESPACE);
+	expect_files_not_renamed("\n\n\n\n", "  \r\n  \r\n  \r\n",  GIT_DIFF_FIND_DONT_IGNORE_WHITESPACE);
 }
 
 /* test that 100% renames and copies emit the correct patch file
