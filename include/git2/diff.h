@@ -111,6 +111,8 @@ typedef enum {
 	 */
 	GIT_DIFF_ENABLE_FAST_UNTRACKED_DIRS = (1u << 14),
 
+	/* reserved for backcompat update_index - (1u << 15) */
+
 	/** Include unreadable files in the diff */
 	GIT_DIFF_INCLUDE_UNREADABLE = (1u << 16),
 
@@ -155,6 +157,13 @@ typedef enum {
 	 *  Even with this, these will not be included in patch format.
 	 */
 	GIT_DIFF_SHOW_UNMODIFIED = (1u << 26),
+
+	/** Do not calculate object IDs only to report them in the delta.  IDs
+	 *  that were not needed to produce the diff will be zero, without
+	 *  `GIT_DIFF_FLAG_VALID_ID`.  Patches created with this option may not
+	 *  be suitable for a three-way or binary apply.
+	 */
+	GIT_DIFF_SKIP_ID_CALCULATION = (1u << 27),
 
 	/** Use the "patience diff" algorithm */
 	GIT_DIFF_PATIENCE = (1u << 28),

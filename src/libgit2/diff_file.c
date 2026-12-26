@@ -152,10 +152,10 @@ int git_diff_file_content__init_from_src(
 		git_oid_clear(&fc->file->id, opts->oid_type);
 	} else {
 		fc->flags |= GIT_DIFF_FLAG__LOADED;
-		fc->file->flags |= GIT_DIFF_FLAG_VALID_ID;
 		fc->file->mode = GIT_FILEMODE_BLOB;
 
 		if (src->blob) {
+			fc->file->flags |= GIT_DIFF_FLAG_VALID_ID;
 			git_blob_dup((git_blob **)&fc->blob, (git_blob *) src->blob);
 			fc->file->size = git_blob_rawsize(src->blob);
 			git_oid_cpy(&fc->file->id, git_blob_id(src->blob));
@@ -168,11 +168,18 @@ int git_diff_file_content__init_from_src(
 		} else {
 			int error;
 
-			if ((error = git_object_id_from_buffer(
-					&fc->file->id,
-					src->buf, src->buflen,
-					&id_opts)) < 0)
-				return error;
+			if ((opts->flags & GIT_DIFF_SKIP_ID_CALCULATION) != 0) {
+				git_oid_clear(&fc->file->id, opts->oid_type);
+			} else {
+				if ((error = git_object_id_from_buffer(
+						&fc->file->id,
+						src->buf, src->buflen,
+						&id_opts)) < 0)
+					return error;
+
+				fc->file->flags |= GIT_DIFF_FLAG_VALID_ID;
+			}
+
 			fc->file->size = src->buflen;
 			fc->file->id_abbrev = (uint16_t)git_oid_hexsize(opts->oid_type);
 
@@ -431,9 +438,13 @@ static int diff_file_content_load_workdir(
 
 	/* once data is loaded, update OID if we didn't have it previously */
 	if (!error && (fc->file->flags & GIT_DIFF_FLAG_VALID_ID) == 0) {
-		error = git_object_id_from_buffer(&fc->file->id,
-			fc->map.data, fc->map.len, &id_opts);
-		fc->file->flags |= GIT_DIFF_FLAG_VALID_ID;
+		if ((diff_opts->flags & GIT_DIFF_SKIP_ID_CALCULATION) == 0)
+			error = git_object_id_from_buffer(&fc->file->id,
+				fc->map.data, fc->map.len, &id_opts);
+
+		/* the diff may have needed the OID, even if we don't */
+		if (!git_oid_is_zero(&fc->file->id))
+			fc->file->flags |= GIT_DIFF_FLAG_VALID_ID;
 	}
 
 	git_str_dispose(&path);
