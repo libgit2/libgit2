@@ -15,11 +15,15 @@
 
 /*
  * We only need to redefine on Windows as we expect stat(3p) et al to be
- * available on Unix platforms. Furthermore, we only need to redefine fstat(3p)
- * because we already redefine stat(3p) "win32-compat.h".
+ * available on Unix platforms. Furthermore, we do not need to redefine
+ * stat(3p) because we already redefine it in "win32-compat.h", and
+ * opendir(3p) because we already redefine it in "win32/dir.h".
  */
 #ifdef GIT_WIN32
 #  define fstat(fd, st) p_fstat(fd, st)
+#  define open(path, flags) p_open(path, flags)
+#  define unlink(path) p_unlink(path)
+#  define chmod(path, mode) p_chmod(path, mode)
 #endif
 
 #define fsync(fd) p_fsync(fd)
