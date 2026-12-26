@@ -723,11 +723,11 @@ typedef enum {
 	/** Turn on all finding features. */
 	GIT_DIFF_FIND_ALL = (0x0ff),
 
-	/** Measure similarity ignoring leading whitespace (default) */
-	GIT_DIFF_FIND_IGNORE_LEADING_WHITESPACE = 0,
+	/** Measure similarity ignoring leading whitespace */
+	GIT_DIFF_FIND_IGNORE_LEADING_WHITESPACE = (1u << 11),
 	/** Measure similarity ignoring all whitespace */
 	GIT_DIFF_FIND_IGNORE_WHITESPACE = (1u << 12),
-	/** Measure similarity including all data */
+	/** Measure similarity including all data (default) */
 	GIT_DIFF_FIND_DONT_IGNORE_WHITESPACE = (1u << 13),
 	/** Measure similarity only by comparing SHAs (fast and cheap) */
 	GIT_DIFF_FIND_EXACT_MATCH_ONLY = (1u << 14),

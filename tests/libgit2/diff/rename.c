@@ -286,6 +286,28 @@ void test_diff_rename__not_exact_match(void)
 	cl_git_pass(git_diff_foreach(
 		diff, diff_file_cb, diff_binary_cb, diff_hunk_cb, diff_line_cb, &exp));
 
+	/* The indentation change makes sixserving.txt a rewrite, too. */
+	cl_assert_equal_i(5, exp.files);
+	cl_assert_equal_i(1, exp.file_status[GIT_DELTA_UNMODIFIED]);
+	cl_assert_equal_i(2, exp.file_status[GIT_DELTA_ADDED]);
+	cl_assert_equal_i(1, exp.file_status[GIT_DELTA_DELETED]);
+	cl_assert_equal_i(1, exp.file_status[GIT_DELTA_RENAMED]);
+
+	git_diff_free(diff);
+
+	/* The same, but ignoring the indentation change. */
+	cl_git_pass(git_diff_tree_to_tree(
+		&diff, g_repo, old_tree, new_tree, &diffopts));
+
+	opts.flags = GIT_DIFF_FIND_ALL | GIT_DIFF_FIND_IGNORE_LEADING_WHITESPACE;
+	opts.break_rewrite_threshold = 70;
+
+	cl_git_pass(git_diff_find_similar(diff, &opts));
+
+	memset(&exp, 0, sizeof(exp));
+	cl_git_pass(git_diff_foreach(
+		diff, diff_file_cb, diff_binary_cb, diff_hunk_cb, diff_line_cb, &exp));
+
 	cl_assert_equal_i(5, exp.files);
 	cl_assert_equal_i(1, exp.file_status[GIT_DELTA_UNMODIFIED]);
 	cl_assert_equal_i(1, exp.file_status[GIT_DELTA_MODIFIED]);
@@ -1700,6 +1722,40 @@ static void expect_files_renamed(const char *one, const char *two, uint32_t whit
 
 	git_diff_free(diff);
 	git_index_free(index);
+}
+
+/* The expected scores are from `git diff -M`. */
+void test_diff_rename__scores_like_core_git(void)
+{
+	git_tree *old_tree, *new_tree;
+	git_diff *diff;
+	git_diff_find_options opts = GIT_DIFF_FIND_OPTIONS_INIT;
+	const git_diff_delta *delta;
+
+	old_tree = resolve_commit_oid_to_tree(g_repo, REWRITE_COPY_COMMIT);
+	new_tree = resolve_commit_oid_to_tree(g_repo, RENAME_MODIFICATION_COMMIT);
+
+	cl_git_pass(git_diff_tree_to_tree(&diff, g_repo, old_tree, new_tree, NULL));
+
+	opts.flags = GIT_DIFF_FIND_RENAMES;
+	cl_git_pass(git_diff_find_similar(diff, &opts));
+	cl_assert_equal_i(4, git_diff_num_deltas(diff));
+
+	delta = git_diff_get_delta(diff, 2);
+	cl_assert_equal_i(GIT_DELTA_RENAMED, delta->status);
+	cl_assert_equal_s("sevencities.txt", delta->old_file.path);
+	cl_assert_equal_s("songof7cities.txt", delta->new_file.path);
+	cl_assert_equal_i(82, delta->similarity);
+
+	delta = git_diff_get_delta(diff, 3);
+	cl_assert_equal_i(GIT_DELTA_RENAMED, delta->status);
+	cl_assert_equal_s("songofseven.txt", delta->old_file.path);
+	cl_assert_equal_s("untimely.txt", delta->new_file.path);
+	cl_assert_equal_i(96, delta->similarity);
+
+	git_diff_free(diff);
+	git_tree_free(old_tree);
+	git_tree_free(new_tree);
 }
 
 /* test some variations on empty and blank files */

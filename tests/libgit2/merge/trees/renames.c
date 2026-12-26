@@ -484,3 +484,15 @@ void test_merge_trees_renames__threshold(void)
 	check_rename(original, renamed, edited, merged, 62);
 	check_rename(original, renamed, edited, NULL, 63);
 }
+
+void test_merge_trees_renames__indentation_changed(void)
+{
+	/* Leading whitespace is not ignored: the files are 6% similar. */
+	check_rename(
+		"\tfirst();\n\tsecond();\n\tthird();\n\tfourth();\n\tfifth();\n\nlast\n",
+		"        first();\n        second();\n        third();\n"
+		"        fourth();\n        fifth();\n\nlast\n",
+		"\tfirst();\n\tsecond();\n\tthird();\n\tfourth();\n\tfifth();\n\nlast, edited\n",
+		NULL,
+		0);
+}
