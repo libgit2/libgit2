@@ -54,6 +54,32 @@ void test_describe_t6120__all(void)
 	assert_describe("tags/e", "HEAD^^^", repo, &opts, &fmt_opts);
 }
 
+void test_describe_t6120__all_annotated_tag(void)
+{
+	const char *revs[] = { "HEAD^^2^", "HEAD^^2" };
+	git_describe_options opts = GIT_DESCRIBE_OPTIONS_INIT;
+	git_describe_format_options fmt_opts = GIT_DESCRIBE_FORMAT_OPTIONS_INIT;
+	git_describe_result *result;
+	git_object *commit;
+	git_buf label = GIT_BUF_INIT;
+	size_t i;
+
+	opts.describe_strategy = GIT_DESCRIBE_ALL;
+	opts.pattern = "B";
+	fmt_opts.abbreviated_size = 0;
+
+	for (i = 0; i < ARRAY_SIZE(revs); i++) {
+		cl_git_pass(git_revparse_single(&commit, repo, revs[i]));
+		cl_git_pass(git_describe_commit(&result, commit, &opts));
+		cl_git_pass(git_describe_format(&label, result, &fmt_opts));
+		cl_assert_equal_s("tags/B", label.ptr);
+
+		git_buf_dispose(&label);
+		git_describe_result_free(result);
+		git_object_free(commit);
+	}
+}
+
 void test_describe_t6120__longformat(void)
 {
 	git_describe_options opts = GIT_DESCRIBE_OPTIONS_INIT;
