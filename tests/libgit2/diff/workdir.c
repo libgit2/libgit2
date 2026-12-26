@@ -2327,6 +2327,72 @@ void test_diff_workdir__to_index_reversed_content_loads(void)
 	git_diff_free(diff);
 }
 
+void test_diff_workdir__reversed_ids_are_calculated(void)
+{
+	git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
+	git_diff *diff;
+	git_index *index;
+	git_patch *patch;
+	git_buf buf = GIT_BUF_INIT;
+	const git_diff_delta *delta;
+	size_t i;
+
+	const char *expected[] = {
+		"diff --git b/modified a/modified\n"
+		"index 422c2b7..7898192 100644\n"
+		"--- b/modified\n"
+		"+++ a/modified\n"
+		"@@ -1,2 +1 @@\n"
+		" a\n"
+		"-b\n",
+
+		"diff --git b/untracked a/untracked\n"
+		"deleted file mode 100644\n"
+		"index 7898192..0000000\n"
+		"--- b/untracked\n"
+		"+++ /dev/null\n"
+		"@@ -1 +0,0 @@\n"
+		"-a\n"
+	};
+
+	g_repo = cl_git_sandbox_init("empty_standard_repo");
+
+	cl_git_mkfile("empty_standard_repo/modified", "a\n");
+
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_add_bypath(index, "modified"));
+	cl_git_pass(git_index_write(index));
+
+	cl_git_rewritefile("empty_standard_repo/modified", "a\nb\n");
+	cl_git_mkfile("empty_standard_repo/untracked", "a\n");
+
+	opts.flags = GIT_DIFF_REVERSE | GIT_DIFF_SHOW_UNTRACKED_CONTENT;
+
+	cl_git_pass(git_diff_index_to_workdir(&diff, g_repo, NULL, &opts));
+	cl_assert_equal_sz(ARRAY_SIZE(expected), git_diff_num_deltas(diff));
+
+	for (i = 0; i < ARRAY_SIZE(expected); i++) {
+		/* The working directory is the old side. */
+		delta = git_diff_get_delta(diff, i);
+		cl_assert(git_oid_is_zero(&delta->old_file.id));
+		cl_assert((delta->old_file.flags & GIT_DIFF_FLAG_VALID_ID) == 0);
+		cl_assert((delta->new_file.flags & GIT_DIFF_FLAG_VALID_ID) != 0);
+
+		cl_git_pass(git_patch_from_diff(&patch, diff, i));
+		cl_git_pass(git_patch_to_buf(&buf, patch));
+		cl_assert_equal_s(expected[i], buf.ptr);
+
+		delta = git_patch_get_delta(patch);
+		cl_assert((delta->old_file.flags & GIT_DIFF_FLAG_VALID_ID) != 0);
+
+		git_buf_dispose(&buf);
+		git_patch_free(patch);
+	}
+
+	git_diff_free(diff);
+	git_index_free(index);
+}
+
 void test_diff_workdir__completely_ignored_shows_empty_diff(void)
 {
 	git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
