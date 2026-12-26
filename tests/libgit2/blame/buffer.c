@@ -1,4 +1,29 @@
 #include "blame_helpers.h"
+#include "git2/sys/alloc.h"
+
+static git_allocator g_std_alloc;
+static git_allocator g_fail_alloc;
+static size_t g_fail_at, g_alloc_count;
+
+static int should_fail_alloc(void)
+{
+	return g_fail_at && ++g_alloc_count == g_fail_at;
+}
+
+static void *counting_malloc(size_t n, const char *file, int line)
+{
+	return should_fail_alloc() ? NULL : g_std_alloc.gmalloc(n, file, line);
+}
+
+static void *counting_realloc(void *p, size_t n, const char *file, int line)
+{
+	return should_fail_alloc() ? NULL : g_std_alloc.grealloc(p, n, file, line);
+}
+
+static void counting_free(void *p)
+{
+	g_std_alloc.gfree(p);
+}
 
 static git_repository *g_repo;
 static git_blame *g_fileblame, *g_bufferblame;
@@ -433,4 +458,47 @@ void test_blame_buffer__reblame_buffer_result(void)
 	cl_git_pass(git_blame_buffer(&reblame, g_bufferblame, buffer, strlen(buffer)));
 
 	git_blame_free(reblame);
+}
+
+void test_blame_buffer__diff_oom_returns_error(void)
+{
+	const char *buffer =
+		"line one\n"
+		"line two CHANGED\n"
+		"line three\n";
+	size_t expected_hunks, n;
+	int errors = 0;
+
+	cl_git_pass(git_blame_buffer(&g_bufferblame, g_fileblame, buffer, strlen(buffer)));
+	expected_hunks = git_blame_hunkcount(g_bufferblame);
+	git_blame_free(g_bufferblame);
+	g_bufferblame = NULL;
+
+	cl_git_pass(git_stdalloc_init_allocator(&g_std_alloc));
+	g_fail_alloc.gmalloc = counting_malloc;
+	g_fail_alloc.grealloc = counting_realloc;
+	g_fail_alloc.gfree = counting_free;
+
+	for (n = 1; n <= 35; n++) {
+		git_blame *blame = NULL;
+		int error;
+
+		g_fail_at = n;
+		g_alloc_count = 0;
+		cl_git_pass(git_libgit2_opts(GIT_OPT_SET_ALLOCATOR, &g_fail_alloc));
+		error = git_blame_buffer(&blame, g_fileblame, buffer, strlen(buffer));
+		cl_git_pass(git_libgit2_opts(GIT_OPT_SET_ALLOCATOR, NULL));
+		g_fail_at = 0;
+
+		if (error < 0) {
+			cl_assert_equal_p(NULL, blame);
+			errors++;
+		} else {
+			size_t actual_hunks = git_blame_hunkcount(blame);
+			git_blame_free(blame);
+			cl_assert_equal_sz(expected_hunks, actual_hunks);
+		}
+	}
+
+	cl_assert(errors > 0);
 }
