@@ -25,6 +25,7 @@
 #include "diff.h"
 #include "diff_tform.h"
 #include "diff_xdiff.h"
+#include "filter.h"
 #include "futils.h"
 #include "hashmap_oid.h"
 #include "index.h"
@@ -2312,10 +2313,42 @@ static int setup_merge_parents(git_blame *blame)
 	return error;
 }
 
-static int setup_contents(git_blame *blame, const char *buf, size_t buf_len)
+/* The deprecated `git_blame_buffer` never filters its buffer. */
+static bool should_filter(const git_blame *blame)
 {
-	if (git_str_set(&blame->contents_buf, buf, buf_len) < 0)
-		return -1;
+	return blame->describe_uncommitted &&
+		!(blame->options.flags & GIT_BLAME_DISABLE_FILTERS);
+}
+
+static int filter_contents(git_blame *blame, const char *buf, size_t buf_len)
+{
+	git_filter_list *filters = NULL;
+	int error;
+
+	if ((error = git_filter_list_load(&filters, blame->repo, NULL,
+			blame->path, GIT_FILTER_TO_ODB, GIT_FILTER_ALLOW_UNSAFE)) == 0)
+		error = git_filter_list__apply_to_buffer(&blame->contents_buf,
+			filters, buf, buf_len);
+
+	git_filter_list_free(filters);
+	return error;
+}
+
+static int setup_contents(
+	git_blame *blame,
+	const char *buf,
+	size_t buf_len,
+	bool filter)
+{
+	int error;
+
+	if (filter)
+		error = filter_contents(blame, buf, buf_len);
+	else
+		error = git_str_set(&blame->contents_buf, buf, buf_len);
+
+	if (error < 0)
+		return error;
 
 	blame->contents = blame->contents_buf.ptr;
 	blame->contents_len = blame->contents_buf.size;
@@ -2413,21 +2446,25 @@ static int setup_blame_from_buffer(
 	const char *contents_source)
 {
 	const char *source = "buffer";
-	bool external = false;
+	bool external = false, filter = false;
 	int error;
 
-	/* Only a file in the working directory has a mode. */
+	/* Only a file in the working directory has a mode; it's been filtered. */
 	if (file_mode) {
 		source = blame->path;
-	} else if (contents_source) {
-		source = contents_source;
-		external = true;
+	} else {
+		filter = should_filter(blame);
+
+		if (contents_source) {
+			source = contents_source;
+			external = true;
+		}
 	}
 
 	if ((error = setup_start_commit(blame)) < 0 ||
 	    (error = setup_fake_commit(blame, source, external)) < 0 ||
 	    (error = setup_merge_parents(blame)) < 0 ||
-	    (error = setup_contents(blame, buf, buf_len)) < 0)
+	    (error = setup_contents(blame, buf, buf_len, filter)) < 0)
 		return error;
 
 	return setup_uncommitted_parents(blame, file_mode);
@@ -2718,7 +2755,8 @@ static int blame_update(
 
 	if ((error = git_commit_dup(&blame->start_commit, base->start_commit)) < 0 ||
 	    (describe_uncommitted && (error = setup_fake_commit(blame, "buffer", false)) < 0) ||
-	    (error = setup_contents(blame, buffer, buffer_len)) < 0 ||
+	    (error = setup_contents(blame, buffer, buffer_len,
+			should_filter(blame))) < 0 ||
 	    (error = line_map_init(&map, blame->line_count)) < 0 ||
 	    (error = line_map_from_diff(&map,
 			base->contents, base->contents_len,

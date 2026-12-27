@@ -716,3 +716,76 @@ void test_blame_contents__merge_with_oldest_commit(void)
 	cl_assert_equal_i(1, git_blame_hunk_byline(g_blame, 2)->boundary);
 	cl_assert_equal_i(0, git_blame_hunk_byline(g_blame, 6)->boundary);
 }
+
+#define CRLF_LINES "one\r\ntwo\r\n"
+
+/* Contents are in their working directory form, unless filters are disabled. */
+void test_blame_contents__filter_contents(void)
+{
+	git_oid base;
+	const git_blame_line *line;
+
+	commit2(&base, "one\ntwo\n", NULL);
+	cl_git_mkfile("blame_contents/.gitattributes", "f text\n");
+
+	cl_git_pass(blame_contents("f", &base,
+		GIT_BLAME_DISABLE_FILTERS, CRLF_LINES "new\r\n"));
+	check_uncommitted(1, 3, &base, "f");
+
+	cl_git_pass(blame_contents("f", &base, 0, CRLF_LINES "new\r\n"));
+	check_lines(1, 2, &base, "f", 1);
+	check_uncommitted(3, 3, &base, "f");
+
+	cl_assert((line = git_blame_line_byindex(g_blame, 1)) != NULL);
+	cl_assert_equal_sz(3, line->len);
+
+	cl_git_pass(blame_contents("f", &base, 0, ""));
+	cl_assert_equal_sz(0, git_blame_linecount(g_blame));
+}
+
+/* Blaming doesn't write the contents, so an unsafe conversion is no error. */
+void test_blame_contents__filter_contents_with_safecrlf(void)
+{
+	git_oid base;
+
+	commit2(&base, "one\ntwo\n", NULL);
+	cl_repo_set_bool(g_repo, "core.autocrlf", true);
+	cl_repo_set_bool(g_repo, "core.safecrlf", true);
+
+	cl_git_pass(blame_contents("f", &base, 0, "one\r\ntwo\n"));
+	check_lines(1, 2, &base, "f", 1);
+}
+
+/* An update filters its buffer, unless its base has filters disabled. */
+void test_blame_contents__filter_updated_contents(void)
+{
+	git_blame *update;
+	git_oid base;
+	uint32_t flags[] = { 0, GIT_BLAME_TRACK_COPIES_SAME_FILE };
+	size_t i;
+
+	commit_checkout(&base, "one\ntwo\n");
+	cl_git_mkfile("blame_contents/.gitattributes", "f text\n");
+	cl_git_mkfile("blame_contents/f", CRLF_LINES);
+
+	for (i = 0; i < ARRAY_SIZE(flags); i++) {
+		cl_git_pass(blame_workdir("f", flags[i]));
+		check_lines(1, 2, &base, "f", 1);
+
+		cl_git_pass(git_blame_update_from_buffer(&update, g_blame,
+			"new\r\n" CRLF_LINES, strlen("new\r\n" CRLF_LINES)));
+		git_blame_free(g_blame);
+		g_blame = update;
+
+		check_uncommitted(1, 1, &base, "f");
+		check_lines(2, 3, &base, "f", 1);
+
+		cl_git_pass(blame_workdir("f", flags[i] | GIT_BLAME_DISABLE_FILTERS));
+		cl_git_pass(git_blame_update_from_buffer(&update, g_blame,
+			CRLF_LINES, strlen(CRLF_LINES)));
+		git_blame_free(g_blame);
+		g_blame = update;
+
+		check_uncommitted(1, 2, &base, "f");
+	}
+}

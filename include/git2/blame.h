@@ -82,7 +82,15 @@ typedef enum {
 	 * A root commit is still a boundary if it is `oldest_commit` or one
 	 * of its ancestors.
 	 */
-	GIT_BLAME_ROOT_NOT_BOUNDARY = (1<<7)
+	GIT_BLAME_ROOT_NOT_BOUNDARY = (1<<7),
+
+	/**
+	 * Do not filter the contents given to `git_blame_file_from_buffer`. By
+	 * default, they are filtered as if the file were being added to the
+	 * repository, converting line endings for example. A blame made by
+	 * `git_blame_update_from_buffer` uses the setting of its `base`.
+	 */
+	GIT_BLAME_DISABLE_FILTERS = (1<<8)
 } git_blame_flag_t;
 
 /** A range of lines in a file. */
@@ -431,7 +439,8 @@ GIT_EXTERN(int) git_blame_file(
 /**
  * Get the blame for a single file in the repository, using the specified
  * buffer contents as the uncommitted changes of the file (the working
- * directory contents).
+ * directory contents). The contents are filtered as if the file were being
+ * added to the repository, unless `GIT_BLAME_DISABLE_FILTERS` is set.
  *
  * Lines that are not in the newest commit have the status
  * `GIT_BLAME_HUNK_UNCOMMITTED`; their signatures and summary are
@@ -465,8 +474,8 @@ GIT_EXTERN(int) git_blame_file_from_buffer(
  * This creates a new blame; `base` is not modified, and may be freed
  * before the new blame is.
  *
- * Lines that differ between the buffer and `base` are described in the
- * same way as in `git_blame_file_from_buffer`.
+ * The buffer is filtered, and lines that differ from `base` are described,
+ * in the same way as in `git_blame_file_from_buffer`.
  *
  * If `base` looked for moved or copied lines, then the buffer is blamed
  * again, since they can only be found by walking the history.

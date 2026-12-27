@@ -458,6 +458,8 @@ GIT_EXTERN(int) git_diff_format_email_options_init(
 /**
  * Get blame data for a file that has been modified in memory.
  *
+ * Unlike `git_blame_update_from_buffer`, this does not filter the buffer.
+ *
  * @deprecated use `git_blame_update_from_buffer`
  * @see `git_blame_update_from_buffer`
  *
