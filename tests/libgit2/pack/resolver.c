@@ -62,6 +62,7 @@ void test_pack_resolver__cleanup(void)
 	odb = NULL;
 
 	git_indexer__max_objects = UINT32_MAX;
+	cl_git_pass(git_libgit2_opts(GIT_OPT_ENABLE_BACKGROUND_INDEXING, 1));
 
 	cl_fixture_cleanup("resolver");
 	cl_fixture_cleanup("bases");
@@ -397,6 +398,30 @@ void test_pack_resolver__stream_with_delay(void)
 {
 	create_forest();
 	index_stream(NULL, 0, 32 * 1024);
+	assert_objects_readable();
+}
+
+void test_pack_resolver__stream_without_background_indexing(void)
+{
+	git_indexer *indexer;
+	git_indexer_progress stats = {0};
+
+	create_forest();
+
+	cl_git_pass(git_libgit2_opts(GIT_OPT_ENABLE_BACKGROUND_INDEXING, 0));
+
+	indexer = create_indexer(NULL, NULL);
+	git_indexer__set_limits(indexer, 8, 0, 1);
+
+	/* Nothing should be resolved until we commit. */
+	cl_git_pass(stream_pack(indexer, &stats));
+	cl_assert_equal_i(entry_count, stats.received_objects);
+	cl_assert_equal_i(0, stats.indexed_objects);
+
+	cl_git_pass(git_indexer_commit(indexer, &stats));
+	cl_assert_equal_i(entry_count, stats.indexed_objects);
+	git_indexer_free(indexer);
+
 	assert_objects_readable();
 }
 

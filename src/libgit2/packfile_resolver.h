@@ -15,8 +15,8 @@
  * The packfile resolver calculates the IDs (and types) of all the objects
  * in a packfile, applying deltas to do so. Add each entry in the packfile,
  * in order - most likely from the `git_packfile_parser` callbacks - and
- * then resolve them. Entries are resolved by several threads; when there are
- * enough entries, this begins in the background as they're being added.
+ * then resolve them. Entries are resolved by several threads; when there
+ * are enough entries, this begins in the background as they're being added.
  */
 typedef struct git_packfile_resolver git_packfile_resolver;
 
@@ -69,6 +69,12 @@ typedef struct {
 
 	/* Number of threads to use; 0 to select this automatically. */
 	unsigned int threads;
+
+	/*
+	 * Don't resolve entries as they're being added; wait until
+	 * `git_packfile_resolver_resolve` is called.
+	 */
+	unsigned int no_background_start : 1;
 
 	/*
 	 * Approximate limit for the memory used by objects that are waiting

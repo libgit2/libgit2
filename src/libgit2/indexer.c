@@ -34,6 +34,7 @@
 
 size_t git_indexer__max_objects = UINT32_MAX;
 size_t git_indexer__max_object_size = UINT31_MAX;
+bool git_indexer__background = true;
 
 GIT_HASHSET_SETUP(git_indexer_oidset, const git_oid *, git_hashmap_oid_hashcode, git_oid_equal);
 
@@ -58,6 +59,7 @@ struct git_indexer {
 
 	unsigned int do_fsync : 1,
 	             do_verify : 1,
+	             no_background_start : 1,
 	             has_thin_entries : 1,
 	             committed : 1;
 	unsigned int mode;
@@ -277,6 +279,7 @@ static int parse_packfile_header(
 	resolver_opts.threads = indexer->threads;
 	resolver_opts.memory_limit = indexer->memory_limit;
 	resolver_opts.stream_delay = indexer->stream_delay;
+	resolver_opts.no_background_start = indexer->no_background_start;
 	resolver_opts.fd = indexer->packfile_fd;
 	resolver_opts.entries = entries;
 	resolver_opts.object_resolved = indexer->do_verify ? object_resolved : NULL;
@@ -463,6 +466,7 @@ int git_indexer_new(
 	indexer->mode = opts.mode ? opts.mode : GIT_PACK_FILE_MODE;
 	indexer->do_verify = opts.verify;
 	indexer->do_fsync = !!git_repository__fsync_gitdir;
+	indexer->no_background_start = !git_indexer__background;
 	indexer->packfile_fd = -1;
 
 	git_str_init(&indexer->base_path, 0);

@@ -1324,7 +1324,8 @@ int git_packfile_resolver_add(
 
 	resolver->entries_len++;
 
-	if (resolver->finished || resolver->opts.threads < 2 ||
+	if (resolver->finished || resolver->opts.no_background_start ||
+	    resolver->opts.threads < 2 ||
 	    (resolver->entries_len - resolver->published_len < PUBLISH_BATCH_SIZE &&
 	     entry->position - resolver->published_position < resolver->opts.stream_delay))
 		return 0;
