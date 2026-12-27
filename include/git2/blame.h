@@ -150,6 +150,16 @@ typedef struct git_blame_options {
 	 * `GIT_BLAME_TRACK_COPIES_ANY_COMMIT_COPIES` flags is specified.
 	 */
 	uint16_t min_copy_characters;
+
+	/**
+	 * The name of the file that the contents given to
+	 * `git_blame_file_from_buffer` were read from, or "standard input".
+	 * If this is set, uncommitted lines are described like
+	 * `git blame --contents` describes them: as from an external file,
+	 * with this name in their summary. The default (NULL) describes
+	 * them as not committed yet.
+	 */
+	const char *contents_source;
 } git_blame_options;
 
 /** Current version for the `git_blame_options` structure */

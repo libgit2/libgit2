@@ -354,6 +354,9 @@ static git_blame *blame_alloc(
 	blame->repo = repo;
 	blame->options = opts;
 
+	/* This belongs to the caller, and may not outlive the call. */
+	blame->options.contents_source = NULL;
+
 	if (git_pool_init(&blame->path_pool, 1) < 0 ||
 	    git_pqueue_init(&blame->candidates, 0, 16, candidate_cmp) < 0 ||
 	    (blame->path = git_pool_strdup(&blame->path_pool, path)) == NULL)
@@ -2121,8 +2124,10 @@ static int setup_start_commit(git_blame *blame)
 }
 
 /* `source` is where the uncommitted contents are from. */
-static int setup_fake_commit(git_blame *blame, const char *source)
+static int setup_fake_commit(git_blame *blame, const char *source, bool external)
 {
+	const char *name = external ? "External file (--contents)" : "Not Committed Yet";
+	const char *email = external ? "external.file" : "not.committed.yet";
 	git_commit *commit;
 	git_oid *parent_id;
 	git_str message = GIT_STR_INIT;
@@ -2143,8 +2148,7 @@ static int setup_fake_commit(git_blame *blame, const char *source)
 	GIT_ERROR_CHECK_ALLOC(parent_id);
 	git_oid_cpy(parent_id, git_commit_id(blame->start_commit));
 
-	if (git_signature_now(&commit->author,
-			"Not Committed Yet", "not.committed.yet") < 0 ||
+	if (git_signature_now(&commit->author, name, email) < 0 ||
 	    git_signature_dup(&commit->committer, commit->author) < 0 ||
 	    git_str_printf(&message, "Version of %s from %s", blame->path, source) < 0)
 		return -1;
@@ -2278,16 +2282,23 @@ static int setup_blame_from_buffer(
 	git_blame *blame,
 	const char *buf,
 	size_t buf_len,
-	git_filemode_t file_mode)
+	git_filemode_t file_mode,
+	const char *contents_source)
 {
-	const char *source;
+	const char *source = "buffer";
+	bool external = false;
 	int error;
 
 	/* Only a file in the working directory has a mode. */
-	source = file_mode ? blame->path : "buffer";
+	if (file_mode) {
+		source = blame->path;
+	} else if (contents_source) {
+		source = contents_source;
+		external = true;
+	}
 
 	if ((error = setup_start_commit(blame)) < 0 ||
-	    (error = setup_fake_commit(blame, source)) < 0 ||
+	    (error = setup_fake_commit(blame, source, external)) < 0 ||
 	    (error = setup_merge_parents(blame)) < 0 ||
 	    (error = setup_contents(blame, buf, buf_len)) < 0)
 		return error;
@@ -2395,7 +2406,8 @@ static int blame_file(
 		goto done;
 
 	if (buffer)
-		error = setup_blame_from_buffer(blame, buffer, buffer_len, file_mode);
+		error = setup_blame_from_buffer(blame, buffer, buffer_len,
+			file_mode, opts.contents_source);
 	else
 		error = setup_blame_from_commit(blame);
 
@@ -2543,7 +2555,7 @@ static int blame_update(
 		goto done;
 
 	if ((error = git_commit_dup(&blame->start_commit, base->start_commit)) < 0 ||
-	    (describe_uncommitted && (error = setup_fake_commit(blame, "buffer")) < 0) ||
+	    (describe_uncommitted && (error = setup_fake_commit(blame, "buffer", false)) < 0) ||
 	    (error = setup_contents(blame, buffer, buffer_len)) < 0 ||
 	    (error = line_map_init(&map, blame->line_count)) < 0 ||
 	    (error = line_map_from_diff(&map,

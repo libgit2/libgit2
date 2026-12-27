@@ -496,6 +496,33 @@ void test_blame_buffer__file_from_buffer(void)
 	check_edited();
 }
 
+void test_blame_buffer__file_from_buffer_with_source(void)
+{
+	git_blame_options opts = GIT_BLAME_OPTIONS_INIT;
+	git_blame *updated;
+	const git_blame_hunk *hunk;
+	char source[] = "new.txt";
+
+	opts.contents_source = source;
+	cl_git_pass(git_blame_file_from_buffer(&g_bufferblame, g_repo,
+		"b.txt", edited, strlen(edited), &opts));
+	memset(source, 'x', strlen(source));
+
+	hunk = git_blame_hunk_byline(g_bufferblame, 3);
+	cl_assert_equal_i(GIT_BLAME_HUNK_UNCOMMITTED, hunk->status);
+	cl_assert_equal_s("External file (--contents)", hunk->final_signature->name);
+	cl_assert_equal_s("external.file", hunk->final_committer->email);
+	cl_assert_equal_s("Version of b.txt from new.txt", hunk->summary);
+
+	/* An update is from a different buffer. */
+	cl_git_pass(git_blame_update_from_buffer(&updated, g_bufferblame,
+		"new\n", 4));
+	hunk = git_blame_hunk_byline(updated, 1);
+	cl_assert_equal_s("Not Committed Yet", hunk->final_signature->name);
+	cl_assert_equal_s("Version of b.txt from buffer", hunk->summary);
+	git_blame_free(updated);
+}
+
 void test_blame_buffer__file_from_buffer_unchanged(void)
 {
 	git_object *blob;
