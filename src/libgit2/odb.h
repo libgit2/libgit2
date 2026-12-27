@@ -115,6 +115,18 @@ int git_odb__read_header_or_object(
  */
 int git_odb__get_commit_graph_file(git_commit_graph_file **out, git_odb *odb);
 
+/*
+ * Count the objects in a packfile backend, without looking at each of them.
+ * Objects in more than one packfile are counted each time, and packfiles
+ * that cannot be read are ignored.  Other types of backends have none.
+ */
+size_t git_odb__backend_pack_object_count(git_odb_backend *backend);
+
+/*
+ * Count the packed objects in the database, including its alternates.
+ */
+int git_odb__packed_object_count(size_t *out, git_odb *db);
+
 /* freshen an entry in the object database */
 int git_odb__freshen(git_odb *db, const git_oid *id);
 

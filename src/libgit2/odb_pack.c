@@ -690,6 +690,28 @@ static int pack_backend__foreach(git_odb_backend *_backend, git_odb_foreach_cb c
 	return 0;
 }
 
+size_t git_odb__backend_pack_object_count(git_odb_backend *_backend)
+{
+	struct pack_backend *backend = (struct pack_backend *)_backend;
+	struct git_pack_file *p;
+	size_t total = 0, count, i;
+
+	if (_backend->foreach != &pack_backend__foreach)
+		return 0;
+
+	if (backend->midx)
+		total += backend->midx->num_objects;
+
+	git_vector_foreach(&backend->packs, i, p) {
+		if (git_pack_object_count(&count, p) == 0)
+			total += count;
+		else
+			git_error_clear();
+	}
+
+	return total;
+}
+
 static int pack_backend__writepack_append(struct git_odb_writepack *_writepack, const void *data, size_t size, git_indexer_progress *stats)
 {
 	struct pack_writepack *writepack = (struct pack_writepack *)_writepack;

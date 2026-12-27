@@ -209,6 +209,9 @@ int git_pack_entry_find(
 		struct git_pack_file *p,
 		const git_oid *short_id,
 		size_t len);
+/** Get the number of objects in the packfile, opening its index if needed. */
+int git_pack_object_count(size_t *out, struct git_pack_file *p);
+
 int git_pack_foreach_entry(
 		struct git_pack_file *p,
 		git_odb_foreach_cb cb,

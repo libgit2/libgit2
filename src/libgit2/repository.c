@@ -4138,6 +4138,27 @@ done:
 	return error;
 }
 
+/*
+ * Like core git: with about 2^n objects, expect a collision at 2^(n/2),
+ * and each hex digit holds four bits.
+ */
+static int auto_abbrev_length(int *out, git_repository *repo)
+{
+	git_odb *odb;
+	size_t count;
+	int bits = 0, error;
+
+	if ((error = git_repository_odb__weakptr(&odb, repo)) < 0 ||
+	    (error = git_odb__packed_object_count(&count, odb)) < 0)
+		return error;
+
+	for (; count; count >>= 1)
+		bits++;
+
+	*out = max((bits + 1) / 2, GIT_ABBREV_DEFAULT);
+	return 0;
+}
+
 int git_repository__abbrev_length(int *out, git_repository *repo)
 {
 	size_t oid_hexsize;
@@ -4147,6 +4168,10 @@ int git_repository__abbrev_length(int *out, git_repository *repo)
 	oid_hexsize = git_oid_hexsize(repo->oid_type);
 
 	if ((error = git_repository__configmap_lookup(&len, repo, GIT_CONFIGMAP_ABBREV)) < 0)
+		return error;
+
+	if (len == GIT_ABBREV_AUTO &&
+	    (error = auto_abbrev_length(&len, repo)) < 0)
 		return error;
 
 	if (len < GIT_ABBREV_MINIMUM) {

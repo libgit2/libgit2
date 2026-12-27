@@ -452,7 +452,9 @@ typedef struct {
 
 	/**
 	 * The abbreviation length to use when formatting object ids.
-	 * Defaults to the value of 'core.abbrev' from the config, or 7 if unset.
+	 * Defaults to the value of 'core.abbrev' from the config. If that is
+	 * unset, this is at least 7, and more in repositories with many
+	 * packed objects.
 	 */
 	uint16_t    id_abbrev;
 
