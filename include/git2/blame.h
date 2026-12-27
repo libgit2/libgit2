@@ -85,6 +85,15 @@ typedef enum {
 	GIT_BLAME_ROOT_NOT_BOUNDARY = (1<<7)
 } git_blame_flag_t;
 
+/** A range of lines in a file. */
+typedef struct {
+	/** The first line in the range (line numbers start with 1). */
+	size_t start;
+
+	/** The last line in the range, or 0 for the last line of the file. */
+	size_t end;
+} git_blame_line_range;
+
 /**
  * Blame options structure
  *
@@ -160,6 +169,17 @@ typedef struct git_blame_options {
 	 * them as not committed yet.
 	 */
 	const char *contents_source;
+
+	/**
+	 * The ranges of lines in the file to blame, in any order; they may
+	 * overlap. It is an error for a range to start after the end of the
+	 * file, or to use this with `min_line` or `max_line`. The default is
+	 * to blame the whole file.
+	 */
+	const git_blame_line_range *ranges;
+
+	/** The number of `ranges`. */
+	size_t ranges_len;
 } git_blame_options;
 
 /** Current version for the `git_blame_options` structure */
@@ -448,11 +468,12 @@ GIT_EXTERN(int) git_blame_file_from_buffer(
  * Lines that differ between the buffer and `base` are described in the
  * same way as in `git_blame_file_from_buffer`.
  *
- * If `base` looked for moved or copied lines, then the whole buffer is
- * blamed again, since they can only be found by walking the history.
+ * If `base` looked for moved or copied lines, then the buffer is blamed
+ * again, since they can only be found by walking the history.
  *
- * If `base` was limited to a range of lines, then the new blame may
- * include unchanged lines from outside that range. These have the status
+ * If `base` was limited to some lines, then the new blame has the lines
+ * with the same numbers, and may include unchanged lines that `base` did
+ * not blame. These have the status
  * `GIT_BLAME_HUNK_UNBLAMED`, and their signatures and summary are NULL.
  *
  * @param[out] out pointer that will receive the resulting blame data

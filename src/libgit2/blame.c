@@ -164,6 +164,12 @@ struct git_blame {
 	/* The commits in oldest..newest, when there is an oldest commit */
 	blame_commit_set commits_in_range;
 
+	/*
+	 * The lines to blame, in order, without any that touch. An open end
+	 * is SIZE_MAX, and lines may be past the end of the contents.
+	 */
+	git_array_t(git_blame_line_range) line_ranges;
+
 	git_blob *contents_blob;
 	git_str contents_buf;
 
@@ -354,8 +360,10 @@ static git_blame *blame_alloc(
 	blame->repo = repo;
 	blame->options = opts;
 
-	/* This belongs to the caller, and may not outlive the call. */
+	/* These belong to the caller, and may not outlive the call. */
 	blame->options.contents_source = NULL;
+	blame->options.ranges = NULL;
+	blame->options.ranges_len = 0;
 
 	if (git_pool_init(&blame->path_pool, 1) < 0 ||
 	    git_pqueue_init(&blame->candidates, 0, 16, candidate_cmp) < 0 ||
@@ -430,6 +438,7 @@ void git_blame_free(git_blame *blame)
 		return;
 
 	blame_free_hunks(blame);
+	git_array_clear(blame->line_ranges);
 
 	git__free(blame->results);
 	git__free(blame->lines);
@@ -498,6 +507,117 @@ static int setup_lines(git_blame *blame)
 	}
 
 	return 0;
+}
+
+static int line_range_cmp(const void *a, const void *b)
+{
+	const git_blame_line_range *range_a = a, *range_b = b;
+
+	if (range_a->start != range_b->start)
+		return range_a->start < range_b->start ? -1 : 1;
+
+	return 0;
+}
+
+static int add_line_range(git_blame *blame, size_t start, size_t end)
+{
+	git_blame_line_range *range = git_array_alloc(blame->line_ranges);
+
+	GIT_ERROR_CHECK_ALLOC(range);
+
+	range->start = start ? start : 1;
+	range->end = end ? end : SIZE_MAX;
+	return 0;
+}
+
+static int validate_line_range(
+	git_blame *blame,
+	const git_blame_line_range *range)
+{
+	if (!range->start || (range->end && range->end < range->start)) {
+		git_error_set(GIT_ERROR_INVALID, "invalid line range");
+		return GIT_EINVALID;
+	}
+
+	if (range->start > blame->line_count) {
+		git_error_set(GIT_ERROR_INVALID, "file %s has only %" PRIuZ " line%s",
+			blame->path, blame->line_count,
+			blame->line_count == 1 ? "" : "s");
+		return GIT_EINVALID;
+	}
+
+	return 0;
+}
+
+/* Sort the ranges of lines to blame, and merge any that touch. */
+static int setup_line_ranges(git_blame *blame, const git_blame_options *opts)
+{
+	git_blame_line_range *range, *last = NULL;
+	size_t count = 0, i;
+	int error;
+
+	if (!opts->ranges_len)
+		return add_line_range(blame, opts->min_line, opts->max_line);
+
+	if (opts->min_line || opts->max_line) {
+		git_error_set(GIT_ERROR_INVALID,
+			"blame options have both line ranges and a minimum or maximum line");
+		return GIT_EINVALID;
+	}
+
+	for (i = 0; i < opts->ranges_len; i++) {
+		if ((error = validate_line_range(blame, &opts->ranges[i])) < 0 ||
+		    (error = add_line_range(blame, opts->ranges[i].start,
+				opts->ranges[i].end)) < 0)
+			return error;
+	}
+
+	qsort(blame->line_ranges.ptr, blame->line_ranges.size,
+		sizeof(git_blame_line_range), line_range_cmp);
+
+	git_array_foreach(blame->line_ranges, i, range) {
+		if (last && (last->end == SIZE_MAX || range->start <= last->end + 1)) {
+			last->end = max(last->end, range->end);
+		} else {
+			last = &blame->line_ranges.ptr[count++];
+			*last = *range;
+		}
+	}
+
+	blame->line_ranges.size = count;
+	return 0;
+}
+
+static int copy_line_ranges(git_blame *blame, const git_blame *base)
+{
+	const git_blame_line_range *range;
+	size_t i;
+	int error;
+
+	git_array_foreach(base->line_ranges, i, range) {
+		if ((error = add_line_range(blame, range->start, range->end)) < 0)
+			return error;
+	}
+
+	return 0;
+}
+
+/*
+ * Get the lines of a range that are in the contents: `first` is 0-based, and
+ * `last` is the line after the range. Returns false if there are none.
+ */
+static bool line_range_bounds(
+	size_t *first,
+	size_t *last,
+	git_blame *blame,
+	size_t idx)
+{
+	const git_blame_line_range *range = &blame->line_ranges.ptr[idx];
+
+	*first = range->start - 1;
+	*last = min(range->end, blame->line_count);
+
+	return *first < *last;
 }
 
 static size_t count_lines(const char *buf, size_t len)
@@ -1936,14 +2056,12 @@ done:
 	return error;
 }
 
-static int blame_lines(
-	git_blame *blame,
-	size_t first_line,
-	size_t line_count)
+static int blame_lines(git_blame *blame)
 {
 	git_commit *start = blame->fake_commit ?
 		blame->fake_commit : blame->start_commit;
 	blame_candidate *candidate, *queued;
+	size_t first, last, i;
 	int error;
 
 	candidate = candidate_alloc(git_commit_id(start),
@@ -1951,9 +2069,12 @@ static int blame_lines(
 		blame->path);
 	GIT_ERROR_CHECK_ALLOC(candidate);
 
-	if (candidate_add_range(candidate, first_line, first_line, line_count) < 0) {
-		candidate_free(candidate);
-		return -1;
+	for (i = 0; i < blame->line_ranges.size; i++) {
+		if (line_range_bounds(&first, &last, blame, i) &&
+		    candidate_add_range(candidate, first, first, last - first) < 0) {
+			candidate_free(candidate);
+			return -1;
+		}
 	}
 
 	if ((error = push_candidate(blame, candidate)) < 0)
@@ -2032,21 +2153,13 @@ static const char *commit_summary(git_blame *blame, const git_commit *commit)
 	return git_pool_strndup(&blame->path_pool, line, strcspn(line, "\n"));
 }
 
-static int collect_hunks(git_blame *blame)
+static int collect_range_hunks(git_blame *blame, size_t first, size_t last)
 {
-	size_t first, last, i, run;
+	size_t i, run;
 	git_commit *commit;
 	git_blame_hunk *hunk;
 	blame_line_result *result;
 	int error = 0;
-
-	first = blame->options.min_line > 0 ?
-		blame->options.min_line - 1 : 0;
-	last = blame->options.max_line > 0 ?
-		blame->options.max_line : blame->line_count;
-
-	if (last > blame->line_count)
-		last = blame->line_count;
 
 	for (i = first; i < last; i += run) {
 		result = &blame->results[i];
@@ -2098,6 +2211,20 @@ static int collect_hunks(git_blame *blame)
 		git_commit_free(commit);
 
 		GIT_ERROR_CHECK_ALLOC(hunk->summary);
+	}
+
+	return 0;
+}
+
+static int collect_hunks(git_blame *blame)
+{
+	size_t first, last, i;
+	int error;
+
+	for (i = 0; i < blame->line_ranges.size; i++) {
+		if (line_range_bounds(&first, &last, blame, i) &&
+		    (error = collect_range_hunks(blame, first, last)) < 0)
+			return error;
 	}
 
 	return 0;
@@ -2371,7 +2498,37 @@ done:
 	return error;
 }
 
-static int blame_file(
+/* Mark the lines from `first` until `last`, which are outside the ranges. */
+static void mark_unblamed(git_blame *blame, size_t first, size_t last)
+{
+	size_t i;
+
+	for (i = first; i < last; i++) {
+		blame->results[i].path = blame->path;
+		blame->results[i].status = GIT_BLAME_HUNK_UNBLAMED;
+	}
+}
+
+/* Mark the lines outside the ranges, and count the lines inside them. */
+static size_t mark_lines_outside_ranges(git_blame *blame)
+{
+	size_t first, last, next = 0, count = 0, i;
+
+	for (i = 0; i < blame->line_ranges.size; i++) {
+		if (!line_range_bounds(&first, &last, blame, i))
+			continue;
+
+		mark_unblamed(blame, next, first);
+		count += last - first;
+		next = last;
+	}
+
+	mark_unblamed(blame, next, blame->line_count);
+	return count;
+}
+
+/* Use the line ranges from `base`, if it's given, instead of the options. */
+static int blame_file_with_base(
 	git_blame **out,
 	git_repository *repo,
 	const char *path,
@@ -2379,11 +2536,11 @@ static int blame_file(
 	size_t buffer_len,
 	git_filemode_t file_mode,
 	const git_blame_options *given_opts,
-	bool describe_uncommitted)
+	bool describe_uncommitted,
+	const git_blame *base)
 {
 	git_blame_options opts = GIT_BLAME_OPTIONS_INIT;
 	git_blame *blame = NULL;
-	size_t first, last, i;
 	int error = 0;
 
 	GIT_ASSERT_ARG(out);
@@ -2394,6 +2551,7 @@ static int blame_file(
 		GIT_ERROR_CHECK_VERSION(
 			given_opts, GIT_BLAME_OPTIONS_VERSION, "git_blame_options");
 		memcpy(&opts, given_opts, sizeof(git_blame_options));
+		GIT_ASSERT_ARG(opts.ranges || !opts.ranges_len);
 	}
 
 	blame = blame_alloc(repo, opts, path);
@@ -2411,31 +2569,17 @@ static int blame_file(
 	else
 		error = setup_blame_from_commit(blame);
 
-	if (error < 0 || (error = setup_copy_detection(blame)) < 0)
+	if (error < 0 ||
+	    (error = base ? copy_line_ranges(blame, base) :
+			setup_line_ranges(blame, &opts)) < 0 ||
+	    (error = setup_copy_detection(blame)) < 0)
 		goto done;
 
-	/* Only lines in [min_line, max_line] are blamed */
-	first = opts.min_line > 0 ? opts.min_line - 1 : 0;
-	last = opts.max_line > 0 ? opts.max_line : blame->line_count;
-
-	if (last > blame->line_count)
-		last = blame->line_count;
-	if (first > last)
-		first = last;
-
-	/* Mark lines outside the range as unblamed */
-	for (i = 0; i < blame->line_count; i++) {
-		if (i < first || i >= last) {
-			blame->results[i].path = blame->path;
-			blame->results[i].status = GIT_BLAME_HUNK_UNBLAMED;
-		}
-	}
-
-	blame->remaining = last - first;
+	blame->remaining = mark_lines_outside_ranges(blame);
 
 	if (blame->remaining > 0 &&
 	    ((error = setup_commit_range(blame)) < 0 ||
-	     (error = blame_lines(blame, first, last - first)) < 0))
+	     (error = blame_lines(blame)) < 0))
 		goto done;
 
 	if ((error = collect_hunks(blame)) < 0)
@@ -2465,13 +2609,27 @@ static int blame_workdir(
 	    (error = git_reader_read(&contents, NULL, &file_mode, reader, path)) < 0)
 		goto done;
 
-	error = blame_file(out, repo, path, contents.ptr, contents.size,
-		file_mode, options, true);
+	error = blame_file_with_base(out, repo, path, contents.ptr, contents.size,
+		file_mode, options, true, NULL);
 
 done:
 	git_str_dispose(&contents);
 	git_reader_free(reader);
 	return error;
+}
+
+static int blame_file(
+	git_blame **out,
+	git_repository *repo,
+	const char *path,
+	const char *buffer,
+	size_t buffer_len,
+	git_filemode_t file_mode,
+	const git_blame_options *given_opts,
+	bool describe_uncommitted)
+{
+	return blame_file_with_base(out, repo, path, buffer, buffer_len,
+		file_mode, given_opts, describe_uncommitted, NULL);
 }
 
 int git_blame_file(
@@ -2524,23 +2682,27 @@ static int blame_update(
 	const blame_line_result *base_result;
 	const char *base_path = NULL, *path = NULL;
 	const char *base_previous_path = NULL, *previous_path = NULL;
+	const git_blame_line_range *range;
 	size_t i;
 	int error;
 
 	if (base->options.flags & GIT_BLAME_TRACK_COPIES_SAME_FILE) {
 		opts = base->options;
 		git_oid_cpy(&opts.newest_commit, git_commit_id(base->start_commit));
-		opts.min_line = 0;
-		opts.max_line = 0;
 
-		return blame_file(out, base->repo, base->path,
-			buffer, buffer_len, 0, &opts, describe_uncommitted);
+		return blame_file_with_base(out, base->repo, base->path,
+			buffer, buffer_len, 0, &opts, describe_uncommitted, base);
 	}
 
 	blame = blame_alloc(base->repo, base->options, base->path);
 	GIT_ERROR_CHECK_ALLOC(blame);
 
 	blame->describe_uncommitted = describe_uncommitted;
+
+	git_array_foreach(base->line_ranges, i, range) {
+		if ((error = add_line_range(blame, range->start, range->end)) < 0)
+			goto done;
+	}
 
 	git_oid_cpy(&blame->previous_commit_id, &base->previous_commit_id);
 
@@ -2616,6 +2778,8 @@ static int blame_update(
 		result->path = path;
 		result->previous_path = previous_path;
 	}
+
+	mark_lines_outside_ranges(blame);
 
 	if ((error = collect_hunks(blame)) < 0)
 		goto done;

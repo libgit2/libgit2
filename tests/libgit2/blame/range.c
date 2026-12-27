@@ -122,3 +122,198 @@ void test_blame_range__root_is_not_a_boundary(void)
 	check_line(1, &first, true);
 	check_line(2, &second, false);
 }
+
+static void blame_ranges(
+	const git_oid *newest,
+	const git_blame_line_range *ranges,
+	size_t ranges_len)
+{
+	git_blame_options opts = GIT_BLAME_OPTIONS_INIT;
+
+	git_blame_free(g_blame);
+	g_blame = NULL;
+
+	git_oid_cpy(&opts.newest_commit, newest);
+	opts.ranges = ranges;
+	opts.ranges_len = ranges_len;
+
+	cl_git_pass(git_blame_file(&g_blame, g_repo, "f", &opts));
+}
+
+static void check_hunk(size_t idx, const git_oid *commit, size_t start, size_t count)
+{
+	const git_blame_hunk *hunk = git_blame_hunk_byindex(g_blame, idx);
+
+	cl_assert(hunk);
+	cl_assert_equal_oid(commit, &hunk->final_commit_id);
+	cl_assert_equal_sz(start, hunk->final_start_line_number);
+	cl_assert_equal_sz(count, hunk->lines_in_hunk);
+}
+
+void test_blame_range__line_ranges(void)
+{
+	git_blame_line_range separate[] = { { 5, 6 }, { 1, 2 } };
+	git_blame_line_range overlapping[] = { { 3, 4 }, { 1, 5 }, { 2, 2 } };
+	git_blame_line_range touching[] = { { 1, 2 }, { 3, 4 } };
+	git_blame_line_range open[] = { { 6, 6 }, { 5, 0 }, { 1, 1 } };
+	git_oid first, second;
+
+	blame_commit_file(&first, g_repo, "1\n2\n3\n4\n5\n", 0, 1000000000, NULL, 0);
+	blame_commit_file(&second, g_repo, "1\n2\n3\n4\n5\n6\n7\n", 0,
+		1000000100, &first, 1);
+
+	blame_ranges(&second, separate, 2);
+	cl_assert_equal_sz(3, git_blame_hunkcount(g_blame));
+	check_hunk(0, &first, 1, 2);
+	check_hunk(1, &first, 5, 1);
+	check_hunk(2, &second, 6, 1);
+	cl_assert_equal_sz(7, git_blame_linecount(g_blame));
+	cl_assert_equal_p(NULL, git_blame_hunk_byline(g_blame, 3));
+
+	blame_ranges(&second, overlapping, 3);
+	cl_assert_equal_sz(1, git_blame_hunkcount(g_blame));
+	check_hunk(0, &first, 1, 5);
+
+	blame_ranges(&second, touching, 2);
+	cl_assert_equal_sz(1, git_blame_hunkcount(g_blame));
+	check_hunk(0, &first, 1, 4);
+
+	blame_ranges(&second, open, 3);
+	cl_assert_equal_sz(3, git_blame_hunkcount(g_blame));
+	check_hunk(0, &first, 1, 1);
+	check_hunk(1, &first, 5, 1);
+	check_hunk(2, &second, 6, 2);
+}
+
+void test_blame_range__invalid_line_ranges(void)
+{
+	git_blame_options opts = GIT_BLAME_OPTIONS_INIT;
+	git_blame_line_range range = { 3, 0 };
+	git_oid first;
+
+	blame_commit_file(&first, g_repo, "1\n2\n", 0, 1000000000, NULL, 0);
+
+	git_oid_cpy(&opts.newest_commit, &first);
+	opts.ranges = &range;
+	opts.ranges_len = 1;
+
+	cl_git_fail_with(GIT_EINVALID, git_blame_file(&g_blame, g_repo, "f", &opts));
+	cl_assert_equal_s("file f has only 2 lines", git_error_last()->message);
+
+	range.start = 0;
+	cl_git_fail_with(GIT_EINVALID, git_blame_file(&g_blame, g_repo, "f", &opts));
+
+	range.start = 2;
+	range.end = 1;
+	cl_git_fail_with(GIT_EINVALID, git_blame_file(&g_blame, g_repo, "f", &opts));
+
+	range.end = 2;
+	opts.max_line = 2;
+	cl_git_fail_with(GIT_EINVALID, git_blame_file(&g_blame, g_repo, "f", &opts));
+}
+
+/* Looking for moved lines blames the buffer again, but only in the ranges. */
+void test_blame_range__update_with_moves(void)
+{
+	git_blame_options opts = GIT_BLAME_OPTIONS_INIT;
+	git_blame_line_range range = { 2, 3 };
+	const char *original = "1\n2\n3\n4\n";
+	const char *shorter = "1\n";
+	git_blame *update;
+	git_oid first;
+	size_t i;
+
+	blame_commit_file(&first, g_repo, original, 0, 1000000000, NULL, 0);
+	git_oid_cpy(&opts.newest_commit, &first);
+	opts.flags = GIT_BLAME_TRACK_COPIES_SAME_FILE;
+
+	for (i = 0; i < 2; i++) {
+		opts.ranges = i ? &range : NULL;
+		opts.ranges_len = i;
+		opts.min_line = i ? 0 : 2;
+		opts.max_line = i ? 0 : 3;
+
+		git_blame_free(g_blame);
+		cl_git_pass(git_blame_file(&g_blame, g_repo, "f", &opts));
+		cl_assert_equal_sz(1, git_blame_hunkcount(g_blame));
+		check_hunk(0, &first, 2, 2);
+
+		cl_git_pass(git_blame_update_from_buffer(&update, g_blame,
+			original, strlen(original)));
+		git_blame_free(g_blame);
+		g_blame = update;
+		cl_assert_equal_sz(1, git_blame_hunkcount(g_blame));
+		check_hunk(0, &first, 2, 2);
+
+		/* None of the lines are in the ranges. */
+		cl_git_pass(git_blame_update_from_buffer(&update, g_blame,
+			shorter, strlen(shorter)));
+		git_blame_free(g_blame);
+		g_blame = update;
+		cl_assert_equal_sz(0, git_blame_hunkcount(g_blame));
+	}
+}
+
+/* Lines that leave the ranges are forgotten, even if they come back. */
+void test_blame_range__update_again(void)
+{
+	git_blame_line_range range = { 2, 2 };
+	const char *original = "1\n2\n3\n";
+	const char *buffer = "new\n1\n2\n3\n";
+	const git_blame_hunk *hunk;
+	git_blame *update;
+	git_oid first;
+
+	blame_commit_file(&first, g_repo, original, 0, 1000000000, NULL, 0);
+	blame_ranges(&first, &range, 1);
+	check_hunk(0, &first, 2, 1);
+
+	cl_git_pass(git_blame_update_from_buffer(&update, g_blame,
+		buffer, strlen(buffer)));
+	git_blame_free(g_blame);
+	g_blame = update;
+
+	cl_git_pass(git_blame_update_from_buffer(&update, g_blame,
+		original, strlen(original)));
+	git_blame_free(g_blame);
+	g_blame = update;
+
+	cl_assert_equal_sz(1, git_blame_hunkcount(g_blame));
+	hunk = git_blame_hunk_byline(g_blame, 2);
+	cl_assert_equal_i(GIT_BLAME_HUNK_UNBLAMED, hunk->status);
+	cl_assert_equal_p(NULL, hunk->final_signature);
+}
+
+/* The new blame has the lines with the same numbers. */
+void test_blame_range__update_line_ranges(void)
+{
+	git_blame_line_range ranges[] = { { 1, 1 }, { 4, 5 } };
+	const char *buffer = "1\nnew\n2\n3\n4\n5\n";
+	const char *shorter = "1\n2\n";
+	const git_blame_hunk *hunk;
+	git_oid first;
+	git_blame *base;
+
+	blame_commit_file(&first, g_repo, "1\n2\n3\n4\n5\n", 0, 1000000000, NULL, 0);
+	blame_ranges(&first, ranges, 2);
+	memset(ranges, 0, sizeof(ranges));
+
+	base = g_blame;
+	cl_git_pass(git_blame_update_from_buffer(&g_blame, base, buffer, strlen(buffer)));
+
+	cl_assert_equal_sz(3, git_blame_hunkcount(g_blame));
+	check_hunk(0, &first, 1, 1);
+
+	/* Line 4 was line 3, which was not blamed. */
+	hunk = git_blame_hunk_byline(g_blame, 4);
+	cl_assert_equal_i(GIT_BLAME_HUNK_UNBLAMED, hunk->status);
+	check_hunk(2, &first, 5, 1);
+	cl_assert_equal_p(NULL, git_blame_hunk_byline(g_blame, 2));
+
+	git_blame_free(g_blame);
+	cl_git_pass(git_blame_update_from_buffer(&g_blame, base, shorter, strlen(shorter)));
+	cl_assert_equal_sz(1, git_blame_hunkcount(g_blame));
+	check_hunk(0, &first, 1, 1);
+
+	git_blame_free(base);
+}
