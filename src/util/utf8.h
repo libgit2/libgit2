@@ -49,4 +49,16 @@ extern size_t git_utf8_char_length(const char *str, size_t str_len);
  */
 extern size_t git_utf8_valid_buf_length(const char *str, size_t str_len);
 
+/**
+ * Returns the number of columns that a string takes on a terminal.
+ *
+ * Combining marks and control characters take none, and East Asian wide
+ * characters take two. Bytes that are not valid UTF-8 take one each.
+ *
+ * @param str string to scan
+ * @param str_len size of the string
+ * @return width of the string in columns
+ */
+extern size_t git_utf8_width(const char *str, size_t str_len);
+
 #endif
