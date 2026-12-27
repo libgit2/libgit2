@@ -2240,6 +2240,7 @@ int git_blame_options_init(git_blame_options *opts, unsigned int version)
 
 static int setup_start_commit(git_blame *blame)
 {
+	git_object *object = NULL;
 	git_oid start_id;
 	int error;
 
@@ -2248,7 +2249,12 @@ static int setup_start_commit(git_blame *blame)
 	else if ((error = git_reference_name_to_id(&start_id, blame->repo, "HEAD")) < 0)
 		return error;
 
-	return git_commit_lookup(&blame->start_commit, blame->repo, &start_id);
+	if ((error = git_object_lookup(&object, blame->repo, &start_id, GIT_OBJECT_ANY)) == 0)
+		error = git_object_peel((git_object **)&blame->start_commit,
+			object, GIT_OBJECT_COMMIT);
+
+	git_object_free(object);
+	return error;
 }
 
 /* `source` is where the uncommitted contents are from. */

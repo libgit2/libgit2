@@ -134,14 +134,14 @@ typedef struct git_blame_options {
 	/**
 	 * The id of the oldest commit to consider; this commit and its
 	 * ancestors are boundaries, where the search stops. The default
-	 * is to search back to the root.
+	 * is to search back to the root. This can be a tag of a commit.
 	 */
 	git_oid oldest_commit;
 
 	/**
 	 * The id of the newest commit to consider. The default is HEAD; in
 	 * that case, `git_blame_file` also blames the uncommitted changes in
-	 * the working directory.
+	 * the working directory. This can be a tag of a commit.
 	 */
 	git_oid newest_commit;
 

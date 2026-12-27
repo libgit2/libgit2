@@ -317,3 +317,41 @@ void test_blame_range__update_line_ranges(void)
 
 	git_blame_free(base);
 }
+
+/* The newest and oldest commits can be tags. */
+void test_blame_range__tagged_commits(void)
+{
+	git_blame_options opts = GIT_BLAME_OPTIONS_INIT;
+	git_oid first, second, third;
+	git_object *commit;
+	git_signature *tagger;
+
+	blame_commit_file(&first, g_repo, "1\n", 0, 1000000000, NULL, 0);
+	blame_commit_file(&second, g_repo, "1\n2\n", 0, 1000000100, &first, 1);
+	blame_commit_file(&third, g_repo, "1\n2\n3\n", 0, 1000000200, &second, 1);
+
+	cl_git_pass(git_signature_new(&tagger, "a", "a@example.com", 1000000300, 0));
+
+	cl_git_pass(git_object_lookup(&commit, g_repo, &second, GIT_OBJECT_COMMIT));
+	cl_git_pass(git_tag_create(&opts.oldest_commit, g_repo, "oldest",
+		commit, tagger, "oldest", false));
+	git_object_free(commit);
+
+	cl_git_pass(git_object_lookup(&commit, g_repo, &third, GIT_OBJECT_COMMIT));
+	cl_git_pass(git_tag_create(&opts.newest_commit, g_repo, "newest",
+		commit, tagger, "newest", false));
+
+	cl_git_pass(git_blame_file(&g_blame, g_repo, "f", &opts));
+	check_line(1, &second, true);
+	check_line(2, &second, true);
+	check_line(3, &third, false);
+
+	/* A tree is not a commit. */
+	git_oid_cpy(&opts.newest_commit, git_commit_tree_id((git_commit *)commit));
+	git_blame_free(g_blame);
+	g_blame = NULL;
+	cl_git_fail(git_blame_file(&g_blame, g_repo, "f", &opts));
+
+	git_signature_free(tagger);
+	git_object_free(commit);
+}
