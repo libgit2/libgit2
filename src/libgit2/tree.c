@@ -526,6 +526,21 @@ static int check_entry(git_repository *repo, const char *filename, const git_oid
 	return 0;
 }
 
+static int write_entry(
+	git_str *buf,
+	const char *filename,
+	size_t filename_len,
+	const git_oid *id,
+	size_t oid_size,
+	unsigned int mode)
+{
+	git_str_printf(buf, "%o ", mode);
+	git_str_put(buf, filename, filename_len + 1);
+	git_str_put(buf, (const char *)id->id, oid_size);
+
+	return git_str_oom(buf) ? -1 : 0;
+}
+
 static int git_treebuilder__write_with_buffer(
 	git_oid *oid,
 	git_treebuilder *bld,
@@ -560,14 +575,9 @@ static int git_treebuilder__write_with_buffer(
 	for (i = 0; i < entries.length && !error; ++i) {
 		entry = git_vector_get(&entries, i);
 
-		git_str_printf(buf, "%o ", entry->attr);
-		git_str_put(buf, entry->filename, entry->filename_len + 1);
-		git_str_put(buf, (char *)entry->oid.id, oid_size);
-
-		if (git_str_oom(buf)) {
-			error = -1;
+		if ((error = write_entry(buf, entry->filename, entry->filename_len,
+				&entry->oid, oid_size, entry->attr)) < 0)
 			goto out;
-		}
 	}
 
 	if ((error = git_repository_odb__weakptr(&odb, bld->repo)) == 0)
@@ -583,14 +593,10 @@ static int append_entry(
 	git_treebuilder *bld,
 	const char *filename,
 	const git_oid *id,
-	git_filemode_t filemode,
-	bool validate)
+	git_filemode_t filemode)
 {
 	git_tree_entry *entry;
 	int error = 0;
-
-	if (validate && ((error = check_entry(bld->repo, filename, id, filemode)) < 0))
-		return error;
 
 	entry = alloc_entry(filename, strlen(filename), id);
 	GIT_ERROR_CHECK_ALLOC(entry);
@@ -606,6 +612,24 @@ static int append_entry(
 	return 0;
 }
 
+static int write_index_entry(
+	git_str *buf,
+	git_repository *repo,
+	const char *filename,
+	const git_oid *id,
+	git_filemode_t mode)
+{
+	size_t len;
+
+	if (check_entry(repo, filename, id, mode) < 0)
+		return -1;
+
+	if ((len = strlen(filename)) > UINT16_MAX)
+		return tree_error("tree entry path too long", NULL);
+
+	return write_entry(buf, filename, len, id, git_oid_size(repo->oid_type), mode);
+}
+
 static int write_tree(
 	git_oid *oid,
 	git_repository *repo,
@@ -614,7 +638,8 @@ static int write_tree(
 	size_t start,
 	git_str *shared_buf)
 {
-	git_treebuilder *bld = NULL;
+	git_odb *odb;
+	size_t offset = shared_buf->size;
 	size_t i, entries = git_index_entrycount(index);
 	int error;
 	size_t dirname_len = strlen(dirname);
@@ -626,13 +651,10 @@ static int write_tree(
 		return (int)find_next_dir(dirname, index, start);
 	}
 
-	if ((error = git_treebuilder_new(&bld, repo, NULL)) < 0 || bld == NULL)
-		return -1;
-
 	/*
-	 * This loop is unfortunate, but necessary. The index doesn't have
-	 * any directories, so we need to handle that manually, and we
-	 * need to keep track of the current position.
+	 * The index is sorted by case-sensitive path. A directory's
+	 * entries are contiguous and sort as if its name ended in '/',
+	 * exactly as in a tree. Emit them in order without a treebuilder.
 	 */
 	for (i = start; i < entries; ++i) {
 		const git_index_entry *entry = git_index_get_byindex(index, i);
@@ -668,44 +690,31 @@ static int write_tree(
 			written = write_tree(&sub_oid, repo, index, subdir, i, shared_buf);
 			if (written < 0) {
 				git__free(subdir);
-				goto on_error;
-			} else {
-				i = written - 1; /* -1 because of the loop increment */
+				return -1;
 			}
 
-			/*
-			 * We need to figure out what we want toinsert
-			 * into this tree. If we're traversing
-			 * deps/zlib/, then we only want to write
-			 * 'zlib' into the tree.
-			 */
+			i = written - 1; /* -1 because of the loop increment */
 			last_comp = strrchr(subdir, '/');
-			if (last_comp) {
-				last_comp++; /* Get rid of the '/' */
-			} else {
-				last_comp = subdir;
-			}
-
-			error = append_entry(bld, last_comp, &sub_oid, S_IFDIR, true);
+			error = write_index_entry(shared_buf, repo,
+				last_comp ? last_comp + 1 : subdir, &sub_oid, GIT_FILEMODE_TREE);
 			git__free(subdir);
-			if (error < 0)
-				goto on_error;
 		} else {
-			error = append_entry(bld, filename, &entry->id, entry->mode, true);
-			if (error < 0)
-				goto on_error;
+			error = write_index_entry(shared_buf, repo,
+				filename, &entry->id, entry->mode);
 		}
+
+		if (error < 0)
+			return -1;
 	}
 
-	if (git_treebuilder__write_with_buffer(oid, bld, shared_buf) < 0)
-		goto on_error;
+	/* Write only this directory, leaving its parent's bytes in place. */
+	if (git_repository_odb__weakptr(&odb, repo) < 0 ||
+	    git_odb_write(oid, odb, shared_buf->ptr + offset,
+		    shared_buf->size - offset, GIT_OBJECT_TREE) < 0)
+		return -1;
 
-	git_treebuilder_free(bld);
+	git_str_truncate(shared_buf, offset);
 	return (int)i;
-
-on_error:
-	git_treebuilder_free(bld);
-	return -1;
 }
 
 int git_tree__write_index(
@@ -787,8 +796,7 @@ int git_treebuilder_new(
 			if (append_entry(
 				bld, entry_src->filename,
 				&entry_src->oid,
-				entry_src->attr,
-				false) < 0)
+				entry_src->attr) < 0)
 				goto on_error;
 		}
 	}
