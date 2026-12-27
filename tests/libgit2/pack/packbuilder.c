@@ -1,6 +1,7 @@
 #include "clar_libgit2.h"
 #include "futils.h"
 #include "pack.h"
+#include "pack-objects.h"
 #include "hash.h"
 #include "iterator.h"
 #include "vector.h"
@@ -288,4 +289,41 @@ void test_pack_packbuilder__keep_file_check(void)
 	assert(!git_disable_pack_keep_file_checks);
 	cl_git_pass(git_libgit2_opts(GIT_OPT_DISABLE_PACK_KEEP_FILE_CHECKS, true));
 	assert(git_disable_pack_keep_file_checks);
+}
+
+static git_allocator orig_allocator;
+
+static void *oom_realloc(void *ptr, size_t size, const char *file, int line)
+{
+	GIT_UNUSED(ptr);
+	GIT_UNUSED(size);
+	GIT_UNUSED(file);
+	GIT_UNUSED(line);
+	return NULL;
+}
+
+void test_pack_packbuilder__insert_oom_preserves_state(void)
+{
+	git_allocator custom;
+	git_oid oid;
+	int error;
+
+	git_revwalk_sorting(_revwalker, GIT_SORT_TIME);
+	cl_git_pass(git_revwalk_push_ref(_revwalker, "HEAD"));
+	cl_git_pass(git_revwalk_next(&oid, _revwalker));
+
+	orig_allocator = git__allocator;
+	custom = orig_allocator;
+	custom.grealloc = oom_realloc;
+
+	git__allocator = custom;
+	error = git_packbuilder_insert(_packbuilder, &oid, NULL);
+	git__allocator = orig_allocator;
+
+	cl_git_fail(error);
+	cl_assert_equal_sz(0, _packbuilder->nr_alloc);
+	cl_assert_equal_p(NULL, _packbuilder->object_list);
+
+	cl_git_pass(git_packbuilder_insert(_packbuilder, &oid, NULL));
+	cl_assert_equal_sz(1, git_packbuilder_object_count(_packbuilder));
 }
