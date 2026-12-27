@@ -397,7 +397,9 @@ typedef uint32_t git_hashmap_iter_t;
 		for (; *iter < h->n_buckets; (*iter)++) { \
 			if (GIT_HASHMAP_IS_EITHER(h->flags, *iter)) \
 				continue; \
-			*key = h->keys[*iter]; \
+			if (key) \
+				*key = h->keys[*iter]; \
+			(*iter)++; \
 			return 0; \
 		} \
 		return GIT_ITEROVER; \
