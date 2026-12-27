@@ -1785,6 +1785,7 @@ static int process_candidate(git_blame *blame, blame_candidate *candidate)
 	size_t first_passed, first_next, i, j, k;
 	ssize_t parent_line;
 	const blame_range *range;
+	bool boundary;
 	int error;
 
 	if ((error = lookup_commit(&commit, blame, &candidate->commit_id)) < 0)
@@ -1792,11 +1793,15 @@ static int process_candidate(git_blame *blame, blame_candidate *candidate)
 
 	parent_count = parent_count_for(blame, commit);
 
-	/* A boundary commit takes everything */
-	if (parent_count == 0 || is_out_of_range(blame, commit)) {
+	boundary = is_out_of_range(blame, commit) ||
+		(parent_count == 0 &&
+		 !(blame->options.flags & GIT_BLAME_ROOT_NOT_BOUNDARY));
+
+	/* A root or boundary commit takes everything */
+	if (parent_count == 0 || boundary) {
 		error = record_results(blame, &candidate->commit_id,
 			candidate->path, candidate->ranges, candidate->range_count,
-			true, NULL);
+			boundary, NULL);
 		goto done;
 	}
 

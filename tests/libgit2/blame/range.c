@@ -98,3 +98,27 @@ void test_blame_range__buffer_with_newest_as_oldest(void)
 	check_line(2, &second, true);
 	check_line(3, &uncommitted, false);
 }
+
+/* A root can still be a boundary if the oldest commit can reach it. */
+void test_blame_range__root_is_not_a_boundary(void)
+{
+	git_blame_options opts = GIT_BLAME_OPTIONS_INIT;
+	git_oid first, second;
+
+	blame_commit_file(&first, g_repo, "1\n", 0, 1000000000, NULL, 0);
+	blame_commit_file(&second, g_repo, "1\n2\n", 0, 1000000100, &first, 1);
+
+	opts.flags = GIT_BLAME_ROOT_NOT_BOUNDARY;
+	git_oid_cpy(&opts.newest_commit, &second);
+	cl_git_pass(git_blame_file(&g_blame, g_repo, "f", &opts));
+
+	check_line(1, &first, false);
+	check_line(2, &second, false);
+
+	git_blame_free(g_blame);
+	git_oid_cpy(&opts.oldest_commit, &first);
+	cl_git_pass(git_blame_file(&g_blame, g_repo, "f", &opts));
+
+	check_line(1, &first, true);
+	check_line(2, &second, false);
+}

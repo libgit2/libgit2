@@ -75,7 +75,14 @@ typedef enum {
 	GIT_BLAME_USE_MAILMAP = (1<<5),
 
 	/** Ignore whitespace differences */
-	GIT_BLAME_IGNORE_WHITESPACE = (1<<6)
+	GIT_BLAME_IGNORE_WHITESPACE = (1<<6),
+
+	/**
+	 * Do not treat root commits as boundaries (like `git blame --root`).
+	 * A root commit is still a boundary if it is `oldest_commit` or one
+	 * of its ancestors.
+	 */
+	GIT_BLAME_ROOT_NOT_BOUNDARY = (1<<7)
 } git_blame_flag_t;
 
 /**
@@ -253,8 +260,9 @@ typedef struct git_blame_hunk {
 	const char *summary;
 
 	/**
-	 * The 1 iff the hunk has been tracked to a boundary commit (the root,
-	 * or `git_blame_options.oldest_commit` or one of its ancestors)
+	 * 1 iff the hunk has been tracked to a boundary commit: a root (unless
+	 * `GIT_BLAME_ROOT_NOT_BOUNDARY` is set), or
+	 * `git_blame_options.oldest_commit` or one of its ancestors.
 	 */
 	char boundary;
 
