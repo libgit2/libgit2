@@ -171,9 +171,14 @@ out:
 # include <xlocale.h>
 #endif
 
+/* macOS only supports escapes like `\b` and `\w` when they're asked for. */
+#ifndef REG_ENHANCED
+# define REG_ENHANCED 0
+#endif
+
 int git_regexp_compile(git_regexp *r, const char *pattern, int flags)
 {
-	int cflags = REG_EXTENDED, error;
+	int cflags = REG_EXTENDED | REG_ENHANCED, error;
 	char errmsg[1024];
 
 	if (flags & GIT_REGEXP_ICASE)
