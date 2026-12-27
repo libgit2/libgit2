@@ -12,6 +12,7 @@
 #include "repository.h"
 
 #include "git2_util.h"
+#include "checksum.h"
 
 #define INFLATE_CHUNK_SIZE (1024 * 64)
 
@@ -269,23 +270,6 @@ static int parse_object_header(
 	return 0;
 }
 
-GIT_INLINE(uint32_t) crc32_buffer(
-	uint32_t crc,
-	const unsigned char *data,
-	size_t len)
-{
-	uInt chunk_len;
-
-	while (len > 0) {
-		chunk_len = (uInt)min(len, INT_MAX);
-		crc = (uint32_t)crc32(crc, data, chunk_len);
-
-		data += chunk_len;
-		len -= chunk_len;
-	}
-
-	return crc;
-}
 
 /* Inflate as much as the given data allows, passing it to the callback. */
 static int parse_data(
@@ -342,7 +326,7 @@ static int parse_data(
 	consumed = len - parser->zstream.in_len;
 
 	parser->current_compressed_size += consumed;
-	parser->current_compressed_crc = crc32_buffer(
+	parser->current_compressed_crc = git__crc32_update(
 		parser->current_compressed_crc, data, consumed);
 
 	*out = consumed;

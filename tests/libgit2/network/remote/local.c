@@ -22,7 +22,9 @@ static int push_transfer_progress_cb(unsigned int current, unsigned int total, s
 	GIT_UNUSED(total);
 	GIT_UNUSED(payload);
 
-	cl_assert(bytes == 0);
+	/* The size of the packfile that we have written; this is a small repo. */
+	cl_assert(bytes > 0);
+	cl_assert(bytes < 1024 * 1024);
 
 	return 0;
 }

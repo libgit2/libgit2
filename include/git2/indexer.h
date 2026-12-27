@@ -142,10 +142,14 @@ GIT_EXTERN(int) git_indexer_new(
 /**
  * Add data to the indexer
  *
+ * Initialize `stats` to zero before the first call. If you count the bytes
+ * that you receive in its `received_bytes`, then that is reported when it's
+ * larger than the size of the packfile data.
+ *
  * @param idx the indexer
  * @param data the data to add
  * @param size the size of the data in bytes
- * @param stats stat storage
+ * @param stats stat storage, or NULL
  * @return 0 or an error code.
  */
 GIT_EXTERN(int) git_indexer_append(git_indexer *idx, const void *data, size_t size, git_indexer_progress *stats);
