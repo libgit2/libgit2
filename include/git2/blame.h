@@ -85,10 +85,11 @@ typedef enum {
 	GIT_BLAME_ROOT_NOT_BOUNDARY = (1<<7),
 
 	/**
-	 * Do not filter the contents given to `git_blame_file_from_buffer`. By
-	 * default, they are filtered as if the file were being added to the
-	 * repository, converting line endings for example. A blame made by
-	 * `git_blame_update_from_buffer` uses the setting of its `base`.
+	 * Do not filter the contents given to `git_blame_file_from_buffer` or
+	 * `git_blame_file_from_disk`. By default, they are filtered as if the
+	 * file were being added to the repository, converting line endings for
+	 * example. A blame made by `git_blame_update_from_buffer` uses the
+	 * setting of its `base`.
 	 */
 	GIT_BLAME_DISABLE_FILTERS = (1<<8)
 } git_blame_flag_t;
@@ -465,6 +466,32 @@ GIT_EXTERN(int) git_blame_file_from_buffer(
 	const char *path,
 	const char *contents,
 	size_t contents_len,
+	git_blame_options *options);
+
+/**
+ * Get the blame for a single file in the repository, using the contents of
+ * a file on disk as the uncommitted changes of the file. The file on disk
+ * can be anywhere; it does not need to be in the working directory.
+ *
+ * The contents are filtered and described in the same way as in
+ * `git_blame_file_from_buffer`. If there is no `contents_source` in the
+ * options, then it is `disk_path`.
+ *
+ * @see git_blame_file_from_buffer
+ *
+ * @param[out] out pointer that will receive the blame object
+ * @param repo repository whose history is to be walked
+ * @param path path to file to consider, in the repository
+ * @param disk_path path on disk of the file to read the contents from; a
+ *                  relative path is from the current directory
+ * @param options options for the blame operation or NULL
+ * @return 0 on success, or an error code
+ */
+GIT_EXTERN(int) git_blame_file_from_disk(
+	git_blame **out,
+	git_repository *repo,
+	const char *path,
+	const char *disk_path,
 	git_blame_options *options);
 
 /**

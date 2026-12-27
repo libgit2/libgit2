@@ -789,3 +789,57 @@ void test_blame_contents__filter_updated_contents(void)
 		check_uncommitted(1, 2, &base, "f");
 	}
 }
+
+void test_blame_contents__from_disk(void)
+{
+	git_blame_options opts = GIT_BLAME_OPTIONS_INIT;
+	const git_blame_hunk *hunk;
+	git_oid base;
+
+	commit_checkout(&base, "one\ntwo\n");
+	cl_git_mkfile("blame_contents/.gitattributes", "f text\n");
+	cl_git_mkfile("blame_contents_disk", CRLF_LINES "new\r\n");
+
+	cl_git_pass(git_blame_file_from_disk(&g_blame, g_repo, "f",
+		"blame_contents_disk", NULL));
+	check_lines(1, 2, &base, "f", 1);
+	check_uncommitted(3, 3, &base, "f");
+
+	hunk = git_blame_hunk_byline(g_blame, 3);
+	cl_assert_equal_s("External file (--contents)", hunk->final_signature->name);
+	cl_assert_equal_s("Version of f from blame_contents_disk", hunk->summary);
+	git_blame_free(g_blame);
+	g_blame = NULL;
+
+	opts.contents_source = "a name";
+	cl_git_pass(git_blame_file_from_disk(&g_blame, g_repo, "f",
+		"blame_contents_disk", &opts));
+	hunk = git_blame_hunk_byline(g_blame, 3);
+	cl_assert_equal_s("Version of f from a name", hunk->summary);
+	git_blame_free(g_blame);
+	g_blame = NULL;
+
+	opts.flags = GIT_BLAME_DISABLE_FILTERS;
+	cl_git_pass(git_blame_file_from_disk(&g_blame, g_repo, "f",
+		"blame_contents_disk", &opts));
+	check_uncommitted(1, 3, &base, "f");
+
+	cl_must_pass(p_unlink("blame_contents_disk"));
+}
+
+void test_blame_contents__from_empty_or_missing_disk_file(void)
+{
+	git_oid base;
+
+	commit_checkout(&base, "one\ntwo\n");
+	cl_git_mkfile("blame_contents/empty", "");
+
+	cl_git_pass(git_blame_file_from_disk(&g_blame, g_repo, "f",
+		"blame_contents/empty", NULL));
+	cl_assert_equal_sz(0, git_blame_linecount(g_blame));
+	git_blame_free(g_blame);
+	g_blame = NULL;
+
+	cl_git_fail_with(GIT_ENOTFOUND, git_blame_file_from_disk(&g_blame,
+		g_repo, "f", "blame_contents/missing", NULL));
+}

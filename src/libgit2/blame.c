@@ -2700,6 +2700,39 @@ int git_blame_file_from_buffer(
 	return blame_file(out, repo, path, buffer, buffer_len, 0, options, true);
 }
 
+int git_blame_file_from_disk(
+	git_blame **out,
+	git_repository *repo,
+	const char *path,
+	const char *disk_path,
+	git_blame_options *options)
+{
+	git_blame_options opts = GIT_BLAME_OPTIONS_INIT;
+	git_str contents = GIT_STR_INIT;
+	int error;
+
+	GIT_ASSERT_ARG(out);
+	GIT_ASSERT_ARG(repo);
+	GIT_ASSERT_ARG(path);
+	GIT_ASSERT_ARG(disk_path);
+
+	GIT_ERROR_CHECK_VERSION(
+		options, GIT_BLAME_OPTIONS_VERSION, "git_blame_options");
+
+	if (options)
+		memcpy(&opts, options, sizeof(git_blame_options));
+
+	if (!opts.contents_source)
+		opts.contents_source = disk_path;
+
+	if ((error = git_futils_readbuffer(&contents, disk_path)) == 0)
+		error = blame_file(out, repo, path, contents.ptr, contents.size,
+			0, &opts, true);
+
+	git_str_dispose(&contents);
+	return error;
+}
+
 /*
  * Blame a buffer using the results in `base`, instead of walking the
  * history again: one diff finds the lines that `base` already blamed.
