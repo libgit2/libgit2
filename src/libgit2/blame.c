@@ -2642,7 +2642,9 @@ static int blame_workdir(
 	git_filemode_t file_mode;
 	int error;
 
-	if ((error = git_reader_for_workdir(&reader, repo, false)) < 0 ||
+	/* The contents aren't written, so `core.safecrlf` doesn't apply. */
+	if ((error = git_reader_for_workdir(&reader, repo, false,
+			GIT_FILTER_ALLOW_UNSAFE)) < 0 ||
 	    (error = git_reader_read(&contents, NULL, &file_mode, reader, path)) < 0)
 		goto done;
 

@@ -843,3 +843,17 @@ void test_blame_contents__from_empty_or_missing_disk_file(void)
 	cl_git_fail_with(GIT_ENOTFOUND, git_blame_file_from_disk(&g_blame,
 		g_repo, "f", "blame_contents/missing", NULL));
 }
+
+void test_blame_contents__workdir_with_safecrlf(void)
+{
+	git_oid base;
+
+	commit_checkout(&base, "one\ntwo\n");
+	cl_repo_set_bool(g_repo, "core.autocrlf", true);
+	cl_repo_set_bool(g_repo, "core.safecrlf", true);
+	cl_git_mkfile("blame_contents/f", "one\r\ntwo\nnew\n");
+
+	cl_git_pass(blame_workdir("f", 0));
+	check_lines(1, 2, &base, "f", 1);
+	check_uncommitted(3, 3, &base, "f");
+}

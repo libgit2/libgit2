@@ -955,7 +955,8 @@ void test_apply_symlinks__workdir_reader_rejects_symlink_parent(void)
 	cl_git_mkfile(OUTSIDE_PATH "/secret.txt", "hunter2\n");
 	cl_must_pass(p_symlink("../" OUTSIDE_PATH, REPO_PATH "/ext"));
 
-	cl_git_pass(git_reader_for_workdir(&reader, repo, false));
+	cl_git_pass(git_reader_for_workdir(&reader, repo, false,
+		GIT_FILTER_DEFAULT));
 	cl_git_fail_with(GIT_EINVALID, git_reader_read(&buf, &id, &mode,
 		reader, "ext/secret.txt"));
 	cl_assert_equal_sz(0, buf.size);

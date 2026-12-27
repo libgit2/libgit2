@@ -1150,13 +1150,15 @@ int git_apply(
 	 */
 	switch (location) {
 	case GIT_APPLY_LOCATION_BOTH:
-		error = git_reader_for_workdir(&pre_reader, repo, true);
+		error = git_reader_for_workdir(&pre_reader, repo, true,
+			GIT_FILTER_DEFAULT);
 		break;
 	case GIT_APPLY_LOCATION_INDEX:
 		error = git_reader_for_index(&pre_reader, repo, NULL);
 		break;
 	case GIT_APPLY_LOCATION_WORKDIR:
-		error = git_reader_for_workdir(&pre_reader, repo, false);
+		error = git_reader_for_workdir(&pre_reader, repo, false,
+			GIT_FILTER_DEFAULT);
 		break;
 	default:
 		GIT_ASSERT(false);
