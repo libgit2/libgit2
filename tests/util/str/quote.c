@@ -19,6 +19,8 @@ void test_str_quote__quote_succeeds(void)
 	expect_quote_pass("foo", "foo");
 	expect_quote_pass("foo/bar/baz.c", "foo/bar/baz.c");
 	expect_quote_pass("foo bar", "foo bar");
+	expect_quote_pass("!foo", "!foo");
+	expect_quote_pass("\"!foo\\tbar\"", "!foo\tbar");
 	expect_quote_pass("\"\\\"leading quote\"", "\"leading quote");
 	expect_quote_pass("\"slash\\\\y\"", "slash\\y");
 	expect_quote_pass("\"foo\\r\\nbar\"", "foo\r\nbar");
