@@ -1,4 +1,5 @@
 #include "clar_libgit2.h"
+#include "alloc.h"
 #include "patch.h"
 #include "patch_parse.h"
 
@@ -262,4 +263,67 @@ void test_patch_parse__issue_6778_added_empty_file_multiple(void)
 	cl_assert_equal_i(0, (int)git_patch_num_hunks(patch));
 
 	git_patch_free(patch);
+}
+
+static git_allocator orig_allocator;
+static size_t fail_alloc_at;
+static size_t alloc_calls;
+static size_t live_allocs;
+
+static void *fail_nth_malloc(size_t n, const char *file, int line)
+{
+	void *ptr;
+
+	alloc_calls++;
+	if (alloc_calls == fail_alloc_at)
+		return NULL;
+
+	ptr = orig_allocator.gmalloc(n, file, line);
+	if (ptr)
+		live_allocs++;
+	return ptr;
+}
+
+static void *fail_nth_realloc(void *ptr, size_t size, const char *file, int line)
+{
+	return orig_allocator.grealloc(ptr, size, file, line);
+}
+
+static void fail_nth_free(void *ptr)
+{
+	if (ptr)
+		live_allocs--;
+	orig_allocator.gfree(ptr);
+}
+
+void test_patch_parse__delta_alloc_failure_no_leak(void)
+{
+	git_patch_parse_ctx *ctx;
+	git_patch *patch = NULL;
+	git_allocator custom = {
+		fail_nth_malloc,
+		fail_nth_realloc,
+		fail_nth_free
+	};
+	int error;
+
+	orig_allocator = git__allocator;
+	fail_alloc_at = 3;
+	alloc_calls = 0;
+	live_allocs = 0;
+	git__allocator = custom;
+
+	ctx = git_patch_parse_ctx_init(
+		PATCH_ORIGINAL_TO_CHANGE_MIDDLE,
+		strlen(PATCH_ORIGINAL_TO_CHANGE_MIDDLE),
+		NULL);
+	error = ctx ? git_patch_parse(&patch, ctx) : -1;
+	git_patch_parse_ctx_free(ctx);
+
+	git__allocator = orig_allocator;
+
+	cl_assert(ctx != NULL);
+	cl_git_fail(error);
+	cl_assert_equal_p(NULL, patch);
+	cl_assert_equal_sz((size_t)0, live_allocs);
 }
