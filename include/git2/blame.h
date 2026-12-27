@@ -189,6 +189,16 @@ typedef struct git_blame_options {
 
 	/** The number of `ranges`. */
 	size_t ranges_len;
+
+	/**
+	 * The ids of the oldest commits to consider, when there are several;
+	 * each is like `oldest_commit`. It is an error to use this with
+	 * `oldest_commit`.
+	 */
+	const git_oid *oldest_commits;
+
+	/** The number of `oldest_commits`. */
+	size_t oldest_commits_len;
 } git_blame_options;
 
 /** Current version for the `git_blame_options` structure */

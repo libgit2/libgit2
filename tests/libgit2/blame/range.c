@@ -355,3 +355,54 @@ void test_blame_range__tagged_commits(void)
 	git_signature_free(tagger);
 	git_object_free(commit);
 }
+
+/*
+ * A and B are branches from R, and M merges them. Everything that either
+ * of the oldest commits can reach is a boundary.
+ */
+void test_blame_range__several_oldest_commits(void)
+{
+	git_blame_options opts = GIT_BLAME_OPTIONS_INIT;
+	const char *buffer = "new\n1\na\nb\nm\n";
+	git_oid r, a, b, m, parents[2], oldest[2];
+	git_blame *update;
+
+	blame_commit_file(&r, g_repo, "1\n", 0, 1000000000, NULL, 0);
+	blame_commit_file(&a, g_repo, "1\na\n", 0, 1000000100, &r, 1);
+	blame_commit_file(&b, g_repo, "1\nb\n", 0, 1000000200, &r, 1);
+
+	git_oid_cpy(&parents[0], &a);
+	git_oid_cpy(&parents[1], &b);
+	blame_commit_file(&m, g_repo, "1\na\nb\nm\n", 0, 1000000300, parents, 2);
+
+	git_oid_cpy(&oldest[0], &a);
+	git_oid_cpy(&oldest[1], &b);
+
+	opts.flags = GIT_BLAME_TRACK_COPIES_SAME_FILE;
+	git_oid_cpy(&opts.newest_commit, &m);
+	opts.oldest_commits = oldest;
+	opts.oldest_commits_len = 1;
+	cl_git_pass(git_blame_file(&g_blame, g_repo, "f", &opts));
+	check_line(2, &a, true);
+	check_line(3, &b, false);
+
+	git_blame_free(g_blame);
+	opts.oldest_commits_len = 2;
+	cl_git_pass(git_blame_file(&g_blame, g_repo, "f", &opts));
+	check_line(2, &a, true);
+	check_line(3, &b, true);
+	check_line(4, &m, false);
+
+	/* An update that blames again doesn't need the caller's ids. */
+	memset(oldest, 0, sizeof(oldest));
+	cl_git_pass(git_blame_update_from_buffer(&update, g_blame,
+		buffer, strlen(buffer)));
+	git_blame_free(g_blame);
+	g_blame = update;
+	check_line(3, &a, true);
+	check_line(4, &b, true);
+	check_line(5, &m, false);
+
+	git_oid_cpy(&opts.oldest_commit, &a);
+	cl_git_fail_with(GIT_EINVALID, git_blame_file(&update, g_repo, "f", &opts));
+}

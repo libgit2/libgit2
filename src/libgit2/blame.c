@@ -1878,10 +1878,16 @@ static size_t parent_count_for(git_blame *blame, const git_commit *commit)
 		min(count, 1) : count;
 }
 
+static bool has_oldest_commit(git_blame *blame)
+{
+	return blame->options.oldest_commits_len > 0 ||
+		!git_oid_is_zero(&blame->options.oldest_commit);
+}
+
 /* The oldest commit and its ancestors are boundaries, as in git. */
 static bool is_out_of_range(git_blame *blame, const git_commit *commit)
 {
-	if (git_oid_is_zero(&blame->options.oldest_commit) ||
+	if (!has_oldest_commit(blame) ||
 	    commit == blame->fake_commit)
 		return false;
 
@@ -2501,13 +2507,22 @@ static int setup_commit_range(git_blame *blame)
 	size_t i;
 	int error;
 
-	if (git_oid_is_zero(&blame->options.oldest_commit))
+	if (!has_oldest_commit(blame))
 		return 0;
 
 	if ((error = git_revwalk_new(&walk, blame->repo)) < 0 ||
-	    (error = git_revwalk_push(walk, git_commit_id(blame->start_commit))) < 0 ||
+	    (error = git_revwalk_push(walk, git_commit_id(blame->start_commit))) < 0)
+		goto done;
+
+	if (!git_oid_is_zero(&blame->options.oldest_commit) &&
 	    (error = git_revwalk_hide(walk, &blame->options.oldest_commit)) < 0)
 		goto done;
+
+	for (i = 0; i < blame->options.oldest_commits_len; i++) {
+		if ((error = git_revwalk_hide(walk,
+				&blame->options.oldest_commits[i])) < 0)
+			goto done;
+	}
 
 	/* The other commits in an unfinished merge */
 	for (i = 1; i < blame->uncommitted_parent_count; i++) {
@@ -2539,6 +2554,26 @@ static int setup_commit_range(git_blame *blame)
 done:
 	git_revwalk_free(walk);
 	return error;
+}
+
+/* Copy the caller's `oldest_commits`, which an update may need later. */
+static int setup_oldest_commits(git_blame *blame)
+{
+	git_oid *ids;
+	size_t len;
+
+	if (!blame->options.oldest_commits_len)
+		return 0;
+
+	GIT_ERROR_CHECK_ALLOC_MULTIPLY(&len,
+		blame->options.oldest_commits_len, sizeof(git_oid));
+
+	ids = git_pool_malloc(&blame->path_pool, len);
+	GIT_ERROR_CHECK_ALLOC(ids);
+
+	memcpy(ids, blame->options.oldest_commits, len);
+	blame->options.oldest_commits = ids;
+	return 0;
 }
 
 /* Mark the lines from `first` until `last`, which are outside the ranges. */
@@ -2595,12 +2630,22 @@ static int blame_file_with_base(
 			given_opts, GIT_BLAME_OPTIONS_VERSION, "git_blame_options");
 		memcpy(&opts, given_opts, sizeof(git_blame_options));
 		GIT_ASSERT_ARG(opts.ranges || !opts.ranges_len);
+		GIT_ASSERT_ARG(opts.oldest_commits || !opts.oldest_commits_len);
+	}
+
+	if (opts.oldest_commits_len && !git_oid_is_zero(&opts.oldest_commit)) {
+		git_error_set(GIT_ERROR_INVALID,
+			"blame options have both an oldest commit and a list of them");
+		return GIT_EINVALID;
 	}
 
 	blame = blame_alloc(repo, opts, path);
 	GIT_ERROR_CHECK_ALLOC(blame);
 
 	blame->describe_uncommitted = describe_uncommitted;
+
+	if ((error = setup_oldest_commits(blame)) < 0)
+		goto done;
 
 	if (opts.flags & GIT_BLAME_USE_MAILMAP &&
 	    (error = git_mailmap_from_repository(&blame->mailmap, repo)) < 0)
@@ -2760,7 +2805,6 @@ static int blame_update(
 	const blame_line_result *base_result;
 	const char *base_path = NULL, *path = NULL;
 	const char *base_previous_path = NULL, *previous_path = NULL;
-	const git_blame_line_range *range;
 	size_t i;
 	int error;
 
@@ -2777,10 +2821,11 @@ static int blame_update(
 
 	blame->describe_uncommitted = describe_uncommitted;
 
-	git_array_foreach(base->line_ranges, i, range) {
-		if ((error = add_line_range(blame, range->start, range->end)) < 0)
-			goto done;
-	}
+	if ((error = setup_oldest_commits(blame)) < 0)
+		goto done;
+
+	if ((error = copy_line_ranges(blame, base)) < 0)
+		goto done;
 
 	git_oid_cpy(&blame->previous_commit_id, &base->previous_commit_id);
 
