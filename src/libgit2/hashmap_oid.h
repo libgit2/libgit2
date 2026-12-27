@@ -16,6 +16,17 @@ GIT_INLINE(uint32_t) git_hashmap_oid_hashcode(const git_oid *oid)
 	return hash;
 }
 
+#define GIT_HASHSET_OID_STRUCT(name) \
+	GIT_HASHSET_STRUCT(name, const git_oid *)
+#define GIT_HASHSET_OID_PROTOTYPES(name) \
+	GIT_HASHSET_PROTOTYPES(name, const git_oid *)
+#define GIT_HASHSET_OID_FUNCTIONS(name, scope) \
+	GIT_HASHSET_FUNCTIONS(name, scope, const git_oid *, git_hashmap_oid_hashcode, git_oid_equal)
+
+#define GIT_HASHSET_OID_SETUP(name) \
+	GIT_HASHSET_OID_STRUCT(name) \
+	GIT_HASHSET_OID_FUNCTIONS(name, GIT_HASHMAP_INLINE)
+
 #define GIT_HASHMAP_OID_STRUCT(name, val_t) \
 	GIT_HASHMAP_STRUCT(name, const git_oid *, val_t)
 #define GIT_HASHMAP_OID_PROTOTYPES(name, val_t) \
