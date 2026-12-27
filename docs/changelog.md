@@ -1,3 +1,11 @@
+Unreleased
+----------
+
+### New features
+
+* remote: add `git_remote_set_head` to set the local
+  `refs/remotes/<name>/HEAD` after fetching a named remote
+
 v2.0.0
 ------
 

@@ -1279,6 +1279,25 @@ GIT_EXTERN(int) git_remote_delete(git_repository *repo, const char *name);
  */
 GIT_EXTERN(int) git_remote_default_branch(git_buf *out, git_remote *remote);
 
+/**
+ * Set the local symbolic reference `refs/remotes/<name>/HEAD`.
+ *
+ * The branch is mapped through the remote's active fetch refspecs.
+ * Its local target must already exist as a direct reference. To use
+ * the advertised default branch, pass NULL after connecting or fetching
+ * with this remote, as for `git_remote_default_branch`.
+ *
+ * This function does not connect, fetch or modify the remote repository.
+ *
+ * @param remote a named remote belonging to a repository
+ * @param branch the short branch name (e.g. "main"), or NULL to use
+ *        the remote's default branch
+ * @return 0 on success, GIT_ENOTFOUND if the default branch or local
+ *         target cannot be found, GIT_EINVALIDSPEC for an invalid branch
+ *         name, mapping or symbolic target, or another error code
+ */
+GIT_EXTERN(int) git_remote_set_head(git_remote *remote, const char *branch);
+
 /** @} */
 GIT_END_DECL
 
