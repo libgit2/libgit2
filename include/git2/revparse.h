@@ -8,6 +8,7 @@
 #define INCLUDE_git_revparse_h__
 
 #include "common.h"
+#include "oidarray.h"
 #include "types.h"
 
 /**
@@ -108,6 +109,56 @@ GIT_EXTERN(int) git_revparse(
 	git_revspec *revspec,
 	git_repository *repo,
 	const char *spec);
+
+/**
+ * The commits named by a list of revisions: output of a `git_revparse_many`
+ * operation. Release it with `git_revision_range_dispose`.
+ */
+typedef struct {
+	/**
+	 * The commits to start from, in the order that they were given. A
+	 * commit that was given more than once is repeated.
+	 */
+	git_oidarray include;
+
+	/** The commits to stop at; their ancestors are excluded, too. */
+	git_oidarray exclude;
+} git_revision_range;
+
+/**
+ * Parse a list of revisions into the commits to include and exclude, like
+ * the arguments to `git log`. Each revision is one of:
+ *
+ * - `A`, which includes a commit
+ * - `^A`, which excludes a commit
+ * - `A..B`, which excludes `A` and includes `B`
+ * - `A...B`, which includes both, and excludes their merge bases
+ *
+ * Tags are resolved to the commits that they point to. A commit that is
+ * both included and excluded is only in `exclude`.
+ *
+ * @see git_revparse
+ *
+ * @param[out] out the commits to include and exclude
+ * @param repo the repository to search in
+ * @param specs the revisions to parse
+ * @param specs_len the number of revisions
+ * @return 0 on success, GIT_EINVALIDSPEC, GIT_ENOTFOUND, GIT_EAMBIGUOUS or
+ *         an error code
+ */
+GIT_EXTERN(int) git_revparse_many(
+	git_revision_range *out,
+	git_repository *repo,
+	const char **specs,
+	size_t specs_len);
+
+/**
+ * Free the commit ids in a revision range. This does not free the
+ * `git_revision_range` itself.
+ *
+ * @param range the revision range to dispose
+ */
+GIT_EXTERN(void) git_revision_range_dispose(git_revision_range *range);
 
 /** @} */
 GIT_END_DECL
