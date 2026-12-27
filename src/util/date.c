@@ -905,3 +905,35 @@ int git_date_rfc2822_fmt(git_str *out, git_time_t time, int offset)
 		offset < 0 ? '-' : '+', abs(offset / 60), abs(offset % 60));
 }
 
+int git_date_iso8601_fmt(git_str *out, git_time_t time, int offset)
+{
+	time_t local_time;
+	struct tm local;
+
+	GIT_ASSERT_ARG(out);
+
+	local_time = (time_t)(time + offset * 60);
+
+	if (p_gmtime_r(&local_time, &local) == NULL) {
+		git_error_set(GIT_ERROR_INVALID, "invalid date");
+		return -1;
+	}
+
+	if (git_str_printf(out, "%04d-%02d-%02d %02d:%02d:%02d ",
+			local.tm_year + 1900, local.tm_mon + 1, local.tm_mday,
+			local.tm_hour, local.tm_min, local.tm_sec) < 0)
+		return -1;
+
+	return git_date_offset_fmt(out, offset, '+');
+}
+
+int git_date_offset_fmt(git_str *out, int offset, char sign)
+{
+	int minutes = offset < 0 ? -offset : offset;
+	bool negative = offset < 0 || (offset == 0 && sign == '-');
+
+	GIT_ASSERT_ARG(out);
+
+	return git_str_printf(out, "%c%02d%02d",
+		negative ? '-' : '+', minutes / 60, minutes % 60);
+}
