@@ -145,38 +145,40 @@ static int cache_add(
 		off64_t offset)
 {
 	git_pack_cache_entry *entry;
-	int exists;
+	int error = -1;
 
 	if (base->len > GIT_PACK_CACHE_SIZE_LIMIT)
 		return -1;
 
-	entry = new_cache_object(base);
-	if (entry) {
-		if (git_mutex_lock(&cache->lock) < 0) {
-			git_error_set(GIT_ERROR_OS, "failed to lock cache");
-			git__free(entry);
-			return -1;
-		}
-		/* Add it to the cache if nobody else has */
-		exists = git_pack_offsetmap_contains(&cache->entries, offset);
-		if (!exists) {
-			while (cache->memory_used + base->len > cache->memory_limit)
-				free_lowest_entry(cache);
+	if ((entry = new_cache_object(base)) == NULL)
+		return -1;
 
-			git_pack_offsetmap_put(&cache->entries, offset, entry);
-			cache->memory_used += entry->raw.len;
-
-			*cached_out = entry;
-		}
-		git_mutex_unlock(&cache->lock);
-		/* Somebody beat us to adding it into the cache */
-		if (exists) {
-			git__free(entry);
-			return -1;
-		}
+	if (git_mutex_lock(&cache->lock) < 0) {
+		git_error_set(GIT_ERROR_OS, "failed to lock cache");
+		git__free(entry);
+		return -1;
 	}
 
-	return 0;
+	/* Add it to the cache if nobody else has */
+	if (!git_pack_offsetmap_contains(&cache->entries, offset)) {
+		while (cache->memory_used + base->len > cache->memory_limit)
+			free_lowest_entry(cache);
+
+		error = git_pack_offsetmap_put(&cache->entries, offset, entry);
+	}
+
+	if (error == 0) {
+		cache->memory_used += entry->raw.len;
+		*cached_out = entry;
+	}
+
+	git_mutex_unlock(&cache->lock);
+
+	/* The caller keeps the data when it was not added */
+	if (error < 0)
+		git__free(entry);
+
+	return error;
 }
 
 /***********************************************************
@@ -781,8 +783,9 @@ int git_packfile_unpack(
 		git_mwindow_close(&w_curs);
 
 		if (error < 0) {
-			/* We have transferred ownership of the data to the cache. */
-			obj->data = NULL;
+			/* The cache owns the data, unless it was not added. */
+			if (!free_base)
+				obj->data = NULL;
 			break;
 		}
 
