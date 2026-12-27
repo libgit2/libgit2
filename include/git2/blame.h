@@ -246,8 +246,9 @@ typedef struct git_blame_hunk {
 	 */
 	git_signature *orig_committer;
 
-	/*
-	 * The summary of the commit.
+	/**
+	 * The first line of the commit message that is not blank, or the
+	 * commit's id in parentheses if there is none.
 	 */
 	const char *summary;
 

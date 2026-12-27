@@ -2001,13 +2001,35 @@ static bool is_same_hunk(
 		  strcmp(previous->path, result->path) == 0));
 }
 
+/*
+ * Like core git's blame, the summary is the first line of the message that
+ * is not blank. Unlike `git_commit_summary`, it does not join the lines of
+ * the first paragraph.
+ */
+static const char *commit_summary(git_blame *blame, const git_commit *commit)
+{
+	const char *line = git_commit_message_raw(commit), *pos;
+	char id[GIT_OID_MAX_HEXSIZE + 3];
+
+	for (pos = line; git__isspace(*pos); pos++) {
+		if (*pos == '\n')
+			line = pos + 1;
+	}
+
+	if (!*pos) {
+		p_snprintf(id, sizeof(id), "(%s)", git_oid_tostr_s(git_commit_id(commit)));
+		return git_pool_strdup(&blame->path_pool, id);
+	}
+
+	return git_pool_strndup(&blame->path_pool, line, strcspn(line, "\n"));
+}
+
 static int collect_hunks(git_blame *blame)
 {
 	size_t first, last, i, run;
 	git_commit *commit;
 	git_blame_hunk *hunk;
 	blame_line_result *result;
-	const char *summary;
 	int error = 0;
 
 	first = blame->options.min_line > 0 ?
@@ -2064,12 +2086,10 @@ static int collect_hunks(git_blame *blame)
 		hunk->orig_signature = hunk->final_signature;
 		hunk->orig_committer = hunk->final_committer;
 
-		summary = git_commit_summary(commit);
-
-		if (summary)
-			hunk->summary = git_pool_strdup(&blame->path_pool, summary);
-
+		hunk->summary = commit_summary(blame, commit);
 		git_commit_free(commit);
+
+		GIT_ERROR_CHECK_ALLOC(hunk->summary);
 	}
 
 	return 0;
