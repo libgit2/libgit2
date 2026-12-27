@@ -193,6 +193,10 @@ GIT_EXTERN(const char *) git_indexer_name(const git_indexer *idx);
 /**
  * Free the indexer and its resources
  *
+ * This can be called before the packfile is complete, to abandon it. Any
+ * background work is stopped before this returns, and the temporary
+ * packfile is removed.
+ *
  * @param idx the indexer to free
  */
 GIT_EXTERN(void) git_indexer_free(git_indexer *idx);

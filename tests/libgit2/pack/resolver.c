@@ -241,12 +241,43 @@ static git_indexer *create_indexer(git_odb *base_odb, git_indexer_options *opts)
 	return indexer;
 }
 
+/* Provide the pack in chunks, as if we were downloading it. */
+static int stream_pack(git_indexer *indexer, git_indexer_progress *stats)
+{
+	size_t position, len;
+	int error = 0;
+
+	for (position = 0; !error && position < pack.size; position += len) {
+		len = min(4096, pack.size - position);
+		error = git_indexer_append(indexer, pack.ptr + position, len, stats);
+	}
+
+	return error;
+}
+
+static void index_stream(git_odb *base_odb, size_t memory_limit, size_t delay)
+{
+	git_indexer *indexer = create_indexer(base_odb, NULL);
+	git_indexer_progress stats = {0};
+
+	git_indexer__set_limits(indexer, 8, memory_limit, delay);
+
+	cl_git_pass(stream_pack(indexer, &stats));
+	cl_assert_equal_i(entry_count, stats.received_objects);
+	cl_git_pass(git_indexer_commit(indexer, &stats));
+
+	cl_assert_equal_i(entry_count, stats.indexed_objects);
+	cl_assert_equal_i(stats.total_deltas, stats.indexed_deltas);
+
+	git_indexer_free(indexer);
+}
+
 static void index_pack(git_odb *base_odb, unsigned int threads, size_t memory_limit)
 {
 	git_indexer *indexer = create_indexer(base_odb, NULL);
 	git_indexer_progress stats = {0};
 
-	git_indexer__set_limits(indexer, threads, memory_limit);
+	git_indexer__set_limits(indexer, threads, memory_limit, 0);
 
 	cl_git_pass(git_indexer_append(indexer, pack.ptr, pack.size, &stats));
 	cl_git_pass(git_indexer_commit(indexer, &stats));
@@ -339,6 +370,128 @@ void test_pack_resolver__many_threads_with_memory_limit(void)
 	create_forest();
 	index_pack(NULL, 8, 1);
 	assert_objects_readable();
+}
+
+static int cancel_when_resolving(const git_indexer_progress *stats, void *payload)
+{
+	GIT_UNUSED(payload);
+	return (stats->indexed_objects > 10) ? 42 : 0;
+}
+
+/* With such a short delay, many bases are resolved before we see their deltas */
+void test_pack_resolver__stream(void)
+{
+	create_forest();
+	index_stream(NULL, 0, 1);
+	assert_objects_readable();
+}
+
+void test_pack_resolver__stream_with_memory_limit(void)
+{
+	create_forest();
+	index_stream(NULL, 1, 1);
+	assert_objects_readable();
+}
+
+void test_pack_resolver__stream_with_delay(void)
+{
+	create_forest();
+	index_stream(NULL, 0, 32 * 1024);
+	assert_objects_readable();
+}
+
+void test_pack_resolver__stream_thin_pack(void)
+{
+	git_str base = GIT_STR_INIT;
+	git_oid base_id;
+	size_t delta, i;
+
+	create_base_odb();
+
+	append_random(&base, CONTENT_LEN);
+	cl_git_pass(git_odb_write(&base_id, odb, base.ptr, base.size, GIT_OBJECT_BLOB));
+
+	for (i = 0; i < 300; i++) {
+		delta = append_ref_delta(&base_id, &base);
+		append_offset_delta(delta);
+		append_random_blob(CONTENT_LEN);
+	}
+
+	finish_pack();
+	index_stream(odb, 0, 1);
+
+	add_object(&base, GIT_OBJECT_BLOB);
+	assert_objects_readable();
+}
+
+/* The error may be found while adding data, or it may be when committing. */
+void test_pack_resolver__stream_with_invalid_delta(void)
+{
+	git_str delta = GIT_STR_INIT;
+	git_indexer *indexer;
+	size_t i;
+	unsigned char offset;
+
+	append_object("hello", 5, GIT_OBJECT_BLOB);
+	append_varint(&delta, 1);
+	append_varint(&delta, 1);
+	offset = (unsigned char)(pack.size - objects.ptr[0].position);
+	append_entry(GIT_PACKFILE_OFS_DELTA, delta.size, &offset, 1, &delta);
+
+	for (i = 0; i < 1000; i++)
+		append_random_blob(CONTENT_LEN);
+
+	finish_pack();
+
+	indexer = create_indexer(NULL, NULL);
+	git_indexer__set_limits(indexer, 8, 0, 1);
+
+	if (!stream_pack(indexer, NULL))
+		cl_git_fail(git_indexer_commit(indexer, NULL));
+
+	cl_assert_equal_i(GIT_ERROR_INDEXER, git_error_last()->klass);
+	cl_assert(strstr(git_error_last()->message, "invalid delta") != NULL);
+
+	cl_git_fail(git_indexer_append(indexer, "x", 1, NULL));
+	cl_git_fail(git_indexer_commit(indexer, NULL));
+	git_indexer_free(indexer);
+
+	git_str_dispose(&delta);
+}
+
+void test_pack_resolver__stream_cancelled(void)
+{
+	git_indexer_options opts = GIT_INDEXER_OPTIONS_INIT;
+	git_indexer *indexer;
+	int error;
+
+	create_forest();
+	opts.progress_cb = cancel_when_resolving;
+
+	indexer = create_indexer(NULL, &opts);
+	git_indexer__set_limits(indexer, 8, 0, 1);
+
+	if ((error = stream_pack(indexer, NULL)) == 0)
+		error = git_indexer_commit(indexer, NULL);
+
+	cl_assert_equal_i(42, error);
+	git_indexer_free(indexer);
+}
+
+/* An interrupted download should stop the threads and clean up. */
+void test_pack_resolver__stream_abandoned(void)
+{
+	git_indexer *indexer;
+
+	create_forest();
+
+	indexer = create_indexer(NULL, NULL);
+	git_indexer__set_limits(indexer, 8, 0, 1);
+	git_str_truncate(&pack, pack.size / 2);
+	cl_git_pass(stream_pack(indexer, NULL));
+	git_indexer_free(indexer);
+
+	cl_must_pass(p_rmdir("resolver/pack"));
 }
 
 void test_pack_resolver__ref_delta_before_its_base(void)
@@ -518,7 +671,7 @@ void test_pack_resolver__invalid_delta_with_many_threads(void)
 	finish_pack();
 
 	indexer = create_indexer(NULL, NULL);
-	git_indexer__set_limits(indexer, 8, 0);
+	git_indexer__set_limits(indexer, 8, 0, 0);
 	cl_git_pass(git_indexer_append(indexer, pack.ptr, pack.size, NULL));
 	cl_git_fail(git_indexer_commit(indexer, NULL));
 	cl_assert_equal_i(GIT_ERROR_INDEXER, git_error_last()->klass);
@@ -526,12 +679,6 @@ void test_pack_resolver__invalid_delta_with_many_threads(void)
 	git_indexer_free(indexer);
 
 	git_str_dispose(&delta);
-}
-
-static int cancel_when_resolving(const git_indexer_progress *stats, void *payload)
-{
-	GIT_UNUSED(payload);
-	return (stats->indexed_objects > 10) ? 42 : 0;
 }
 
 void test_pack_resolver__cancel(void)
@@ -544,7 +691,7 @@ void test_pack_resolver__cancel(void)
 	opts.progress_cb = cancel_when_resolving;
 
 	indexer = create_indexer(NULL, &opts);
-	git_indexer__set_limits(indexer, 8, 0);
+	git_indexer__set_limits(indexer, 8, 0, 0);
 	cl_git_pass(git_indexer_append(indexer, pack.ptr, pack.size, NULL));
 	cl_git_fail_with(42, git_indexer_commit(indexer, NULL));
 	git_indexer_free(indexer);
@@ -584,6 +731,45 @@ void test_pack_resolver__verify(void)
 	git_indexer_free(indexer);
 
 	assert_objects_readable();
+}
+
+static void append_random_tree(size_t entries)
+{
+	git_str content = GIT_STR_INIT;
+	size_t i;
+
+	for (i = 0; i < entries; i++) {
+		cl_git_pass(git_str_printf(&content, "100644 %06" PRIuZ, i));
+		cl_git_pass(git_str_putc(&content, '\0'));
+		append_random(&content, GIT_OID_SHA1_SIZE);
+	}
+
+	append_object(content.ptr, content.size, GIT_OBJECT_TREE);
+	git_str_dispose(&content);
+}
+
+/* The threads record what each tree refers to until they're stopped. */
+void test_pack_resolver__verify_abandoned(void)
+{
+	git_indexer_options opts = GIT_INDEXER_OPTIONS_INIT;
+	git_indexer *indexer;
+	size_t i;
+
+	for (i = 0; i < 32; i++)
+		append_random_tree(2000);
+
+	finish_pack();
+	opts.verify = 1;
+
+	/* Free the indexer while there's still work to do. */
+	for (i = 0; i < 10; i++) {
+		indexer = create_indexer(NULL, &opts);
+		git_indexer__set_limits(indexer, 8, 0, 1);
+		cl_git_pass(git_indexer_append(indexer, pack.ptr, pack.size / 2, NULL));
+		git_indexer_free(indexer);
+	}
+
+	cl_must_pass(p_rmdir("resolver/pack"));
 }
 
 void test_pack_resolver__verify_root_commit_without_tree(void)

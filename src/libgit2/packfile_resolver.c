@@ -14,6 +14,15 @@
  * If a worker runs out of roots, another worker may share its tree with
  * them. Workers share the deltas closest to the root since they have the
  * most descendants.
+ *
+ * We start resolving while entries are still being added, so that most
+ * of the work is complete by the time that a packfile is downloaded. The
+ * thread that adds entries publishes them in batches, and the workers
+ * stay some distance behind it, since deltas are usually near their base.
+ * A delta may still be added after its base was resolved, and is no
+ * longer in memory. We'll need to load that base again, so those bases
+ * are only used when there is nothing else to do; by then, there may be
+ * more deltas that can share it.
  */
 
 #include "packfile_resolver.h"
@@ -41,6 +50,15 @@ extern size_t git_indexer__max_object_size;
 /* When to add a new thread */
 #define CONTENT_PER_THREAD (1024 * 64)
 
+/* Number of entries in each block; blocks do not move once allocated */
+#define ENTRIES_PER_BLOCK 4096
+
+/* Number of entries to add before making them available to the workers */
+#define PUBLISH_BATCH_SIZE 128
+
+/* Distance, in bytes, that workers stay behind the end of the packfile */
+#define DEFAULT_STREAM_DELAY (1024 * 1024)
+
 /* Memory limit for each thread, when there's no specific limit */
 #define MEMORY_LIMIT_PER_THREAD (1024 * 1024 * 64)
 
@@ -55,18 +73,33 @@ struct object_data {
 	unsigned char data[GIT_FLEX_ARRAY];
 };
 
-/* An object in the tree and the range of its deltas yet to be resolved. */
+/* The `state` of an entry; this is protected by the resolver's lock. */
+enum {
+	/* New deltas can be added, and will be seen by whoever resolves this */
+	ENTRY_OPEN = 0,
+
+	/* This was resolved, and its deltas were taken by a worker */
+	ENTRY_CLOSED,
+
+	/* More deltas were added, and this is in the list of late bases */
+	ENTRY_LATE
+};
+
+/* An object in the tree and the list of its deltas yet to be resolved. */
 struct tree_node {
 	uint32_t entry_idx;
+	uint32_t next_delta;
 
-	uint32_t offset_next;
-	uint32_t offset_end;
-
-	uint32_t ref_next;
-	uint32_t ref_end;
-
-	/* May be NULL if this was dropped to reduce memory usage */
+	/* May be NULL if this is not in memory, and needs to be loaded */
 	struct object_data *data;
+};
+
+/* A base that had deltas added after it was resolved. */
+struct late_base {
+	uint32_t entry_idx;
+
+	/* The position of the delta that was added */
+	git_object_size_t position;
 };
 
 struct ref_delta {
@@ -107,7 +140,8 @@ struct resolver_worker {
 	git_cond condition;
 	bool waiting;
 
-	unsigned int hash_init : 1,
+	unsigned int initialized : 1,
+	             hash_init : 1,
 	             zstream_init : 1,
 	             condition_init : 1;
 };
@@ -116,30 +150,26 @@ struct git_packfile_resolver {
 	git_packfile_resolver_options opts;
 	git_oid_t oid_type;
 
-	int fd;
-	git_object_size_t content_size;
-
 	size_t memory_limit;
 	git_atomic_ssize memory_used;
 
-	git_array_t(git_packfile_entry) entries;
-
-	/* Offset deltas; grouped by base. */
-	git_array_t(uint32_t) offset_deltas;
+	git_packfile_entry **blocks;
+	size_t blocks_len;
+	size_t entries_len;
 
 	/*
-	 * Index in `offset_deltas` for the first delta of each entry.
-	 * This has an additional item so that the end of a range is
-	 * the start of the next one.
+	 * The ref deltas. Once all the deltas have been added, these are
+	 * sorted by the ID of the base, and are used as each object is
+	 * resolved.
 	 */
-	uint32_t *offset_start;
-	size_t offset_start_len;
-
-	/* The ref deltas; sorted by the ID of the base. */
 	git_array_t(struct ref_delta) ref_deltas;
+	bool ref_deltas_ready;
 
 	struct resolver_worker *workers;
 	size_t workers_len;
+
+	/* The number of threads that are running, besides the caller's */
+	size_t running_threads;
 
 	git_atomic_ssize resolved_objects;
 	git_atomic_ssize resolved_deltas;
@@ -152,7 +182,20 @@ struct git_packfile_resolver {
 	git_mutex lock;
 
 	size_t active_workers;
+
+	/* Entries before this are visible to the workers */
+	size_t published_len;
+	git_object_size_t published_position;
+
+	/* Every entry has been published */
+	bool finished;
+
+	/* The next entry to look for roots, and the end of the usable ones */
 	size_t next_root;
+	size_t root_limit;
+
+	git_array_t(struct late_base) late_bases;
+	size_t next_late;
 
 	int error_code;
 	git_error *error;
@@ -167,18 +210,26 @@ int git_packfile_resolver_new(
 	int threads = 1;
 
 	GIT_ASSERT_ARG(out);
+	GIT_ASSERT_ARG(opts);
 
 	resolver = git__calloc(1, sizeof(git_packfile_resolver));
 	GIT_ERROR_CHECK_ALLOC(resolver);
 
-	if (opts)
-		memcpy(&resolver->opts, opts, sizeof(*opts));
+	memcpy(&resolver->opts, opts, sizeof(*opts));
 
 	resolver->oid_type = oid_type;
-	resolver->fd = -1;
+
+	/*
+	 * The workers read entries without locking, so this cannot grow. We
+	 * may need to add a base for each delta, if this is a thin pack.
+	 */
+	resolver->blocks_len = 1 + ((size_t)opts->entries / ENTRIES_PER_BLOCK) * 2 + 1;
+	resolver->blocks = git__calloc(resolver->blocks_len, sizeof(git_packfile_entry *));
+	GIT_ERROR_CHECK_ALLOC(resolver->blocks);
 
 	if (git_mutex_init(&resolver->lock) != 0) {
 		git_error_set(GIT_ERROR_OS, "could not initialize resolver lock");
+		git__free(resolver->blocks);
 		git__free(resolver);
 		return -1;
 	}
@@ -190,6 +241,9 @@ int git_packfile_resolver_new(
 
 	resolver->opts.threads = max(threads, 1);
 
+	if (!resolver->opts.stream_delay)
+		resolver->opts.stream_delay = DEFAULT_STREAM_DELAY;
+
 	*out = resolver;
 	return 0;
 }
@@ -199,20 +253,29 @@ size_t git_packfile_resolver_threads(git_packfile_resolver *resolver)
 	return resolver->opts.threads;
 }
 
+GIT_INLINE(git_packfile_entry *) get_entry(
+	git_packfile_resolver *resolver,
+	size_t entry_idx)
+{
+	return &resolver->blocks[entry_idx / ENTRIES_PER_BLOCK][entry_idx % ENTRIES_PER_BLOCK];
+}
+
 static int find_entry(
 	uint32_t *out,
 	git_packfile_resolver *resolver,
 	git_object_size_t position)
 {
-	size_t start = 0, end = resolver->entries.size, mid;
+	size_t start = 0, end = resolver->entries_len, mid;
+	git_object_size_t mid_position;
 
 	while (start < end) {
 		mid = start + (end - start) / 2;
+		mid_position = get_entry(resolver, mid)->position;
 
-		if (resolver->entries.ptr[mid].position == position) {
+		if (mid_position == position) {
 			*out = (uint32_t)mid;
 			return 0;
-		} else if (resolver->entries.ptr[mid].position < position) {
+		} else if (mid_position < position) {
 			start = mid + 1;
 		} else {
 			end = mid;
@@ -223,61 +286,6 @@ static int find_entry(
 		"corrupt packfile - no object at offset %" PRIu64,
 		(uint64_t)position);
 	return -1;
-}
-
-int git_packfile_resolver_add(
-	git_packfile_resolver *resolver,
-	const git_packfile_entry *new_entry,
-	const git_oid *base_id,
-	git_object_size_t base_position)
-{
-	git_packfile_entry *entry;
-	struct ref_delta *ref_delta;
-	uint32_t *offset_delta;
-	uint32_t entry_idx, base_idx = GIT_PACKFILE_NO_BASE;
-
-	GIT_ASSERT_ARG(resolver);
-	GIT_ASSERT_ARG(new_entry);
-
-	if (resolver->entries.size >= GIT_PACKFILE_NO_BASE) {
-		git_error_set(GIT_ERROR_INDEXER, "too many objects");
-		return -1;
-	}
-
-	/* The base must be before the delta, so there can be no cycles. */
-	if (new_entry->type == GIT_PACKFILE_OFS_DELTA &&
-	    find_entry(&base_idx, resolver, base_position) < 0)
-		return -1;
-
-	entry_idx = (uint32_t)resolver->entries.size;
-
-	entry = git_array_alloc(resolver->entries);
-	GIT_ERROR_CHECK_ALLOC(entry);
-
-	memcpy(entry, new_entry, sizeof(git_packfile_entry));
-	entry->base_idx = base_idx;
-	entry->resolved_type = 0;
-
-	if (entry->type == GIT_PACKFILE_OFS_DELTA) {
-		GIT_ASSERT(!resolver->offset_start);
-
-		offset_delta = git_array_alloc(resolver->offset_deltas);
-		GIT_ERROR_CHECK_ALLOC(offset_delta);
-
-		*offset_delta = entry_idx;
-	} else if (entry->type == GIT_PACKFILE_REF_DELTA) {
-		GIT_ASSERT(!resolver->offset_start);
-		GIT_ASSERT_ARG(base_id);
-
-		ref_delta = git_array_alloc(resolver->ref_deltas);
-		GIT_ERROR_CHECK_ALLOC(ref_delta);
-
-		git_oid_cpy(&ref_delta->base_id, base_id);
-		ref_delta->entry_idx = entry_idx;
-		git_atomic32_set(&ref_delta->claimed, 0);
-	}
-
-	return 0;
 }
 
 static int ref_delta_cmp(const void *_a, const void *_b, void *payload)
@@ -292,58 +300,6 @@ static int ref_delta_cmp(const void *_a, const void *_b, void *payload)
 
 	return (a->entry_idx < b->entry_idx) ?  -1 :
 		(a->entry_idx > b->entry_idx);
-}
-
-/* Set up our deltas so that they can be looked up by their base. */
-static int index_deltas(git_packfile_resolver *resolver)
-{
-	uint32_t *grouped, *offset_start, base_idx;
-	size_t start_len, i;
-
-	if (resolver->offset_start)
-		return 0;
-
-	GIT_ERROR_CHECK_ALLOC_ADD(&start_len, resolver->entries.size, 1);
-
-	offset_start = git__calloc(start_len, sizeof(uint32_t));
-	GIT_ERROR_CHECK_ALLOC(offset_start);
-
-	/* A counting sort retaining the packfile order within a group. */
-	if (resolver->offset_deltas.size > 0) {
-		grouped = git__mallocarray(resolver->offset_deltas.size, sizeof(uint32_t));
-		GIT_ERROR_CHECK_ALLOC(grouped);
-
-		for (i = 0; i < resolver->offset_deltas.size; i++) {
-			base_idx = resolver->entries.ptr[resolver->offset_deltas.ptr[i]].base_idx;
-			offset_start[base_idx + 1]++;
-		}
-
-		for (i = 1; i < start_len; i++)
-			offset_start[i] += offset_start[i - 1];
-
-		/* Move the start of each range to its end */
-		for (i = 0; i < resolver->offset_deltas.size; i++) {
-			base_idx = resolver->entries.ptr[resolver->offset_deltas.ptr[i]].base_idx;
-			grouped[offset_start[base_idx]++] = resolver->offset_deltas.ptr[i];
-		}
-
-		/* Next one starts at the end */
-		memmove(offset_start + 1, offset_start,
-			(start_len - 1) * sizeof(uint32_t));
-		offset_start[0] = 0;
-
-		git__free(resolver->offset_deltas.ptr);
-		resolver->offset_deltas.ptr = grouped;
-		resolver->offset_deltas.asize = resolver->offset_deltas.size;
-	}
-
-	git__qsort_r(resolver->ref_deltas.ptr, resolver->ref_deltas.size,
-		sizeof(struct ref_delta), ref_delta_cmp, NULL);
-
-	resolver->offset_start = offset_start;
-	resolver->offset_start_len = start_len;
-
-	return 0;
 }
 
 
@@ -415,7 +371,7 @@ static int read_packfile(
 	ssize_t read_len;
 
 	while (len > 0) {
-		HANDLE_EINTR(read_len, p_pread(resolver->fd, buf, len, (off64_t)position));
+		HANDLE_EINTR(read_len, p_pread(resolver->opts.fd, buf, len, (off64_t)position));
 
 		if (read_len <= 0) {
 			git_error_set(GIT_ERROR_OS, "could not read packfile");
@@ -440,20 +396,14 @@ static int inflate_entry(
 	struct resolver_worker *worker,
 	const git_packfile_entry *entry)
 {
-	git_packfile_resolver *resolver = worker->resolver;
 	git_object_size_t position, end, remain;
-	size_t entry_idx, read_len, chunk_len, last_input_len;
+	size_t read_len, chunk_len, last_input_len;
 	unsigned char *hash_buf = NULL;
 	int error = -1;
 
-	entry_idx = entry - resolver->entries.ptr;
-
 	position = entry->position + entry->header_size;
 	remain = entry->size;
-
-	end = (entry_idx + 1 < resolver->entries.size) ?
-		resolver->entries.ptr[entry_idx + 1].position :
-		resolver->content_size;
+	end = entry->position + entry->compressed_size;
 
 	if (!out) {
 		hash_buf = git__malloc(READ_CHUNK_SIZE);
@@ -469,7 +419,7 @@ static int inflate_entry(
 
 			read_len = (size_t)min(end - position, READ_CHUNK_SIZE);
 
-			if (read_packfile(resolver, worker->read_buf, read_len, position) < 0 ||
+			if (read_packfile(worker->resolver, worker->read_buf, read_len, position) < 0 ||
 			    git_zstream_set_input(&worker->zstream, worker->read_buf, read_len) < 0)
 				goto done;
 
@@ -581,29 +531,32 @@ static int load_object(
 	struct resolver_worker *worker,
 	uint32_t entry_idx)
 {
-	git_packfile_entry *entries = worker->resolver->entries.ptr;
+	git_packfile_resolver *resolver = worker->resolver;
+	git_packfile_entry *entry = get_entry(resolver, entry_idx);
 	git_array_t(uint32_t) deltas = GIT_ARRAY_INIT;
 	struct object_data *object = NULL, *base;
 	uint32_t *delta_idx;
 	int error = -1;
 
-	while (entries[entry_idx].base_idx != GIT_PACKFILE_NO_BASE) {
+	while (entry->base_idx != GIT_PACKFILE_NO_ENTRY) {
 		delta_idx = git_array_alloc(deltas);
 		GIT_ERROR_CHECK_ALLOC(delta_idx);
 
 		*delta_idx = entry_idx;
-		entry_idx = entries[entry_idx].base_idx;
+		entry_idx = entry->base_idx;
+		entry = get_entry(resolver, entry_idx);
 	}
 
-	if (object_data_new(&object, worker, entries[entry_idx].size) < 0 ||
-	    inflate_entry(object->data, worker, &entries[entry_idx]) < 0)
+	if (object_data_new(&object, worker, entry->size) < 0 ||
+	    inflate_entry(object->data, worker, entry) < 0)
 		goto on_error;
 
 	while ((delta_idx = git_array_pop(deltas)) != NULL) {
 		base = object;
 		object = NULL;
 
-		error = apply_delta(&object, worker, &entries[*delta_idx], base);
+		error = apply_delta(&object, worker,
+			get_entry(resolver, *delta_idx), base);
 		object_data_release(worker, base);
 
 		if (error < 0)
@@ -621,20 +574,19 @@ on_error:
 }
 
 
-GIT_INLINE(size_t) node_remaining(const struct tree_node *node)
-{
-	return (size_t)(node->offset_end - node->offset_next) +
-	       (node->ref_end - node->ref_next);
-}
-
-/* Find the ref deltas that use this ID as their base. */
-static void find_ref_deltas(
-	struct tree_node *node,
+/*
+ * Find the ref deltas that use this object as their base, and add them to the
+ * given list.
+ */
+static void take_ref_deltas(
+	uint32_t *list,
 	git_packfile_resolver *resolver,
-	const git_oid *id)
+	uint32_t entry_idx)
 {
 	struct ref_delta *deltas = resolver->ref_deltas.ptr;
+	const git_oid *id = &get_entry(resolver, entry_idx)->id;
 	size_t start = 0, end = resolver->ref_deltas.size, mid;
+	git_packfile_entry *delta;
 
 	while (start < end) {
 		mid = start + (end - start) / 2;
@@ -645,15 +597,37 @@ static void find_ref_deltas(
 			end = mid;
 	}
 
-	while (end < resolver->ref_deltas.size &&
-	       git_oid__cmp(&deltas[end].base_id, id) == 0)
-		end++;
-
-	if (start == end || git_atomic32_inc(&deltas[start].claimed) != 1)
+	if (start == resolver->ref_deltas.size ||
+	    git_oid__cmp(&deltas[start].base_id, id) != 0 ||
+	    git_atomic32_inc(&deltas[start].claimed) != 1)
 		return;
 
-	node->ref_next = (uint32_t)start;
-	node->ref_end = (uint32_t)end;
+	for (; start < resolver->ref_deltas.size &&
+	       git_oid__cmp(&deltas[start].base_id, id) == 0; start++) {
+		delta = get_entry(resolver, deltas[start].entry_idx);
+		delta->base_idx = entry_idx;
+		delta->next_delta = *list;
+		*list = deltas[start].entry_idx;
+	}
+}
+
+/* Take the deltas for an entry; any that are added later will be "late". */
+static int take_deltas(
+	uint32_t *out,
+	git_packfile_resolver *resolver,
+	git_packfile_entry *entry)
+{
+	if (git_mutex_lock(&resolver->lock) != 0) {
+		git_error_set(GIT_ERROR_THREAD, "could not lock resolver");
+		return -1;
+	}
+
+	*out = entry->first_delta;
+	entry->first_delta = GIT_PACKFILE_NO_ENTRY;
+	entry->state = ENTRY_CLOSED;
+
+	git_mutex_unlock(&resolver->lock);
+	return 0;
 }
 
 static void reduce_memory(struct resolver_worker *worker)
@@ -711,8 +685,9 @@ static int resolve_object(
 	struct object_data *object)
 {
 	git_packfile_resolver *resolver = worker->resolver;
-	git_packfile_entry *entry = &resolver->entries.ptr[entry_idx];
-	struct tree_node node = {0}, *new_node;
+	git_packfile_entry *entry = get_entry(resolver, entry_idx);
+	uint32_t deltas;
+	struct tree_node *node;
 	int error;
 
 	if ((error = hash_object(entry, worker, type, object)) < 0)
@@ -729,30 +704,26 @@ static int resolve_object(
 
 	git_atomic_ssize_add(&resolver->resolved_objects, 1);
 
-	if (entry->base_idx != GIT_PACKFILE_NO_BASE)
+	if (entry->base_idx != GIT_PACKFILE_NO_ENTRY)
 		git_atomic_ssize_add(&resolver->resolved_deltas, 1);
 
-	node.entry_idx = entry_idx;
-	node.data = object;
+	if ((error = take_deltas(&deltas, resolver, entry)) < 0)
+		goto on_error;
 
-	/* Entries may have been added since the offset deltas were indexed */
-	if ((size_t)entry_idx + 1 < resolver->offset_start_len) {
-		node.offset_next = resolver->offset_start[entry_idx];
-		node.offset_end = resolver->offset_start[entry_idx + 1];
-	}
+	if (resolver->ref_deltas_ready && resolver->ref_deltas.size > 0)
+		take_ref_deltas(&deltas, resolver, entry_idx);
 
-	if (resolver->ref_deltas.size > 0)
-		find_ref_deltas(&node, resolver, &entry->id);
-
-	if (!node_remaining(&node)) {
+	if (deltas == GIT_PACKFILE_NO_ENTRY) {
 		object_data_release(worker, object);
 		return 0;
 	}
 
-	new_node = git_array_alloc(worker->nodes);
-	GIT_ERROR_CHECK_ALLOC(new_node);
+	node = git_array_alloc(worker->nodes);
+	GIT_ERROR_CHECK_ALLOC(node);
 
-	memcpy(new_node, &node, sizeof(struct tree_node));
+	node->entry_idx = entry_idx;
+	node->next_delta = deltas;
+	node->data = object;
 
 	reduce_memory(worker);
 	return 0;
@@ -765,15 +736,22 @@ on_error:
 static int resolve_root(struct resolver_worker *worker, uint32_t entry_idx)
 {
 	git_packfile_resolver *resolver = worker->resolver;
-	git_packfile_entry *entry = &resolver->entries.ptr[entry_idx];
+	git_packfile_entry *entry = get_entry(resolver, entry_idx);
 	struct object_data *object = NULL;
-	bool has_deltas;
+	bool in_memory = true;
 
-	has_deltas = (size_t)entry_idx + 1 < resolver->offset_start_len &&
-		resolver->offset_start[entry_idx] != resolver->offset_start[entry_idx + 1];
+	/* Don't load large blobs unless we already know that we'll need them. */
+	if (entry->type == GIT_OBJECT_BLOB && entry->size > STREAM_THRESHOLD) {
+		if (git_mutex_lock(&resolver->lock) != 0) {
+			git_error_set(GIT_ERROR_THREAD, "could not lock resolver");
+			return -1;
+		}
 
-	if ((entry->type != GIT_OBJECT_BLOB ||
-	     entry->size <= STREAM_THRESHOLD || has_deltas) &&
+		in_memory = (entry->first_delta != GIT_PACKFILE_NO_ENTRY);
+		git_mutex_unlock(&resolver->lock);
+	}
+
+	if (in_memory &&
 	    (object_data_new(&object, worker, entry->size) < 0 ||
 	     inflate_entry(object->data, worker, entry) < 0)) {
 		object_data_release(worker, object);
@@ -788,12 +766,13 @@ static int resolve_delta(struct resolver_worker *worker)
 	git_packfile_resolver *resolver = worker->resolver;
 	struct tree_node *node = git_array_last(worker->nodes);
 	struct object_data *base, *result;
-	git_object_t type = resolver->entries.ptr[node->entry_idx].resolved_type;
-	uint32_t delta_idx;
+	git_packfile_entry *delta;
+	git_object_t type;
+	uint32_t delta_idx = node->next_delta;
 	int error;
 
 	/* We may have given the remaining deltas to other workers. */
-	if (!node_remaining(node)) {
+	if (delta_idx == GIT_PACKFILE_NO_ENTRY) {
 		object_data_release(worker, node->data);
 		git_array_pop(worker->nodes);
 		return 0;
@@ -803,12 +782,9 @@ static int resolve_delta(struct resolver_worker *worker)
 	    load_object(&node->data, worker, node->entry_idx) < 0)
 		return -1;
 
-	if (node->offset_next < node->offset_end) {
-		delta_idx = resolver->offset_deltas.ptr[node->offset_next++];
-	} else {
-		delta_idx = resolver->ref_deltas.ptr[node->ref_next++].entry_idx;
-		resolver->entries.ptr[delta_idx].base_idx = node->entry_idx;
-	}
+	delta = get_entry(resolver, delta_idx);
+	type = (git_object_t)get_entry(resolver, node->entry_idx)->resolved_type;
+	node->next_delta = delta->next_delta;
 
 	base = node->data;
 
@@ -816,12 +792,12 @@ static int resolve_delta(struct resolver_worker *worker)
 	 * If this was the last delta then remove the node, so that we're not
 	 * holding its data when we resolve the delta's own children.
 	 */
-	if (node_remaining(node))
+	if (node->next_delta != GIT_PACKFILE_NO_ENTRY)
 		git_atomic32_inc(&base->refcount);
 	else
 		git_array_pop(worker->nodes);
 
-	error = apply_delta(&result, worker, &resolver->entries.ptr[delta_idx], base);
+	error = apply_delta(&result, worker, delta, base);
 	object_data_release(worker, base);
 
 	if (error < 0)
@@ -859,19 +835,31 @@ static int share_work(struct resolver_worker *worker)
 	git_packfile_resolver *resolver = worker->resolver;
 	struct tree_node *node = NULL, *shared;
 	struct resolver_worker *recipient = NULL;
-	uint32_t offset_cnt, ref_cnt;
+	uint32_t *share_from;
 	size_t i;
 
 	for (i = 0; i < worker->nodes.size; i++) {
-		if (node_remaining(&worker->nodes.ptr[i])) {
+		if (worker->nodes.ptr[i].next_delta != GIT_PACKFILE_NO_ENTRY) {
 			node = &worker->nodes.ptr[i];
 			break;
 		}
 	}
 
-	/* Don't give away all of our work */
-	if (!node || (i + 1 == worker->nodes.size && node_remaining(node) == 1))
+	if (!node)
 		return 0;
+
+	/*
+	 * Give away everything but the first delta, if there are several. If
+	 * not, we can give that one away, but only if we have other work.
+	 */
+	share_from = &get_entry(resolver, node->next_delta)->next_delta;
+
+	if (*share_from == GIT_PACKFILE_NO_ENTRY) {
+		if (i + 1 == worker->nodes.size)
+			return 0;
+
+		share_from = &node->next_delta;
+	}
 
 	if (git_mutex_lock(&resolver->lock) != 0) {
 		git_error_set(GIT_ERROR_THREAD, "could not lock resolver");
@@ -896,28 +884,48 @@ static int share_work(struct resolver_worker *worker)
 			return -1;
 		}
 
-		memcpy(shared, node, sizeof(struct tree_node));
+		shared->entry_idx = node->entry_idx;
+		shared->next_delta = *share_from;
+		shared->data = node->data;
 
 		if (shared->data)
 			git_atomic32_inc(&shared->data->refcount);
 
-		/* Give half to the recipient, rounding up. */
-		offset_cnt = node->offset_end - node->offset_next;
-		ref_cnt = node->ref_end - node->ref_next;
-
-		if (offset_cnt > 0) {
-			node->offset_end -= (offset_cnt + 1) / 2;
-			shared->offset_next = node->offset_end;
-			shared->ref_next = shared->ref_end;
-		} else {
-			node->ref_end -= (ref_cnt + 1) / 2;
-			shared->ref_next = node->ref_end;
-		}
+		*share_from = GIT_PACKFILE_NO_ENTRY;
 
 		wake_worker(recipient);
 	}
 
 	git_mutex_unlock(&resolver->lock);
+	return 0;
+}
+
+/* Determine if there's a late base that we can use. */
+GIT_INLINE(bool) has_late_base(git_packfile_resolver *resolver, size_t late_idx)
+{
+	return late_idx < resolver->late_bases.size &&
+		(resolver->finished ||
+		 resolver->late_bases.ptr[late_idx].position +
+			resolver->opts.stream_delay <= resolver->published_position);
+}
+
+static int take_late_base(struct resolver_worker *worker)
+{
+	git_packfile_resolver *resolver = worker->resolver;
+	uint32_t entry_idx = resolver->late_bases.ptr[resolver->next_late].entry_idx;
+	git_packfile_entry *entry = get_entry(resolver, entry_idx);
+	struct tree_node *node = git_array_alloc(worker->nodes);
+
+	GIT_ERROR_CHECK_ALLOC(node);
+
+	node->entry_idx = entry_idx;
+	node->next_delta = entry->first_delta;
+	node->data = NULL;
+
+	entry->first_delta = GIT_PACKFILE_NO_ENTRY;
+	entry->state = ENTRY_CLOSED;
+
+	resolver->next_late++;
 	return 0;
 }
 
@@ -937,12 +945,15 @@ static int find_work(struct resolver_worker *worker)
 
 	if (git_atomic32_get(&resolver->stopped)) {
 		error = GIT_ITEROVER;
-	} else if (resolver->next_root < resolver->entries.size) {
+	} else if (resolver->next_root < resolver->root_limit) {
 		worker->root_next = resolver->next_root;
-		worker->root_end = min(resolver->entries.size,
+		worker->root_end = min(resolver->root_limit,
 			worker->root_next + ROOT_BATCH_SIZE);
 		resolver->next_root = worker->root_end;
-	} else if ((size_t)git_atomic32_get(&resolver->waiting) + 1 ==
+	} else if (has_late_base(resolver, resolver->next_late)) {
+		error = take_late_base(worker);
+	} else if (resolver->finished &&
+	           (size_t)git_atomic32_get(&resolver->waiting) + 1 ==
 			resolver->active_workers) {
 		stop_workers(resolver);
 		error = GIT_ITEROVER;
@@ -976,6 +987,7 @@ static int do_work(struct resolver_worker *worker)
 {
 	git_packfile_resolver *resolver = worker->resolver;
 	uint32_t root_idx;
+	uint8_t type;
 	int error = 0;
 
 	while (!git_atomic32_get(&resolver->stopped)) {
@@ -984,8 +996,9 @@ static int do_work(struct resolver_worker *worker)
 		} else if (worker->root_next < worker->root_end) {
 			root_idx = (uint32_t)worker->root_next++;
 
-			if (resolver->entries.ptr[root_idx].type == GIT_PACKFILE_OFS_DELTA ||
-			    resolver->entries.ptr[root_idx].type == GIT_PACKFILE_REF_DELTA)
+			type = get_entry(resolver, root_idx)->type;
+
+			if (type == GIT_PACKFILE_OFS_DELTA || type == GIT_PACKFILE_REF_DELTA)
 				continue;
 
 			error = resolve_root(worker, root_idx);
@@ -1036,6 +1049,9 @@ static int worker_init(
 	git_packfile_resolver *resolver,
 	size_t idx)
 {
+	if (worker->initialized)
+		return 0;
+
 	worker->resolver = resolver;
 	worker->idx = idx;
 
@@ -1060,6 +1076,7 @@ static int worker_init(
 
 	worker->condition_init = 1;
 
+	worker->initialized = 1;
 	return 0;
 }
 
@@ -1085,85 +1102,346 @@ static void worker_dispose(struct resolver_worker *worker)
 	git__free(worker->spare);
 }
 
-int git_packfile_resolver_resolve(
-	git_packfile_resolver *resolver,
-	int fd,
-	git_object_size_t content_size)
+/*
+ * Set up the workers and start their threads, except for the first worker,
+ * which is for the caller's thread.
+ */
+static int start_threads(git_packfile_resolver *resolver, size_t threads)
 {
-	git_object_size_t wanted_threads;
-	size_t threads, i;
-	int error = 0;
-#ifdef GIT_THREADS
-	size_t started;
-#endif
+	size_t i;
 
-	GIT_ASSERT_ARG(resolver);
-
-	if (index_deltas(resolver) < 0)
-		return -1;
-
-	if (resolver->next_root >= resolver->entries.size)
-		return report_progress(resolver);
-
-	/* Don't start threads that won't have much to do. */
-	wanted_threads = 1 + content_size / CONTENT_PER_THREAD;
-	threads = (size_t)min(wanted_threads, resolver->opts.threads);
-
-	resolver->fd = fd;
-	resolver->content_size = content_size;
-	resolver->memory_limit = resolver->opts.memory_limit ?
-		resolver->opts.memory_limit : threads * MEMORY_LIMIT_PER_THREAD;
-	resolver->active_workers = threads;
-	resolver->error_code = 0;
-	git_atomic32_set(&resolver->stopped, 0);
-	git_atomic32_set(&resolver->waiting, 0);
-
-	resolver->workers = git__calloc(threads, sizeof(struct resolver_worker));
-	GIT_ERROR_CHECK_ALLOC(resolver->workers);
-	resolver->workers_len = threads;
-
-	for (i = 0; i < threads; i++) {
-		if ((error = worker_init(&resolver->workers[i], resolver, i)) < 0)
-			goto done;
+	if (!resolver->workers) {
+		resolver->workers = git__calloc(resolver->opts.threads,
+			sizeof(struct resolver_worker));
+		GIT_ERROR_CHECK_ALLOC(resolver->workers);
 	}
 
+	for (i = 0; i < threads; i++) {
+		if (worker_init(&resolver->workers[i], resolver, i) < 0)
+			return -1;
+	}
+
+	resolver->workers_len = threads;
+	resolver->active_workers = threads;
+	resolver->memory_limit = resolver->opts.memory_limit ?
+		resolver->opts.memory_limit : threads * MEMORY_LIMIT_PER_THREAD;
+
 #ifdef GIT_THREADS
-	for (started = 1; started < threads; started++) {
-		if (git_thread_create(&resolver->workers[started].thread,
-				worker_thread, &resolver->workers[started]) != 0)
+	for (i = 1; i < threads; i++) {
+		if (git_thread_create(&resolver->workers[i].thread,
+				worker_thread, &resolver->workers[i]) != 0)
 			break;
+
+		resolver->running_threads++;
 	}
 
 	/* We can make do with the threads that we were able to start. */
-	if (started < threads && git_mutex_lock(&resolver->lock) == 0) {
-		resolver->active_workers = started;
+	if (i < threads && git_mutex_lock(&resolver->lock) == 0) {
+		resolver->active_workers = i;
 		git_mutex_unlock(&resolver->lock);
 	}
 #endif
 
-	worker_thread(&resolver->workers[0]);
+	return 0;
+}
 
+static void join_threads(git_packfile_resolver *resolver)
+{
 #ifdef GIT_THREADS
-	for (i = 1; i < started; i++)
+	size_t i;
+
+	for (i = 1; i <= resolver->running_threads; i++)
 		git_thread_join(&resolver->workers[i].thread, NULL);
 #endif
 
-	if ((error = resolver->error_code) != 0) {
+	resolver->running_threads = 0;
+}
+
+/* Wait for the threads to finish, and return the first error from them. */
+static int finish_threads(git_packfile_resolver *resolver)
+{
+	join_threads(resolver);
+
+	if (resolver->error) {
 		git_error_restore(resolver->error);
 		resolver->error = NULL;
-	} else {
-		error = report_progress(resolver);
+	}
+
+	return resolver->error_code;
+}
+
+void git_packfile_resolver_stop(git_packfile_resolver *resolver)
+{
+	if (!resolver || !resolver->running_threads)
+		return;
+
+	if (git_mutex_lock(&resolver->lock) == 0) {
+		stop_workers(resolver);
+		git_mutex_unlock(&resolver->lock);
+	}
+
+	/* The caller may have its own error, so don't replace it. */
+	join_threads(resolver);
+
+	git_error_free(resolver->error);
+	resolver->error = NULL;
+}
+
+/*
+ * Make the entries that we've added available to the workers, and wake them
+ * if there's something that they can do.
+ */
+static int publish_entries(git_packfile_resolver *resolver, bool finished)
+{
+	git_packfile_entry *entry, *base;
+	struct late_base *late;
+	size_t available, i;
+	int error = 0;
+
+	if (git_mutex_lock(&resolver->lock) != 0) {
+		git_error_set(GIT_ERROR_THREAD, "could not lock resolver");
+		return -1;
+	}
+
+	for (i = resolver->published_len; i < resolver->entries_len; i++) {
+		entry = get_entry(resolver, i);
+		resolver->published_position = entry->position + entry->compressed_size;
+
+		if (entry->type != GIT_PACKFILE_OFS_DELTA)
+			continue;
+
+		base = get_entry(resolver, entry->base_idx);
+		entry->next_delta = base->first_delta;
+		base->first_delta = (uint32_t)i;
+
+		if (base->state != ENTRY_CLOSED)
+			continue;
+
+		if ((late = git_array_alloc(resolver->late_bases)) == NULL) {
+			error = -1;
+			goto done;
+		}
+
+		late->entry_idx = entry->base_idx;
+		late->position = entry->position;
+		base->state = ENTRY_LATE;
+	}
+
+	resolver->published_len = resolver->entries_len;
+
+	if (finished) {
+		resolver->finished = true;
+		resolver->root_limit = resolver->entries_len;
+	}
+
+	while (resolver->root_limit < resolver->entries_len &&
+	       get_entry(resolver, resolver->root_limit)->position +
+			resolver->opts.stream_delay <= resolver->published_position)
+		resolver->root_limit++;
+
+	/* Wake as many workers as can be useful. */
+	available = (resolver->root_limit - resolver->next_root +
+		ROOT_BATCH_SIZE - 1) / ROOT_BATCH_SIZE;
+
+	for (i = resolver->next_late;
+	     available < resolver->workers_len && has_late_base(resolver, i); i++)
+		available++;
+
+	for (i = 0; i < resolver->workers_len && available > 0; i++) {
+		if (resolver->workers[i].waiting) {
+			wake_worker(&resolver->workers[i]);
+			available--;
+		}
 	}
 
 done:
-	for (i = 0; i < threads; i++)
-		worker_dispose(&resolver->workers[i]);
-
-	git__free(resolver->workers);
-	resolver->workers = NULL;
-	resolver->workers_len = 0;
-
+	git_mutex_unlock(&resolver->lock);
 	return error;
+}
+
+int git_packfile_resolver_add(
+	git_packfile_resolver *resolver,
+	const git_packfile_entry *new_entry,
+	const git_oid *base_id,
+	git_object_size_t base_position)
+{
+	git_packfile_entry *entry;
+	struct ref_delta *ref_delta;
+	uint32_t entry_idx, base_idx = GIT_PACKFILE_NO_ENTRY;
+	size_t block_idx;
+
+	GIT_ASSERT_ARG(resolver);
+	GIT_ASSERT_ARG(new_entry);
+
+	/* Deltas cannot be added once we've resolved the packfile. */
+	GIT_ASSERT(!resolver->finished ||
+		(new_entry->type != GIT_PACKFILE_OFS_DELTA &&
+		 new_entry->type != GIT_PACKFILE_REF_DELTA));
+
+	/* Report any problem now, instead of downloading the remainder. */
+	if (resolver->running_threads > 0 && git_atomic32_get(&resolver->stopped))
+		return finish_threads(resolver);
+
+	block_idx = resolver->entries_len / ENTRIES_PER_BLOCK;
+
+	if (resolver->entries_len >= GIT_PACKFILE_NO_ENTRY ||
+	    block_idx >= resolver->blocks_len) {
+		git_error_set(GIT_ERROR_INDEXER, "too many objects");
+		return -1;
+	}
+
+	/* The base must be before the delta, so there can be no cycles. */
+	if (new_entry->type == GIT_PACKFILE_OFS_DELTA &&
+	    find_entry(&base_idx, resolver, base_position) < 0)
+		return -1;
+
+	entry_idx = (uint32_t)resolver->entries_len;
+
+	if (!resolver->blocks[block_idx]) {
+		resolver->blocks[block_idx] = git__mallocarray(
+			ENTRIES_PER_BLOCK, sizeof(git_packfile_entry));
+		GIT_ERROR_CHECK_ALLOC(resolver->blocks[block_idx]);
+	}
+
+	if (new_entry->type == GIT_PACKFILE_REF_DELTA) {
+		GIT_ASSERT_ARG(base_id);
+
+		ref_delta = git_array_alloc(resolver->ref_deltas);
+		GIT_ERROR_CHECK_ALLOC(ref_delta);
+
+		git_oid_cpy(&ref_delta->base_id, base_id);
+		ref_delta->entry_idx = entry_idx;
+		git_atomic32_set(&ref_delta->claimed, 0);
+	}
+
+	entry = get_entry(resolver, entry_idx);
+	memcpy(entry, new_entry, sizeof(git_packfile_entry));
+	entry->base_idx = base_idx;
+	entry->first_delta = GIT_PACKFILE_NO_ENTRY;
+	entry->next_delta = GIT_PACKFILE_NO_ENTRY;
+	entry->resolved_type = 0;
+	entry->state = ENTRY_OPEN;
+
+	resolver->entries_len++;
+
+	if (resolver->finished || resolver->opts.threads < 2 ||
+	    (resolver->entries_len - resolver->published_len < PUBLISH_BATCH_SIZE &&
+	     entry->position - resolver->published_position < resolver->opts.stream_delay))
+		return 0;
+
+	if (publish_entries(resolver, false) < 0)
+		return -1;
+
+	/* Once there's something to do, start resolving in the background. */
+	if (!resolver->running_threads && resolver->root_limit > 0)
+		return start_threads(resolver, resolver->opts.threads);
+
+	return 0;
+}
+
+static int run_workers(git_packfile_resolver *resolver)
+{
+	git_object_size_t wanted_threads;
+	int error;
+
+	if (!resolver->running_threads) {
+		if (resolver->next_root >= resolver->root_limit &&
+		    resolver->next_late >= resolver->late_bases.size)
+			return 0;
+
+		/* Don't start threads that won't have much to do. */
+		wanted_threads = 1 + resolver->published_position / CONTENT_PER_THREAD;
+
+		if (start_threads(resolver, (size_t)min(wanted_threads,
+				resolver->opts.threads)) < 0) {
+			git_packfile_resolver_stop(resolver);
+			return -1;
+		}
+	}
+
+	worker_thread(&resolver->workers[0]);
+
+	if ((error = finish_threads(resolver)) != 0)
+		return error;
+
+	/* Nothing is running; get ready to do this again if there's more. */
+	git_atomic32_set(&resolver->stopped, 0);
+	return 0;
+}
+
+/*
+ * We can only use the ref deltas once we know about all of them. Set them up,
+ * and find the ones with a base that was already resolved.
+ */
+static int prepare_ref_deltas(git_packfile_resolver *resolver)
+{
+	git_packfile_entry *entry;
+	struct late_base *late;
+	uint32_t deltas;
+	size_t i;
+
+	resolver->ref_deltas_ready = true;
+
+	if (!resolver->ref_deltas.size)
+		return 0;
+
+	git__qsort_r(resolver->ref_deltas.ptr, resolver->ref_deltas.size,
+		sizeof(struct ref_delta), ref_delta_cmp, NULL);
+
+	if (!git_packfile_resolver_resolved(resolver))
+		return 0;
+
+	for (i = 0; i < resolver->entries_len; i++) {
+		entry = get_entry(resolver, i);
+
+		if (!entry->resolved_type)
+			continue;
+
+		deltas = GIT_PACKFILE_NO_ENTRY;
+		take_ref_deltas(&deltas, resolver, (uint32_t)i);
+
+		if (deltas == GIT_PACKFILE_NO_ENTRY)
+			continue;
+
+		late = git_array_alloc(resolver->late_bases);
+		GIT_ERROR_CHECK_ALLOC(late);
+
+		late->entry_idx = (uint32_t)i;
+		late->position = entry->position;
+
+		entry->first_delta = deltas;
+		entry->state = ENTRY_LATE;
+	}
+
+	return 0;
+}
+
+int git_packfile_resolver_resolve(git_packfile_resolver *resolver)
+{
+	int error = -1;
+
+	GIT_ASSERT_ARG(resolver);
+
+	/* If the workers haven't started then we can do this in one pass. */
+	if (!resolver->running_threads && !resolver->ref_deltas_ready &&
+	    prepare_ref_deltas(resolver) < 0)
+		return -1;
+
+	if (publish_entries(resolver, true) < 0 ||
+	    (error = run_workers(resolver)) != 0) {
+		git_packfile_resolver_stop(resolver);
+		return error;
+	}
+
+	if (!resolver->ref_deltas_ready) {
+		if (prepare_ref_deltas(resolver) < 0)
+			return -1;
+
+		if ((error = run_workers(resolver)) != 0)
+			return error;
+	}
+
+	return report_progress(resolver);
 }
 
 int git_packfile_resolver_next_missing(
@@ -1192,17 +1470,17 @@ int git_packfile_resolver_load(
 	void **out,
 	size_t *out_len,
 	git_packfile_resolver *resolver,
-	const git_packfile_entry *entry)
+	size_t entry_idx)
 {
 	struct resolver_worker worker = {0};
 	struct object_data *object = NULL;
 	int error;
 
-	GIT_ASSERT_ARG(entry && entry->resolved_type);
+	GIT_ASSERT_ARG(entry_idx < resolver->entries_len &&
+		get_entry(resolver, entry_idx)->resolved_type);
 
 	if ((error = worker_init(&worker, resolver, 0)) < 0 ||
-	    (error = load_object(&object, &worker,
-			(uint32_t)(entry - resolver->entries.ptr))) < 0)
+	    (error = load_object(&object, &worker, (uint32_t)entry_idx)) < 0)
 		goto done;
 
 	*out = git__malloc(object->len + 1);
@@ -1217,12 +1495,16 @@ done:
 	return error;
 }
 
-const git_packfile_entry *git_packfile_resolver_entries(
-	size_t *out_len,
-	git_packfile_resolver *resolver)
+const git_packfile_entry *git_packfile_resolver_entry(
+	git_packfile_resolver *resolver,
+	size_t entry_idx)
 {
-	*out_len = resolver->entries.size;
-	return resolver->entries.ptr;
+	return get_entry(resolver, entry_idx);
+}
+
+size_t git_packfile_resolver_entrycount(git_packfile_resolver *resolver)
+{
+	return resolver->entries_len;
 }
 
 size_t git_packfile_resolver_resolved(git_packfile_resolver *resolver)
@@ -1230,15 +1512,30 @@ size_t git_packfile_resolver_resolved(git_packfile_resolver *resolver)
 	return (size_t)git_atomic_ssize_get(&resolver->resolved_objects);
 }
 
+size_t git_packfile_resolver_resolved_deltas(git_packfile_resolver *resolver)
+{
+	return (size_t)git_atomic_ssize_get(&resolver->resolved_deltas);
+}
+
 void git_packfile_resolver_free(git_packfile_resolver *resolver)
 {
+	size_t i;
+
 	if (!resolver)
 		return;
 
-	git_array_clear(resolver->entries);
-	git_array_clear(resolver->offset_deltas);
+	git_packfile_resolver_stop(resolver);
+
+	for (i = 0; resolver->workers && i < resolver->opts.threads; i++)
+		worker_dispose(&resolver->workers[i]);
+
+	for (i = 0; i < resolver->blocks_len; i++)
+		git__free(resolver->blocks[i]);
+
+	git__free(resolver->workers);
+	git__free(resolver->blocks);
 	git_array_clear(resolver->ref_deltas);
-	git__free(resolver->offset_start);
+	git_array_clear(resolver->late_bases);
 	git_mutex_free(&resolver->lock);
 	git__free(resolver);
 }

@@ -75,6 +75,7 @@ struct git_indexer {
 
 	unsigned int threads;
 	size_t memory_limit;
+	size_t stream_delay;
 	git_packfile_resolver *resolver;
 
 	uint32_t version;
@@ -240,16 +241,20 @@ static int object_resolved(
 		indexer, entry, data, len);
 }
 
-static int resolver_progress(size_t objects, size_t deltas, void *idx)
+static void update_progress(git_indexer *indexer, size_t objects, size_t deltas)
 {
-	git_indexer *indexer = (git_indexer *)idx;
-
 	/* Don't include the objects that we added to fix a thin pack. */
 	objects -= min(objects, indexer->progress.local_objects);
 
 	indexer->progress.indexed_objects = (unsigned int)objects;
 	indexer->progress.indexed_deltas = (unsigned int)deltas;
+}
 
+static int resolver_progress(size_t objects, size_t deltas, void *idx)
+{
+	git_indexer *indexer = (git_indexer *)idx;
+
+	update_progress(indexer, objects, deltas);
 	return do_progress_cb(indexer);
 }
 
@@ -271,6 +276,9 @@ static int parse_packfile_header(
 
 	resolver_opts.threads = indexer->threads;
 	resolver_opts.memory_limit = indexer->memory_limit;
+	resolver_opts.stream_delay = indexer->stream_delay;
+	resolver_opts.fd = indexer->packfile_fd;
+	resolver_opts.entries = entries;
 	resolver_opts.object_resolved = indexer->do_verify ? object_resolved : NULL;
 	resolver_opts.progress = resolver_progress;
 	resolver_opts.callback_data = indexer;
@@ -315,24 +323,35 @@ static int start_entry(
 	memset(&indexer->current_entry, 0, sizeof(git_packfile_entry));
 
 	indexer->current_entry.position = position;
-	indexer->current_entry.header_size = header_size;
+	indexer->current_entry.header_size = (uint8_t)header_size;
 	indexer->current_entry.type = (uint8_t)type;
 	indexer->current_entry.size = size;
 
 	return 0;
 }
 
-static int complete_entry(git_indexer *indexer, uint32_t crc32)
+static int complete_entry(
+	git_indexer *indexer,
+	git_object_size_t compressed_size,
+	uint32_t crc32)
 {
+	int error;
+
+	indexer->current_entry.compressed_size = compressed_size;
 	indexer->current_entry.crc32 = crc32;
 
-	if (git_packfile_resolver_add(indexer->resolver,
+	if ((error = git_packfile_resolver_add(indexer->resolver,
 			&indexer->current_entry,
 			&indexer->current_base_id,
-			indexer->current_base_position) < 0)
-		return -1;
+			indexer->current_base_position)) != 0)
+		return error;
 
 	indexer->progress.received_objects++;
+
+	/* We may be resolving in the background. */
+	update_progress(indexer,
+		git_packfile_resolver_resolved(indexer->resolver),
+		git_packfile_resolver_resolved_deltas(indexer->resolver));
 
 	return do_progress_cb(indexer);
 }
@@ -353,10 +372,9 @@ static int parse_object_complete(
 	git_oid *oid,
 	void *idx)
 {
-	GIT_UNUSED(compressed_size);
 	GIT_UNUSED(oid);
 
-	return complete_entry((git_indexer *)idx, compressed_crc);
+	return complete_entry((git_indexer *)idx, compressed_size, compressed_crc);
 }
 
 static int parse_delta_start(
@@ -394,11 +412,9 @@ static int parse_delta_complete(
 {
 	git_indexer *indexer = (git_indexer *)idx;
 
-	GIT_UNUSED(compressed_size);
-
 	indexer->progress.total_deltas++;
 
-	return complete_entry(indexer, compressed_crc);
+	return complete_entry(indexer, compressed_size, compressed_crc);
 }
 
 static int parse_packfile_complete(
@@ -481,10 +497,12 @@ void git_indexer__set_fsync(git_indexer *indexer, int do_fsync)
 void git_indexer__set_limits(
 	git_indexer *indexer,
 	unsigned int threads,
-	size_t memory_limit)
+	size_t memory_limit,
+	size_t stream_delay)
 {
 	indexer->threads = threads;
 	indexer->memory_limit = memory_limit;
+	indexer->stream_delay = stream_delay;
 }
 
 const char *git_indexer_name(const git_indexer *indexer)
@@ -561,7 +579,9 @@ int git_indexer_append(
 	if (indexer->packfile_size > indexer->progress.received_bytes)
 		indexer->progress.received_bytes = (size_t)indexer->packfile_size;
 
-	error = git_packfile_parser_parse(indexer->parser, data, len);
+	/* We won't be able to continue after an error, so stop any threads. */
+	if ((error = git_packfile_parser_parse(indexer->parser, data, len)) != 0)
+		git_packfile_resolver_stop(indexer->resolver);
 
 	if (stats)
 		memcpy(stats, &indexer->progress, sizeof(git_indexer_progress));
@@ -600,7 +620,8 @@ static int insert_thin_base(git_indexer *indexer, const git_oid *base_id)
 	crc = git__crc32_update(crc,
 		(const unsigned char *)deflated.ptr, deflated.size);
 
-	entry.header_size = (uint16_t)header_len;
+	entry.header_size = (uint8_t)header_len;
+	entry.compressed_size = header_len + deflated.size;
 	entry.crc32 = crc;
 
 	if ((error = git_packfile_resolver_add(indexer->resolver, &entry, NULL, 0)) < 0)
@@ -683,8 +704,7 @@ static int resolve_objects(git_indexer *indexer)
 	indexer->packfile_size -= hash_len;
 
 	while (true) {
-		if ((error = git_packfile_resolver_resolve(indexer->resolver,
-				indexer->packfile_fd, indexer->packfile_size)) != 0)
+		if ((error = git_packfile_resolver_resolve(indexer->resolver)) != 0)
 			return error;
 
 		/*
@@ -735,16 +755,24 @@ static int resolve_objects(git_indexer *indexer)
 
 /* Index */
 
+GIT_INLINE(const git_oid *) entry_id(
+	git_packfile_resolver *resolver,
+	uint32_t entry_idx)
+{
+	return &git_packfile_resolver_entry(resolver, entry_idx)->id;
+}
+
 static int index_entry_cmp(const void *_a, const void *_b, void *payload)
 {
-	const git_packfile_entry *entries = payload;
+	git_packfile_resolver *resolver = payload;
 	const struct index_entry *a = _a, *b = _b;
 	int cmp;
 
 	if (a->prefix != b->prefix)
 		return (a->prefix < b->prefix) ? -1 : 1;
 
-	if ((cmp = git_oid__cmp(&entries[a->entry_idx].id, &entries[b->entry_idx].id)) != 0)
+	if ((cmp = git_oid__cmp(entry_id(resolver, a->entry_idx),
+			entry_id(resolver, b->entry_idx))) != 0)
 		return cmp;
 
 	return (a->entry_idx < b->entry_idx) ? -1 : (a->entry_idx > b->entry_idx);
@@ -760,11 +788,9 @@ GIT_INLINE(uint32_t) index_prefix(const git_oid *id)
 
 static int sort_index(git_indexer *indexer)
 {
-	const git_packfile_entry *entries;
+	git_packfile_resolver *resolver = indexer->resolver;
 	struct index_entry *index;
-	size_t entries_len, i;
-
-	entries = git_packfile_resolver_entries(&entries_len, indexer->resolver);
+	size_t entries_len = git_packfile_resolver_entrycount(resolver), i;
 
 	index = git__mallocarray(max(entries_len, 1), sizeof(struct index_entry));
 	GIT_ERROR_CHECK_ALLOC(index);
@@ -773,12 +799,12 @@ static int sort_index(git_indexer *indexer)
 	indexer->index_len = entries_len;
 
 	for (i = 0; i < entries_len; i++) {
-		index[i].prefix = index_prefix(&entries[i].id);
+		index[i].prefix = index_prefix(entry_id(resolver, (uint32_t)i));
 		index[i].entry_idx = (uint32_t)i;
 	}
 
 	git__qsort_r(index, entries_len, sizeof(struct index_entry),
-		index_entry_cmp, (void *)entries);
+		index_entry_cmp, resolver);
 
 	/*
 	 * Packfiles should not have duplicates, but we may have added a base
@@ -787,11 +813,11 @@ static int sort_index(git_indexer *indexer)
 	for (i = 1; i < entries_len; i++) {
 		if (index[i].prefix == index[i - 1].prefix &&
 		    index[i].entry_idx < indexer->entries &&
-		    git_oid_equal(&entries[index[i].entry_idx].id,
-				&entries[index[i - 1].entry_idx].id)) {
+		    git_oid_equal(entry_id(resolver, index[i].entry_idx),
+				entry_id(resolver, index[i - 1].entry_idx))) {
 			git_error_set(GIT_ERROR_INDEXER,
 				"duplicate object %s found in pack",
-				git_oid_tostr_s(&entries[index[i].entry_idx].id));
+				git_oid_tostr_s(entry_id(resolver, index[i].entry_idx)));
 			return -1;
 		}
 	}
@@ -801,11 +827,8 @@ static int sort_index(git_indexer *indexer)
 
 static bool index_contains(git_indexer *indexer, const git_oid *id)
 {
-	const git_packfile_entry *entries;
 	uint32_t prefix = index_prefix(id);
-	size_t entries_len, start = 0, end = indexer->index_len, mid;
-
-	entries = git_packfile_resolver_entries(&entries_len, indexer->resolver);
+	size_t start = 0, end = indexer->index_len, mid;
 
 	while (start < end) {
 		mid = start + (end - start) / 2;
@@ -818,7 +841,8 @@ static bool index_contains(git_indexer *indexer, const git_oid *id)
 
 	for (; start < indexer->index_len &&
 	       indexer->index[start].prefix == prefix; start++) {
-		if (git_oid_equal(&entries[indexer->index[start].entry_idx].id, id))
+		if (git_oid_equal(entry_id(indexer->resolver,
+				indexer->index[start].entry_idx), id))
 			return true;
 	}
 
@@ -834,25 +858,27 @@ static int find_new_references(
 	struct referenced_ids *new_references,
 	git_indexer *indexer)
 {
-	const git_packfile_entry *entries;
+	const git_packfile_entry *entry;
 	size_t entries_len, data_len, i;
 	void *data;
 	int error;
 
-	entries = git_packfile_resolver_entries(&entries_len, indexer->resolver);
+	entries_len = git_packfile_resolver_entrycount(indexer->resolver);
 
 	for (i = 0; i < entries_len; i++) {
-		if (entries[i].resolved_type == GIT_OBJECT_BLOB ||
-		    git_odb_exists_ext(indexer->odb, &entries[i].id,
+		entry = git_packfile_resolver_entry(indexer->resolver, i);
+
+		if (entry->resolved_type == GIT_OBJECT_BLOB ||
+		    git_odb_exists_ext(indexer->odb, &entry->id,
 				GIT_ODB_LOOKUP_NO_REFRESH))
 			continue;
 
 		if (git_packfile_resolver_load(&data, &data_len,
-				indexer->resolver, &entries[i]) < 0)
+				indexer->resolver, i) < 0)
 			return -1;
 
 		error = add_references(new_references, indexer,
-			&entries[i], data, data_len);
+			entry, data, data_len);
 		git__free(data);
 
 		if (error < 0)
@@ -919,13 +945,12 @@ done:
 
 static int write_index(git_filebuf *index_file, git_indexer *indexer)
 {
-	const git_packfile_entry *entries, *entry;
+	const git_packfile_entry *entry;
 	struct git_pack_idx_header header;
 	unsigned char checksum[GIT_HASH_MAX_SIZE];
 	uint32_t fanout[256] = {0}, long_offsets = 0, value, long_value[2];
-	size_t oid_size, entries_len, i;
+	size_t oid_size, i;
 
-	entries = git_packfile_resolver_entries(&entries_len, indexer->resolver);
 	oid_size = git_oid_size(indexer->oid_type);
 
 	header.idx_signature = htonl(PACK_IDX_SIGNATURE);
@@ -950,7 +975,8 @@ static int write_index(git_filebuf *index_file, git_indexer *indexer)
 
 	/* Object IDs */
 	for (i = 0; i < indexer->index_len; i++) {
-		entry = &entries[indexer->index[i].entry_idx];
+		entry = git_packfile_resolver_entry(indexer->resolver,
+			indexer->index[i].entry_idx);
 
 		if (git_filebuf_write(index_file, entry->id.id, oid_size) < 0)
 			return -1;
@@ -958,7 +984,8 @@ static int write_index(git_filebuf *index_file, git_indexer *indexer)
 
 	/* CRC32s */
 	for (i = 0; i < indexer->index_len; i++) {
-		entry = &entries[indexer->index[i].entry_idx];
+		entry = git_packfile_resolver_entry(indexer->resolver,
+			indexer->index[i].entry_idx);
 		value = htonl(entry->crc32);
 
 		if (git_filebuf_write(index_file, &value, sizeof(value)) < 0)
@@ -967,7 +994,8 @@ static int write_index(git_filebuf *index_file, git_indexer *indexer)
 
 	/* Small (31-bit) offsets, or a position in the table of long offsets */
 	for (i = 0; i < indexer->index_len; i++) {
-		entry = &entries[indexer->index[i].entry_idx];
+		entry = git_packfile_resolver_entry(indexer->resolver,
+			indexer->index[i].entry_idx);
 
 		if (entry->position > 0x7fffffff)
 			value = htonl(0x80000000 | long_offsets++);
@@ -980,7 +1008,8 @@ static int write_index(git_filebuf *index_file, git_indexer *indexer)
 
 	/* Long offsets */
 	for (i = 0; long_offsets > 0 && i < indexer->index_len; i++) {
-		entry = &entries[indexer->index[i].entry_idx];
+		entry = git_packfile_resolver_entry(indexer->resolver,
+			indexer->index[i].entry_idx);
 
 		if (entry->position <= 0x7fffffff)
 			continue;
@@ -1095,6 +1124,9 @@ void git_indexer_free(git_indexer *indexer)
 
 	if (!indexer)
 		return;
+
+	/* The threads use the packfile and the referenced IDs. */
+	git_packfile_resolver_stop(indexer->resolver);
 
 	if (indexer->packfile_fd >= 0)
 		p_close(indexer->packfile_fd);

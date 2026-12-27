@@ -15,12 +15,15 @@ extern void git_indexer__set_fsync(git_indexer *idx, int do_fsync);
 
 /*
  * Set the number of threads used to resolve deltas, and the approximate
- * amount of memory to use for their bases. A value of 0 (the default)
- * selects either automatically. This must be set before adding any data.
+ * amount of memory to use for their bases. The stream delay is how far to
+ * stay behind the end of the packfile when resolving deltas as it's being
+ * received, in bytes. A value of 0 (the default) selects any of these
+ * automatically. This must be set before adding any data.
  */
 extern void git_indexer__set_limits(
 	git_indexer *idx,
 	unsigned int threads,
-	size_t memory_limit);
+	size_t memory_limit,
+	size_t stream_delay);
 
 #endif

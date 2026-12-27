@@ -289,9 +289,11 @@ int cli_progress_fetch_transfer(const git_indexer_progress *stats, void *payload
 		 * Upgrade from receiving to resolving; do this after the
 		 * final call to cli_progress_fetch_receiving (above) to
 		 * ensure that we've printed a final "done" string after
-		 * any sideband data.
+		 * any sideband data. Deltas may be resolved while we're still
+		 * receiving, so wait until we have everything.
 		 */
-		if (!stats->indexed_deltas)
+		if (stats->received_objects < stats->total_objects ||
+		    !stats->indexed_deltas)
 			break;
 
 		progress_complete(progress);
@@ -326,7 +328,9 @@ int cli_progress_indexer(
 		if ((error = indexer_indexing(progress, stats)) < 0)
 			break;
 
-		if (stats->indexed_deltas == stats->total_deltas)
+		/* The number of deltas isn't known until we have everything. */
+		if (stats->received_objects < stats->total_objects ||
+		    !stats->total_deltas)
 			break;
 
 		progress_complete(progress);
