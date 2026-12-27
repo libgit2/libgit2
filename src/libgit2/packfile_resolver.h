@@ -1,0 +1,143 @@
+/*
+ * Copyright (C) the libgit2 contributors. All rights reserved.
+ *
+ * This file is part of libgit2, distributed under the GNU GPL v2 with
+ * a Linking Exception. For full terms see the included COPYING file.
+ */
+#ifndef INCLUDE_packfile_resolver_h__
+#define INCLUDE_packfile_resolver_h__
+
+#include "git2_util.h"
+
+#include "oid.h"
+
+/*
+ * The packfile resolver calculates the IDs (and types) of all the objects
+ * in a packfile, applying deltas to do so. Add each entry in the packfile,
+ * in order - most likely from the `git_packfile_parser` callbacks - and
+ * then resolve them. Entries are resolved by several threads.
+ */
+typedef struct git_packfile_resolver git_packfile_resolver;
+
+/* The packfile entry has no base, or its base is not (yet) known */
+#define GIT_PACKFILE_NO_BASE UINT32_MAX
+
+typedef struct {
+	/* Position of the entry in the packfile */
+	git_object_size_t position;
+
+	/* Inflated size of the entry; for deltas, this is the delta's size */
+	git_object_size_t size;
+
+	uint32_t crc32;
+
+	/* Index of the entry that this is a delta of */
+	uint32_t base_idx;
+
+	uint16_t header_size;
+
+	/* The `git_object_t` in the packfile, which may be a delta */
+	uint8_t type;
+
+	/* The `git_object_t` of the object itself, or 0 when unresolved */
+	uint8_t resolved_type;
+
+	/* The object ID, once resolved */
+	git_oid id;
+} git_packfile_entry;
+
+typedef struct {
+	/* Number of threads to use; 0 to select this automatically. */
+	unsigned int threads;
+
+	/*
+	 * Approximate limit for the memory used by objects that are waiting
+	 * for their deltas to be resolved; 0 to select this automatically.
+	 */
+	size_t memory_limit;
+
+	/*
+	 * Called when each object is resolved, with its contents. The `data`
+	 * is `NULL` for large blobs, which are not kept in memory. This is
+	 * called from many threads at once; `worker_idx` is unique among the
+	 * concurrent callers, and less than `git_packfile_resolver_threads`.
+	 */
+	int (*object_resolved)(
+		const git_packfile_entry *entry,
+		const void *data,
+		size_t len,
+		size_t worker_idx,
+		void *callback_data);
+
+	/*
+	 * Called periodically with the total number of objects and deltas
+	 * that have been resolved. This is only called on the thread that
+	 * called `git_packfile_resolver_resolve`. Return non-zero to stop.
+	 */
+	int (*progress)(size_t objects, size_t deltas, void *callback_data);
+
+	void *callback_data;
+} git_packfile_resolver_options;
+
+int git_packfile_resolver_new(
+	git_packfile_resolver **out,
+	git_oid_t oid_type,
+	const git_packfile_resolver_options *opts);
+
+/* The maximum number of threads that will be used. */
+size_t git_packfile_resolver_threads(git_packfile_resolver *resolver);
+
+/*
+ * Add an entry to the resolver; entries must be added in order of their
+ * position in the packfile. The `base_id` is only used for ref deltas, and
+ * the `base_position` is only used for offset deltas.
+ */
+int git_packfile_resolver_add(
+	git_packfile_resolver *resolver,
+	const git_packfile_entry *entry,
+	const git_oid *base_id,
+	git_object_size_t base_position);
+
+/*
+ * Resolve the entries that have not been resolved. The `fd` is the packfile,
+ * which must be readable, and `content_size` is its size without the trailer.
+ *
+ * Ref deltas are not resolved when their base is not in the packfile. This
+ * is not an error; use `git_packfile_resolver_next_missing` to find them.
+ * This can be called again once their bases are added.
+ */
+int git_packfile_resolver_resolve(
+	git_packfile_resolver *resolver,
+	int fd,
+	git_object_size_t content_size);
+
+/*
+ * Iterate the IDs of the bases of the unresolved ref deltas. The `iter`
+ * should start at 0. Returns `GIT_ITEROVER` when there are no more.
+ */
+int git_packfile_resolver_next_missing(
+	const git_oid **out,
+	size_t *iter,
+	git_packfile_resolver *resolver);
+
+/*
+ * Load the contents of a resolved object. This must not be called while
+ * objects are being resolved. The caller must `git__free` the data.
+ */
+int git_packfile_resolver_load(
+	void **out,
+	size_t *out_len,
+	git_packfile_resolver *resolver,
+	const git_packfile_entry *entry);
+
+/* The entries, in the order that they were added. */
+const git_packfile_entry *git_packfile_resolver_entries(
+	size_t *out_len,
+	git_packfile_resolver *resolver);
+
+/* The number of entries that are resolved. */
+size_t git_packfile_resolver_resolved(git_packfile_resolver *resolver);
+
+void git_packfile_resolver_free(git_packfile_resolver *resolver);
+
+#endif
