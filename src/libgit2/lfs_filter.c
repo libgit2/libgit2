@@ -51,6 +51,32 @@ int git_lfs_cancel_get(void)
 }
 
 /*
+ * Upload enablement.
+ *
+ * Git LFS upload (the clean-filter direction, see lfs_transfer()) is
+ * disabled by default. The clean filter runs for many read-only
+ * operations (status, diff, add, commit) that merely re-hash a
+ * working-tree file, not just for an actual push; without this guard,
+ * any such operation could trigger an unsolicited network request and
+ * upload locally modified content to the LFS server. An embedding
+ * application that genuinely intends to push LFS objects must opt in
+ * explicitly by calling git_lfs_upload_enabled_set(1); until then, the
+ * clean filter behaves as a pure, local, network-free pointer
+ * transform and any would-be upload is treated as a safe no-op.
+ */
+static git_atomic32 g_lfs_upload_enabled;
+
+void git_lfs_upload_enabled_set(int value)
+{
+	git_atomic32_set(&g_lfs_upload_enabled, value);
+}
+
+int git_lfs_upload_enabled_get(void)
+{
+	return git_atomic32_get(&g_lfs_upload_enabled);
+}
+
+/*
  * Credentials.
  *
  * The LFS batch API and object transfer requests performed by this filter
@@ -1983,7 +2009,13 @@ static void lfs_transfer(git_filter *self, void *payload)
 	}
 
 	if (!la->is_download) {
-		lfs_upload_object(la);
+		/* Uploads are disabled unless the embedding application has
+		 * explicitly opted in via git_lfs_upload_enabled_set(1); see
+		 * the doc comment above that function for rationale. Treat a
+		 * disabled upload the same as a missing remote/path: a safe,
+		 * silent no-op rather than an error. */
+		if (git_lfs_upload_enabled_get())
+			lfs_upload_object(la);
 		goto done;
 	}
 
