@@ -25,6 +25,12 @@
 #include "hashmap_str_icase.h"
 #include "apply.h"
 
+/*
+ * The maximum object size, defined in indexer.c and set with
+ * GIT_OPT_SET_PACK_MAX_OBJECT_SIZE; delta.c applies the same limit.
+ */
+extern size_t git_indexer__max_object_size;
+
 typedef struct {
 	/* The lines that we allocate ourself are allocated out of the pool.
 	 * (Lines may have been allocated out of the diff.)
@@ -580,16 +586,29 @@ static int apply_binary_delta(
 	if (binary_file->datalen == 0)
 		return git_str_put(out, source, source_len);
 
-	error = git_zstream_inflatebuf(&inflated,
-		binary_file->data, binary_file->datalen);
+	/*
+	 * The binary patch header declares how large the inflated data is
+	 * supposed to be.  Honour that declaration: reject a declared size
+	 * that exceeds the configured maximum, and stop inflating once the
+	 * declared size is reached, so that an inconsistent patch fails
+	 * early instead of inflating to whatever the stream contains.
+	 */
+	if (binary_file->inflatedlen > git_indexer__max_object_size)
+		return apply_err("binary delta is larger than the maximum object size");
 
-	if (!error && inflated.size != binary_file->inflatedlen) {
+	error = git_zstream_inflatebuf_limit(&inflated,
+		binary_file->data, binary_file->datalen,
+		binary_file->inflatedlen);
+
+	if (error < 0 && inflated.size > binary_file->inflatedlen)
 		error = apply_err("inflated delta does not match expected length");
-		git_str_dispose(out);
-	}
+	else if (!error && inflated.size != binary_file->inflatedlen)
+		error = apply_err("inflated delta does not match expected length");
 
-	if (error < 0)
+	if (error < 0) {
+		git_str_dispose(out);
 		goto done;
+	}
 
 	if (binary_file->type == GIT_DIFF_BINARY_DELTA) {
 		void *data;

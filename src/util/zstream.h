@@ -51,4 +51,19 @@ void git_zstream_reset(git_zstream *zstream);
 int git_zstream_deflatebuf(git_str *out, const void *in, size_t in_len);
 int git_zstream_inflatebuf(git_str *out, const void *in, size_t in_len);
 
+/**
+ * Inflate `in` into `out`, refusing to produce more than `max_out` bytes.
+ *
+ * Callers that know the expected size of the inflated data (for example
+ * from the header of a binary patch) should use this variant: the output
+ * of the stream is capped at `max_out`, so a stream that would expand to
+ * more than the caller accepted is reported as an error instead of being
+ * inflated in full.
+ */
+int git_zstream_inflatebuf_limit(
+	git_str *out,
+	const void *in,
+	size_t in_len,
+	size_t max_out);
+
 #endif

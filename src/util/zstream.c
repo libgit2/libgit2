@@ -175,10 +175,24 @@ int git_zstream_get_output(void *out, size_t *out_len, git_zstream *zstream)
 	return 0;
 }
 
-static int zstream_buf(git_str *out, const void *in, size_t in_len, git_zstream_t type)
+static int zstream_buf(
+	git_str *out,
+	const void *in,
+	size_t in_len,
+	git_zstream_t type,
+	size_t max_out)
 {
 	git_zstream zs = GIT_ZSTREAM_INIT;
 	int error = 0;
+	size_t limit = max_out;
+
+	/* Allow exactly one byte more than the caller's limit so we can tell
+	 * "the stream ended right at the limit" apart from "the stream wants to
+	 * produce more than the caller accepts" -- without allocating more
+	 * than limit + 1 bytes.
+	 */
+	if (max_out < SIZE_MAX)
+		limit = max_out + 1;
 
 	if ((error = git_zstream_init(&zs, type)) < 0)
 		return error;
@@ -189,10 +203,27 @@ static int zstream_buf(git_str *out, const void *in, size_t in_len, git_zstream_
 	while (!git_zstream_done(&zs)) {
 		size_t step = git_zstream_suggest_output_len(&zs), written;
 
+		/* Never produce more than the caller is willing to accept: a
+		 * deflate stream can expand by a factor of ~1000, so the size of
+		 * the compressed input says nothing about how much memory the
+		 * output will need.
+		 */
+		if (out->size >= limit) {
+			git_error_set(GIT_ERROR_ZLIB,
+				"inflated data exceeds the expected size");
+			error = -1;
+			goto done;
+		}
+
+		if (step > limit - out->size)
+			step = limit - out->size;
+
 		if ((error = git_str_grow_by(out, step)) < 0)
 			goto done;
 
-		written = out->asize - out->size;
+		/* the buffer may have more room than we asked for, but the output
+		 * of this round must not exceed the caller's limit either way */
+		written = min(out->asize - out->size, step);
 
 		if ((error = git_zstream_get_output(
 				out->ptr + out->size, &written, &zs)) < 0)
@@ -201,8 +232,13 @@ static int zstream_buf(git_str *out, const void *in, size_t in_len, git_zstream_
 		out->size += written;
 	}
 
+	if (out->size > max_out) {
+		git_error_set(GIT_ERROR_ZLIB, "inflated data exceeds the expected size");
+		error = -1;
+	}
+
 	/* NULL terminate for consistency if possible */
-	if (out->size < out->asize)
+	if (!error && out->size < out->asize)
 		out->ptr[out->size] = '\0';
 
 done:
@@ -212,10 +248,19 @@ done:
 
 int git_zstream_deflatebuf(git_str *out, const void *in, size_t in_len)
 {
-	return zstream_buf(out, in, in_len, GIT_ZSTREAM_DEFLATE);
+	return zstream_buf(out, in, in_len, GIT_ZSTREAM_DEFLATE, SIZE_MAX);
 }
 
 int git_zstream_inflatebuf(git_str *out, const void *in, size_t in_len)
 {
-	return zstream_buf(out, in, in_len, GIT_ZSTREAM_INFLATE);
+	return zstream_buf(out, in, in_len, GIT_ZSTREAM_INFLATE, SIZE_MAX);
+}
+
+int git_zstream_inflatebuf_limit(
+	git_str *out,
+	const void *in,
+	size_t in_len,
+	size_t max_out)
+{
+	return zstream_buf(out, in, in_len, GIT_ZSTREAM_INFLATE, max_out);
 }
