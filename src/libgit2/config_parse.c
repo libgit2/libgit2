@@ -345,19 +345,17 @@ static int parse_multiline_variable(git_config_parser *reader, git_str *value, i
 			goto out;
 		}
 
+		quote_count = strip_comments(line, in_quotes);
+
 		/*
-		 * We've reached the end of the file, there is no continuation.
+		 * The end of the file, a blank line or a line with only a
+		 * comment has no continuation, so the value ends here.
 		 * (this is not an error).
 		 */
 		if (line[0] == '\0') {
 			error = 0;
 			goto out;
 		}
-
-		/* If it was just a comment, pretend it didn't exist */
-		quote_count = strip_comments(line, in_quotes);
-		if (line[0] == '\0')
-			goto next;
 
 		if ((error = unescape_line(&proc_line, &multiline,
 					   line, &in_quotes)) < 0)
@@ -367,7 +365,6 @@ static int parse_multiline_variable(git_config_parser *reader, git_str *value, i
 		if ((error = git_str_puts(value, proc_line)) < 0)
 			goto out;
 
-next:
 		git__free(line);
 		git__free(proc_line);
 		in_quotes = quote_count;
