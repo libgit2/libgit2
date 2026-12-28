@@ -71,6 +71,13 @@ const git_tree_cache *git_tree_cache_get(const git_tree_cache *tree, const char 
 	}
 }
 
+/*
+ * Each serialized entry needs at least a NUL-terminated name, a negative
+ * entry count (or a non-negative count with an OID), a space, a child count,
+ * and a newline -- 6 bytes at minimum ("\0-1 0\n").
+ */
+#define MIN_TREE_CACHE_ENTRY_SIZE 6
+
 static int read_tree_internal(
 	git_tree_cache **out,
 	const char **buffer_in,
@@ -81,9 +88,12 @@ static int read_tree_internal(
 	git_tree_cache *tree = NULL;
 	const char *name_start, *buffer;
 	size_t oid_size = git_oid_size(oid_type);
-	int count;
+	int32_t count;
 
 	buffer = name_start = *buffer_in;
+
+	if (buffer >= buffer_end)
+		goto corrupted;
 
 	if ((buffer = memchr(buffer, '\0', buffer_end - buffer)) == NULL)
 		goto corrupted;
@@ -100,22 +110,24 @@ static int read_tree_internal(
 
 	tree->entry_count = count;
 
-	if (*buffer != ' ' || ++buffer >= buffer_end)
+	if (buffer >= buffer_end || *buffer != ' ' || ++buffer >= buffer_end)
 		goto corrupted;
 
 	 /* Number of children of the tree, newline-terminated */
 	if (git__strntol32(&count, buffer, buffer_end - buffer, &buffer, 10) < 0 || count < 0)
 		goto corrupted;
 
-	tree->children_count = count;
+	tree->children_count = (size_t)count;
 
-	if (*buffer != '\n' || ++buffer > buffer_end)
+	if (buffer >= buffer_end || *buffer != '\n')
 		goto corrupted;
+
+	buffer++;
 
 	/* The OID is only there if it's not invalidated */
 	if (tree->entry_count >= 0) {
 		/* 160-bit SHA-1 for this tree and it's children */
-		if (buffer + oid_size > buffer_end)
+		if ((size_t)(buffer_end - buffer) < oid_size)
 			goto corrupted;
 
 		git_oid_from_raw(&tree->oid, (const unsigned char *)buffer, oid_type);
@@ -126,6 +138,9 @@ static int read_tree_internal(
 	if (tree->children_count > 0) {
 		size_t i, bufsize;
 
+		if (tree->children_count > (size_t)(buffer_end - buffer) / MIN_TREE_CACHE_ENTRY_SIZE)
+			goto corrupted;
+
 		GIT_ERROR_CHECK_ALLOC_MULTIPLY(&bufsize, tree->children_count, sizeof(git_tree_cache*));
 
 		tree->children = git_pool_malloc(pool, bufsize);
@@ -134,8 +149,11 @@ static int read_tree_internal(
 		memset(tree->children, 0x0, bufsize);
 
 		for (i = 0; i < tree->children_count; ++i) {
-			if (read_tree_internal(&tree->children[i], &buffer, buffer_end, oid_type, pool) < 0)
-				goto corrupted;
+			const char *child_end = buffer_end -
+				(size_t)(tree->children_count - 1 - i) * MIN_TREE_CACHE_ENTRY_SIZE;
+
+			if (read_tree_internal(&tree->children[i], &buffer, child_end, oid_type, pool) < 0)
+				return -1;
 		}
 	}
 
@@ -155,9 +173,17 @@ int git_tree_cache_read(
 	git_oid_t oid_type,
 	git_pool *pool)
 {
-	const char *buffer_end = buffer + buffer_size;
+	const char *buffer_end;
+	git_tree_cache *parsed = NULL;
 
-	if (read_tree_internal(tree, &buffer, buffer_end, oid_type, pool) < 0)
+	if (!buffer || !buffer_size) {
+		git_error_set(GIT_ERROR_INDEX, "corrupted TREE extension in index");
+		return -1;
+	}
+
+	buffer_end = buffer + buffer_size;
+
+	if (read_tree_internal(&parsed, &buffer, buffer_end, oid_type, pool) < 0)
 		return -1;
 
 	if (buffer < buffer_end) {
@@ -165,6 +191,7 @@ int git_tree_cache_read(
 		return -1;
 	}
 
+	*tree = parsed;
 	return 0;
 }
 
