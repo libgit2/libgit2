@@ -78,7 +78,16 @@ typedef enum {
 	 *
 	 * @see git_credential_ssh_key_memory_new
 	 */
-	GIT_CREDENTIAL_SSH_MEMORY = (1u << 6)
+	GIT_CREDENTIAL_SSH_MEMORY = (1u << 6),
+
+	/**
+	 * An SSH key-based authentication request using a FIDO/U2F
+	 * security key (an OpenSSH `-sk` key type), with a callback
+	 * that communicates with the authenticator.
+	 *
+	 * @see git_credential_ssh_sk_new
+	 */
+	GIT_CREDENTIAL_SSH_SK = (1u << 7)
 } git_credential_t;
 
 /**
@@ -108,6 +117,11 @@ typedef struct git_credential_ssh_interactive git_credential_ssh_interactive;
  * A key with a custom signature function
  */
 typedef struct git_credential_ssh_custom git_credential_ssh_custom;
+
+/**
+ * A FIDO/U2F security key backed ssh key (an OpenSSH `-sk` key type)
+ */
+typedef struct git_credential_ssh_sk git_credential_ssh_sk;
 
 /**
  * Credential acquisition callback.
@@ -242,6 +256,10 @@ GIT_EXTERN(int) git_credential_ssh_key_memory_new(
 typedef struct _LIBSSH2_SESSION LIBSSH2_SESSION;
 typedef struct _LIBSSH2_USERAUTH_KBDINT_PROMPT LIBSSH2_USERAUTH_KBDINT_PROMPT;
 typedef struct _LIBSSH2_USERAUTH_KBDINT_RESPONSE LIBSSH2_USERAUTH_KBDINT_RESPONSE;
+typedef struct _LIBSSH2_SK_SIG_INFO LIBSSH2_SK_SIG_INFO;
+#elif LIBSSH2_VERSION_NUM < 0x010b00
+/* Security key support was added in libssh2 1.11.0 */
+typedef struct _LIBSSH2_SK_SIG_INFO LIBSSH2_SK_SIG_INFO;
 #endif
 
 /**
@@ -335,6 +353,86 @@ GIT_EXTERN(int) git_credential_ssh_custom_new(
 	const char *publickey,
 	size_t publickey_len,
 	git_credential_sign_cb sign_callback,
+	void *payload);
+
+/**
+ * Callback for signing with a FIDO/U2F security key.
+ *
+ * This callback is responsible for communicating with the hardware
+ * authenticator (for example using libfido2) to produce a signature.
+ * It has the signature of libssh2's `LIBSSH2_USERAUTH_SK_SIGN_FUNC`;
+ * see `libssh2_userauth_publickey_sk(3)` for the details of each
+ * argument and for how `sig_info` must be filled in. libssh2 takes
+ * ownership of the signature buffers in `sig_info` and frees them
+ * with the session's allocator; libgit2 creates its sessions with
+ * libssh2's default allocator, so they must be allocated with
+ * `malloc`.
+ *
+ * @param session the libssh2 session
+ * @param[out] sig_info the signature, flags and counter returned by
+ *        the authenticator
+ * @param data the data to sign
+ * @param data_len the length of the data
+ * @param algorithm the signing algorithm; `LIBSSH2_HOSTKEY_TYPE_ED25519`
+ *        or `LIBSSH2_HOSTKEY_TYPE_ECDSA_256`
+ * @param flags the options stored in the key; a bitmask of
+ *        `LIBSSH2_SK_PRESENCE_REQUIRED` and
+ *        `LIBSSH2_SK_VERIFICATION_REQUIRED`
+ * @param application the application (relying party) stored in the
+ *        key, usually "ssh:"
+ * @param key_handle the key handle to give to the authenticator
+ * @param handle_len the length of the key handle
+ * @param abstract pointer to the payload given to
+ *        `git_credential_ssh_sk_new`
+ * @return 0 for success, < 0 to indicate an error
+ */
+typedef int GIT_CALLBACK(git_credential_ssh_sk_sign_cb)(
+	LIBSSH2_SESSION *session,
+	LIBSSH2_SK_SIG_INFO *sig_info,
+	const unsigned char *data, size_t data_len,
+	int algorithm, uint8_t flags,
+	const char *application,
+	const unsigned char *key_handle, size_t handle_len,
+	void **abstract);
+
+/**
+ * Create an ssh key credential for a FIDO/U2F security key (the
+ * OpenSSH `sk-ssh-ed25519@openssh.com` and
+ * `sk-ecdsa-sha2-nistp256@openssh.com` key types, as created by
+ * `ssh-keygen -t ed25519-sk` or `ssh-keygen -t ecdsa-sk`).
+ *
+ * The "private key" of such a key does not contain private key
+ * material; it holds the key handle that the authenticator needs in
+ * order to sign. The signing itself is delegated to `sign_callback`,
+ * which must talk to the authenticator.
+ *
+ * This wraps `libssh2_userauth_publickey_sk()`, and is only available
+ * when libgit2 is built against libssh2 1.11.0 or newer. libssh2
+ * itself only supports these keys with its OpenSSL backend.
+ *
+ * The supplied credential parameters will be internally duplicated.
+ *
+ * @param[out] out The newly created credential object.
+ * @param username username to use to authenticate
+ * @param publickey The contents (not the path) of the public key
+ *        file, or NULL to derive the public key from the private key
+ *        file. This is needed to authenticate with an OpenSSH
+ *        certificate (for example `~/.ssh/id_ed25519_sk-cert.pub`).
+ * @param privatekey The contents (not the path) of the private key
+ *        file, for example of `~/.ssh/id_ed25519_sk`.
+ * @param passphrase The passphrase of the private key file, or NULL.
+ * @param sign_callback The callback method that asks the
+ *        authenticator to sign the data during the challenge.
+ * @param payload Additional data to pass to the callback.
+ * @return 0 for success or an error code for failure
+ */
+GIT_EXTERN(int) git_credential_ssh_sk_new(
+	git_credential **out,
+	const char *username,
+	const char *publickey,
+	const char *privatekey,
+	const char *passphrase,
+	git_credential_ssh_sk_sign_cb sign_callback,
 	void *payload);
 
 /** @} */

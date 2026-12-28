@@ -363,6 +363,28 @@ static int _git_ssh_authenticate_session(
 			break;
 		}
 #endif
+#ifdef GIT_SSH_LIBSSH2_SK_CREDENTIALS
+		case GIT_CREDENTIAL_SSH_SK: {
+			git_credential_ssh_sk *c = (git_credential_ssh_sk *)cred;
+
+			GIT_ASSERT(c->username);
+			GIT_ASSERT(c->privatekey);
+			GIT_ASSERT(c->sign_callback);
+
+			rc = libssh2_userauth_publickey_sk(
+				session,
+				c->username,
+				strlen(c->username),
+				(const unsigned char *)c->publickey,
+				c->publickey ? strlen(c->publickey) : 0,
+				c->privatekey,
+				strlen(c->privatekey),
+				c->passphrase,
+				c->sign_callback,
+				&c->payload);
+			break;
+		}
+#endif
 		default:
 			rc = LIBSSH2_ERROR_AUTHENTICATION_FAILED;
 		}
@@ -1041,6 +1063,9 @@ static int list_auth_methods(int *out, LIBSSH2_SESSION *session, const char *use
 			*out |= GIT_CREDENTIAL_SSH_CUSTOM;
 #ifdef GIT_SSH_LIBSSH2_MEMORY_CREDENTIALS
 			*out |= GIT_CREDENTIAL_SSH_MEMORY;
+#endif
+#ifdef GIT_SSH_LIBSSH2_SK_CREDENTIALS
+			*out |= GIT_CREDENTIAL_SSH_SK;
 #endif
 			ptr += strlen(SSH_AUTH_PUBLICKEY);
 			continue;

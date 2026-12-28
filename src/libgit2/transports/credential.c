@@ -56,6 +56,11 @@ const char *git_credential_get_username(git_credential *cred)
 		git_credential_ssh_interactive *c = (git_credential_ssh_interactive *) cred;
 		return c->username;
 	}
+	case GIT_CREDENTIAL_SSH_SK:
+	{
+		git_credential_ssh_sk *c = (git_credential_ssh_sk *) cred;
+		return c->username;
+	}
 
 	default:
 		return NULL;
@@ -168,6 +173,32 @@ static void ssh_custom_free(struct git_credential *cred)
 
 	git__free(c);
 }
+
+#ifdef GIT_SSH_LIBSSH2_SK_CREDENTIALS
+static void ssh_sk_free(struct git_credential *cred)
+{
+	git_credential_ssh_sk *c = (git_credential_ssh_sk *)cred;
+
+	git__free(c->username);
+	git__free(c->publickey);
+
+	if (c->privatekey) {
+		/* Zero the memory which previously held the key handle */
+		size_t key_len = strlen(c->privatekey);
+		git__memzero(c->privatekey, key_len);
+		git__free(c->privatekey);
+	}
+
+	if (c->passphrase) {
+		/* Zero the memory which previously held the passphrase */
+		size_t pass_len = strlen(c->passphrase);
+		git__memzero(c->passphrase, pass_len);
+		git__free(c->passphrase);
+	}
+
+	git__free(c);
+}
+#endif
 
 static void default_free(struct git_credential *cred)
 {
@@ -349,6 +380,57 @@ int git_credential_ssh_custom_new(
 
 	*cred = &c->parent;
 	return 0;
+}
+
+int git_credential_ssh_sk_new(
+	git_credential **cred,
+	const char *username,
+	const char *publickey,
+	const char *privatekey,
+	const char *passphrase,
+	git_credential_ssh_sk_sign_cb sign_callback,
+	void *payload)
+{
+#ifdef GIT_SSH_LIBSSH2_SK_CREDENTIALS
+	git_credential_ssh_sk *c;
+
+	GIT_ASSERT_ARG(cred);
+	GIT_ASSERT_ARG(username);
+	GIT_ASSERT_ARG(privatekey);
+	GIT_ASSERT_ARG(sign_callback);
+
+	c = git__calloc(1, sizeof(git_credential_ssh_sk));
+	GIT_ERROR_CHECK_ALLOC(c);
+
+	c->parent.credtype = GIT_CREDENTIAL_SSH_SK;
+	c->parent.free = ssh_sk_free;
+
+	if ((c->username = git__strdup(username)) == NULL ||
+	    (publickey && (c->publickey = git__strdup(publickey)) == NULL) ||
+	    (c->privatekey = git__strdup(privatekey)) == NULL ||
+	    (passphrase && (c->passphrase = git__strdup(passphrase)) == NULL)) {
+		ssh_sk_free(&c->parent);
+		return -1;
+	}
+
+	c->sign_callback = sign_callback;
+	c->payload = payload;
+
+	*cred = &c->parent;
+	return 0;
+#else
+	GIT_UNUSED(cred);
+	GIT_UNUSED(username);
+	GIT_UNUSED(publickey);
+	GIT_UNUSED(privatekey);
+	GIT_UNUSED(passphrase);
+	GIT_UNUSED(sign_callback);
+	GIT_UNUSED(payload);
+
+	git_error_set(GIT_ERROR_INVALID,
+		"this version of libgit2 was not built with ssh security key credentials.");
+	return -1;
+#endif
 }
 
 int git_credential_default_new(git_credential **cred)
