@@ -98,6 +98,30 @@ GIT_INLINE(bool) git_index_time_eq(const git_index_time *one, const git_index_ti
 	return true;
 }
 
+/* Test if the entry has the "skip worktree" bit. */
+GIT_INLINE(bool) git_index_entry_is_skip_worktree(
+	const git_index_entry *entry)
+{
+	return (entry->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0;
+}
+
+/*
+ * Test if the mtime, inode, owner and size of two index entries match,
+ * and the ctime when `use_ctime` is set.
+ */
+GIT_INLINE(bool) git_index_entry_stat_eq(
+	const git_index_entry *one,
+	const git_index_entry *two,
+	bool use_ctime)
+{
+	return git_index_time_eq(&one->mtime, &two->mtime) &&
+		(!use_ctime || git_index_time_eq(&one->ctime, &two->ctime)) &&
+		one->ino == two->ino &&
+		one->uid == two->uid &&
+		one->gid == two->gid &&
+		one->file_size == two->file_size;
+}
+
 /*
  * Test if the given index time is newer than the given existing index entry.
  * If the timestamps are exactly equivalent, then the given index time is

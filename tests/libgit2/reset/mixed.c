@@ -1,6 +1,7 @@
 #include "clar_libgit2.h"
 #include "posix.h"
 #include "reset_helpers.h"
+#include "index/skip_worktree_helpers.h"
 #include "path.h"
 
 static git_repository *repo;
@@ -82,4 +83,54 @@ void test_reset_mixed__reflog_is_correct(void)
 	reflog_check(repo, "HEAD", 11, NULL, exp_msg);
 	reflog_check(repo, "refs/heads/master", 11, NULL, exp_msg);
 	git_annotated_commit_free(annotated);
+}
+
+static void stage_skip_worktree(
+	const char *path, const git_oid *id, bool remove_file)
+{
+	git_index *index;
+	git_index_entry entry;
+	git_str full = GIT_STR_INIT;
+
+	cl_git_pass(git_repository_index(&index, repo));
+	if (id) {
+		memcpy(&entry, git_index_get_bypath(index, path, 0),
+			sizeof(entry));
+		git_oid_cpy(&entry.id, id);
+		cl_git_pass(git_index_add(index, &entry));
+	}
+	set_skip_worktree(index, path, true);
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+
+	if (remove_file) {
+		cl_git_pass(git_str_joinpath(&full,
+			git_repository_workdir(repo), path));
+		cl_must_pass(p_unlink(full.ptr));
+		git_str_dispose(&full);
+	}
+}
+
+void test_reset_mixed__keeps_skip_worktree_bit(void)
+{
+	git_oid other;
+	unsigned int status;
+
+	/* one entry that matches the target, one that doesn't */
+	cl_git_pass(git_blob_create_from_buffer(&other, repo, "other\n", 6));
+	stage_skip_worktree("macro_bad", NULL, true);
+	stage_skip_worktree("root_test1", &other, false);
+
+	cl_git_pass(git_revparse_single(&target, repo, "HEAD"));
+	cl_git_pass(git_reset(repo, target, GIT_RESET_MIXED, NULL));
+
+	assert_repo_index_entry(repo, "macro_bad",
+		"5819a185d77b03325aaf87cafc771db36f6ddca7",
+		GIT_FILEMODE_BLOB, true);
+	assert_repo_index_entry(repo, "root_test1",
+		"45141a79a77842c59a63229403220a4e4be74e3d",
+		GIT_FILEMODE_BLOB, true);
+
+	cl_git_pass(git_status_file(&status, repo, "macro_bad"));
+	cl_assert_equal_i(GIT_STATUS_CURRENT, status);
 }

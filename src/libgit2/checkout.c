@@ -69,6 +69,7 @@ typedef struct {
 	int can_symlink;
 	int respect_filemode;
 	bool reload_submodules;
+	bool skip_worktree;
 	size_t total_steps;
 	size_t completed_steps;
 	git_checkout_perfdata perfdata;
@@ -225,6 +226,30 @@ GIT_INLINE(bool) is_filemode_changed(git_filemode_t a, git_filemode_t b, int res
 	return (a != b);
 }
 
+/*
+ * The stat data of a "skip worktree" entry is never refreshed, so a new
+ * mode or new stat data is a local change.
+ */
+static bool checkout_skip_worktree_is_changed(
+	checkout_data *data,
+	const git_index_entry *ie,
+	const git_index_entry *wditem)
+{
+	int trust_ctime = 0;
+
+	if (!data->skip_worktree || ie == NULL ||
+	    !git_index_entry_is_skip_worktree(ie))
+		return false;
+
+	if (git_repository__configmap_lookup(&trust_ctime,
+			data->repo, GIT_CONFIGMAP_TRUSTCTIME) < 0)
+		git_error_clear();
+
+	return is_filemode_changed(ie->mode, wditem->mode,
+			data->respect_filemode, data->can_symlink) ||
+		!git_index_entry_stat_eq(ie, wditem, trust_ctime != 0);
+}
+
 static bool checkout_is_workdir_modified(
 	checkout_data *data,
 	const git_diff_file *baseitem,
@@ -266,6 +291,9 @@ static bool checkout_is_workdir_modified(
 	 * us to avoid touching the disk.
 	 */
 	ie = git_index_get_bypath(data->index, wditem->path, 0);
+
+	if (checkout_skip_worktree_is_changed(data, ie, wditem))
+		return true;
 
 	if (ie != NULL &&
 	    !git_index_entry_newer_than_index(ie, data->index) &&
@@ -337,6 +365,18 @@ static int checkout_action_common(
 	return checkout_notify(data, notify, delta, wd);
 }
 
+static bool checkout_is_skip_worktree(checkout_data *data, const char *path)
+{
+	const git_index_entry *entry;
+
+	if (!data->skip_worktree)
+		return false;
+
+	entry = git_index_get_bypath(data->index, path, 0);
+
+	return entry && git_index_entry_is_skip_worktree(entry);
+}
+
 static int checkout_action_no_wd(
 	int *action,
 	checkout_data *data,
@@ -351,6 +391,9 @@ static int checkout_action_no_wd(
 
 	switch (delta->status) {
 	case GIT_DELTA_UNMODIFIED: /* case 12 */
+		if (checkout_is_skip_worktree(data, delta->old_file.path))
+			break;
+
 		error = checkout_notify(data, GIT_CHECKOUT_NOTIFY_DIRTY, delta, NULL);
 		if (error)
 			return error;
@@ -360,7 +403,10 @@ static int checkout_action_no_wd(
 		*action = CHECKOUT_ACTION__UPDATE_BLOB;
 		break;
 	case GIT_DELTA_MODIFIED: /* case 13 (and 35 but not really) */
-		*action = CHECKOUT_ACTION_IF(RECREATE_MISSING, UPDATE_BLOB, CONFLICT);
+		if (checkout_is_skip_worktree(data, delta->old_file.path))
+			*action = CHECKOUT_ACTION__UPDATE_BLOB;
+		else
+			*action = CHECKOUT_ACTION_IF(RECREATE_MISSING, UPDATE_BLOB, CONFLICT);
 		break;
 	case GIT_DELTA_TYPECHANGE: /* case 21 (B->T) and 28 (T->B)*/
 		if (delta->new_file.mode == GIT_FILEMODE_TREE)
@@ -540,6 +586,31 @@ static bool checkout_is_empty_dir(checkout_data *data, const char *path)
 	return git_fs_path_is_empty_dir(fullpath->ptr);
 }
 
+/*
+ * Even with FORCE, keep a "skip worktree" file that differs from its
+ * index entry.  One that matches its index entry has no local changes,
+ * even when it differs from the baseline.
+ */
+static int checkout_action_dirty(
+	checkout_data *data,
+	const git_index_entry *wd,
+	int force_action,
+	int safe_action)
+{
+	const git_index_entry *ie;
+
+	if ((data->strategy & GIT_CHECKOUT_FORCE) == 0)
+		return safe_action;
+
+	ie = data->skip_worktree ?
+		git_index_get_bypath(data->index, wd->path, 0) : NULL;
+
+	if (checkout_skip_worktree_is_changed(data, ie, wd))
+		return safe_action;
+
+	return force_action;
+}
+
 static int checkout_action_with_wd(
 	int *action,
 	checkout_data *data,
@@ -557,7 +628,8 @@ static int checkout_action_with_wd(
 		if (checkout_is_workdir_modified(data, &delta->old_file, &delta->new_file, wd)) {
 			GIT_ERROR_CHECK_ERROR(
 				checkout_notify(data, GIT_CHECKOUT_NOTIFY_DIRTY, delta, wd) );
-			*action = CHECKOUT_ACTION_IF(FORCE, UPDATE_BLOB, NONE);
+			*action = checkout_action_dirty(data, wd,
+				CHECKOUT_ACTION__UPDATE_BLOB, CHECKOUT_ACTION__NONE);
 		}
 		break;
 	case GIT_DELTA_ADDED: /* case 3, 4 or 6 */
@@ -568,14 +640,16 @@ static int checkout_action_with_wd(
 		break;
 	case GIT_DELTA_DELETED: /* case 9 or 10 (or 26 but not really) */
 		if (checkout_is_workdir_modified(data, &delta->old_file, &delta->new_file, wd))
-			*action = CHECKOUT_ACTION_IF(FORCE, REMOVE, CONFLICT);
+			*action = checkout_action_dirty(data, wd,
+				CHECKOUT_ACTION__REMOVE, CHECKOUT_ACTION__CONFLICT);
 		else
 			*action = CHECKOUT_ACTION__REMOVE;
 		break;
 	case GIT_DELTA_MODIFIED: /* case 16, 17, 18 (or 36 but not really) */
 		if (wd->mode != GIT_FILEMODE_COMMIT &&
 			checkout_is_workdir_modified(data, &delta->old_file, &delta->new_file, wd))
-			*action = CHECKOUT_ACTION_IF(FORCE, UPDATE_BLOB, CONFLICT);
+			*action = checkout_action_dirty(data, wd,
+				CHECKOUT_ACTION__UPDATE_BLOB, CHECKOUT_ACTION__CONFLICT);
 		else
 			*action = CHECKOUT_ACTION__UPDATE_BLOB;
 		break;
@@ -598,7 +672,9 @@ static int checkout_action_with_wd(
 				*action = CHECKOUT_ACTION_IF(FORCE, REMOVE, CONFLICT);
 		}
 		else if (checkout_is_workdir_modified(data, &delta->old_file, &delta->new_file, wd))
-			*action = CHECKOUT_ACTION_IF(FORCE, REMOVE_AND_UPDATE, CONFLICT);
+			*action = checkout_action_dirty(data, wd,
+				CHECKOUT_ACTION__REMOVE_AND_UPDATE,
+				CHECKOUT_ACTION__CONFLICT);
 		else
 			*action = CHECKOUT_ACTION__REMOVE_AND_UPDATE;
 
@@ -1744,6 +1820,7 @@ static int checkout_update_index(
 	struct stat *st)
 {
 	git_index_entry entry;
+	const git_index_entry *ie;
 
 	if (!data->index)
 		return 0;
@@ -1752,6 +1829,11 @@ static int checkout_update_index(
 	entry.path = (char *)file->path; /* cast to prevent warning */
 	git_index_entry__init_from_stat(&entry, st, true);
 	git_oid_cpy(&entry.id, &file->id);
+
+	ie = git_index_get_bypath(data->index, file->path, 0);
+
+	if (ie && git_index_entry_is_skip_worktree(ie))
+		entry.flags_extended |= GIT_INDEX_ENTRY_SKIP_WORKTREE;
 
 	return git_index_add(data->index, &entry);
 }
@@ -2764,6 +2846,9 @@ static int checkout_data_init(
 		GIT_INIT_STRUCTURE(&data->opts, GIT_CHECKOUT_OPTIONS_VERSION);
 	else
 		memmove(&data->opts, proposed, sizeof(git_checkout_options));
+
+	/* the index's "skip worktree" bits are about the repo's workdir */
+	data->skip_worktree = (data->opts.target_directory == NULL);
 
 	if (!data->opts.target_directory)
 		data->opts.target_directory = git_repository_workdir(repo);
