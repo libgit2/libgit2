@@ -2,7 +2,7 @@
 
 set -ex
 
-choco install hyperfine zip
+choco install hyperfine zip unzip
 
 CHOCO_PATH=$(mktemp -d)
 curl -L https://github.com/ethomson/PurgeStandbyList/releases/download/v1.0/purgestandbylist.1.0.0.nupkg -o "${CHOCO_PATH}/purgestandbylist.1.0.0.nupkg"

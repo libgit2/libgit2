@@ -70,11 +70,9 @@ jobs:
       if: matrix.platform.setup-script != ''
     - name: Clone resource repositories
       run: |
-        # TODO:
-        # we need a superior way to package the benchmark resources; lfs
-        # is too expensive
-        # git lfs install
-        # git clone https://github.com/libgit2/benchmark-resources resources
+        mkdir _tmp
+        curl -fL -o _tmp/benchmark-resources.zip https://github.com/libgit2/benchmark-resources/releases/download/2026-12-28/benchmark-resources.zip
+        unzip _tmp/benchmark-resources.zip
 
         git clone --bare https://github.com/git/git resources/git
 
@@ -92,9 +90,7 @@ jobs:
       shell: bash
     - name: Benchmark
       run: |
-        # TODO:
-        # avoid benchmark resource path currently
-        #export BENCHMARK_RESOURCES_PATH="$(pwd)/resources"
+        export BENCHMARK_RESOURCES_PATH="$(pwd)/resources"
         export BENCHMARK_GIT_PATH="$(pwd)/resources/git"
         # avoid linux temporarily; the linux blame benchmarks are simply
         # too slow to use
