@@ -92,21 +92,21 @@ static int merge_file__xdiff(
 		goto done;
 	}
 
-	if (ancestor && ancestor->size) {
+	if (ancestor) {
 		xmparam.ancestor = (options.ancestor_label) ?
 			options.ancestor_label : ancestor->path;
 		ancestor_mmfile.ptr = (char *)ancestor->ptr;
 		ancestor_mmfile.size = (long)ancestor->size;
 	}
 
-	if (ours && ours->size) {
+	if (ours) {
 		xmparam.file1 = (options.our_label) ?
 			options.our_label : ours->path;
 		our_mmfile.ptr = (char *)ours->ptr;
 		our_mmfile.size = (long)ours->size;
 	}
 
-	if (theirs && theirs->size) {
+	if (theirs) {
 		xmparam.file2 = (options.their_label) ?
 			options.their_label : theirs->path;
 		their_mmfile.ptr = (char *)theirs->ptr;

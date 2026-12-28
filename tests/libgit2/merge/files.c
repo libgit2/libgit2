@@ -539,3 +539,50 @@ void test_merge_files__conflicts_in_zdiff3(void)
 	cl_assert(memcmp(expected_zdiff3, result.ptr, expected_zdiff3_len) == 0);
 	git_merge_file_result_free(&result);
 }
+
+void test_merge_files__labels_empty_files(void)
+{
+	git_merge_file_input ancestor = GIT_MERGE_FILE_INPUT_INIT,
+		ours = GIT_MERGE_FILE_INPUT_INIT,
+		theirs = GIT_MERGE_FILE_INPUT_INIT;
+	git_merge_file_options opts = GIT_MERGE_FILE_OPTIONS_INIT;
+	git_merge_file_result result = {0};
+
+	ancestor.ptr = "a\nb\n";
+	ancestor.size = 4;
+	ancestor.path = "file.txt";
+
+	ours.ptr = "";
+	ours.size = 0;
+	ours.path = "file.txt";
+
+	theirs.ptr = "a\nc\n";
+	theirs.size = 4;
+	theirs.path = "file.txt";
+
+	cl_git_pass(git_merge_file(&result, &ancestor, &ours, &theirs, NULL));
+	cl_assert_equal_i(0, result.automergeable);
+	cl_assert_equal_strn("<<<<<<< file.txt\n"
+		"=======\na\nc\n"
+		">>>>>>> file.txt\n", result.ptr, result.len);
+	git_merge_file_result_free(&result);
+
+	opts.our_label = "HEAD";
+	opts.their_label = "branch";
+	cl_git_pass(git_merge_file(&result, &ancestor, &theirs, &ours, &opts));
+	cl_assert_equal_i(0, result.automergeable);
+	cl_assert_equal_strn("<<<<<<< HEAD\na\nc\n"
+		"=======\n"
+		">>>>>>> branch\n", result.ptr, result.len);
+	git_merge_file_result_free(&result);
+
+	opts.ancestor_label = "base";
+	opts.flags |= GIT_MERGE_FILE_STYLE_DIFF3;
+	cl_git_pass(git_merge_file(&result, &ours, &ancestor, &theirs, &opts));
+	cl_assert_equal_i(0, result.automergeable);
+	cl_assert_equal_strn("<<<<<<< HEAD\na\nb\n"
+		"||||||| base\n"
+		"=======\na\nc\n"
+		">>>>>>> branch\n", result.ptr, result.len);
+	git_merge_file_result_free(&result);
+}
