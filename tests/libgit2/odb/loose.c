@@ -10,6 +10,29 @@
 # define S_IWRITE       S_IWUSR
 #endif
 
+/*
+ * A loose object in the old pack-like format: an uncompressed type/size
+ * header followed by the deflated body.  This one is well-formed, a blob
+ * holding "hello" under a header that declares five bytes; the format is
+ * no longer read at all.
+ */
+static unsigned char packlike_bytes[] = {
+	0x35, 0x78, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9,
+	0x07, 0x00, 0x06, 0x2c, 0x02, 0x15,
+};
+
+static object_data packlike = {
+	packlike_bytes,
+	sizeof(packlike_bytes),
+	"b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0",
+	GIT_OID_SHA1,
+	"blob",
+	"test-objects/b6",
+	"test-objects/b6/fc4c620b67d95f953a5c1c1230aaab5db5a1b0",
+	NULL,
+	0,
+};
+
 static void write_object_files(object_data *d)
 {
 	int fd;
@@ -337,6 +360,26 @@ void test_odb_loose__streaming_read_truncated_fails_sha256(void)
 {
 	test_readstream_truncated_object(&commit_sha256, 2);
 	test_readstream_truncated_object(&commit_sha256, commit_sha256.blen / 2);
+}
+
+void test_odb_loose__packlike_format_is_not_read(void)
+{
+	git_odb_object *obj;
+	git_odb_stream *stream;
+	git_odb *odb;
+	git_object_t type;
+	git_oid id;
+	size_t len;
+
+	write_object_files(&packlike);
+
+	cl_git_pass(git_odb_open(&odb, "test-objects"));
+	cl_git_pass(git_oid_from_string(&id, packlike.id, GIT_OID_SHA1));
+	cl_git_fail(git_odb_read(&obj, odb, &id));
+	cl_git_fail(git_odb_read_header(&len, &type, odb, &id));
+	cl_git_fail(git_odb_open_rstream(&stream, &len, &type, odb, &id));
+
+	git_odb_free(odb);
 }
 
 void test_odb_loose__read_header_sha1(void)

@@ -111,44 +111,6 @@ static int object_mkdir(const git_str *name, const loose_backend *be)
 		GIT_MKDIR_PATH | GIT_MKDIR_SKIP_LAST | GIT_MKDIR_VERIFY_DIR, NULL);
 }
 
-static int parse_header_packlike(
-	obj_hdr *out, size_t *out_len, const unsigned char *data, size_t len)
-{
-	unsigned long c;
-	size_t shift, size, used = 0;
-
-	if (len == 0)
-		goto on_error;
-
-	c = data[used++];
-	out->type = (c >> 4) & 7;
-
-	size = c & 15;
-	shift = 4;
-	while (c & 0x80) {
-		if (len <= used)
-			goto on_error;
-
-		if (sizeof(size_t) * 8 <= shift)
-			goto on_error;
-
-		c = data[used++];
-		size += (c & 0x7f) << shift;
-		shift += 7;
-	}
-
-	out->size = size;
-
-	if (out_len)
-		*out_len = used;
-
-	return 0;
-
-on_error:
-	git_error_set(GIT_ERROR_OBJECT, "failed to parse loose object: invalid header");
-	return -1;
-}
-
 static int parse_header(
 	obj_hdr *out,
        	size_t *out_len,
@@ -202,17 +164,6 @@ on_error:
 	return -1;
 }
 
-static int is_zlib_compressed_data(unsigned char *data, size_t data_len)
-{
-	unsigned int w;
-
-	if (data_len < 2)
-		return 0;
-
-	w = ((unsigned int)(data[0]) << 8) + data[1];
-	return (data[0] & 0x8F) == 0x08 && !(w % 31);
-}
-
 /***********************************************************
  *
  * ODB OBJECT READING & WRITING
@@ -222,60 +173,6 @@ static int is_zlib_compressed_data(unsigned char *data, size_t data_len)
  *
  ***********************************************************/
 
-
-/*
- * At one point, there was a loose object format that was intended to
- * mimic the format used in pack-files. This was to allow easy copying
- * of loose object data into packs. This format is no longer used, but
- * we must still read it.
- */
-static int read_loose_packlike(git_rawobj *out, git_str *obj)
-{
-	git_str body = GIT_STR_INIT;
-	const unsigned char *obj_data;
-	obj_hdr hdr;
-	size_t obj_len, head_len, alloc_size;
-	int error;
-
-	obj_data = (unsigned char *)obj->ptr;
-	obj_len = obj->size;
-
-	/*
-	 * read the object header, which is an (uncompressed)
-	 * binary encoding of the object type and size.
-	 */
-	if ((error = parse_header_packlike(&hdr, &head_len, obj_data, obj_len)) < 0)
-		goto done;
-
-	if (!git_object_type_is_valid(hdr.type) || head_len > obj_len) {
-		git_error_set(GIT_ERROR_ODB, "failed to inflate loose object");
-		error = -1;
-		goto done;
-	}
-
-	obj_data += head_len;
-	obj_len -= head_len;
-
-	/*
-	 * allocate a buffer and inflate the data into it
-	 */
-	if (GIT_ADD_SIZET_OVERFLOW(&alloc_size, hdr.size, 1) ||
-		git_str_init(&body, alloc_size) < 0) {
-		error = -1;
-		goto done;
-	}
-
-	if ((error = git_zstream_inflatebuf(&body, obj_data, obj_len)) < 0)
-		goto done;
-
-	out->len = hdr.size;
-	out->type = hdr.type;
-	out->data = git_str_detach(&body);
-
-done:
-	git_str_dispose(&body);
-	return error;
-}
 
 static int read_loose_standard(git_rawobj *out, git_str *obj)
 {
@@ -374,29 +271,10 @@ static int read_loose(git_rawobj *out, git_str *loc)
 	if ((error = git_futils_readbuffer(&obj, loc->ptr)) < 0)
 		goto done;
 
-	if (!is_zlib_compressed_data((unsigned char *)obj.ptr, obj.size))
-		error = read_loose_packlike(out, &obj);
-	else
-		error = read_loose_standard(out, &obj);
+	error = read_loose_standard(out, &obj);
 
 done:
 	git_str_dispose(&obj);
-	return error;
-}
-
-static int read_header_loose_packlike(
-	git_rawobj *out, const unsigned char *data, size_t len)
-{
-	obj_hdr hdr;
-	size_t header_len;
-	int error;
-
-	if ((error = parse_header_packlike(&hdr, &header_len, data, len)) < 0)
-		return error;
-
-	out->len = hdr.size;
-	out->type = hdr.type;
-
 	return error;
 }
 
@@ -445,10 +323,7 @@ static int read_header_loose(git_rawobj *out, git_str *loc)
 		goto done;
 	}
 
-	if (!is_zlib_compressed_data(obj, (size_t)obj_len))
-		error = read_header_loose_packlike(out, obj, (size_t)obj_len);
-	else
-		error = read_header_loose_standard(out, obj, (size_t)obj_len);
+	error = read_header_loose_standard(out, obj, (size_t)obj_len);
 
 	if (!error && !git_object_type_is_valid(out->type)) {
 		git_error_set(GIT_ERROR_ZLIB, "failed to read loose object header");
@@ -961,33 +836,6 @@ static void loose_backend__readstream_free(git_odb_stream *_stream)
 	git__free(stream);
 }
 
-static int loose_backend__readstream_packlike(
-	obj_hdr *hdr,
-	loose_readstream *stream)
-{
-	const unsigned char *data;
-	size_t data_len, head_len;
-	int error;
-
-	data = stream->map.data;
-	data_len = stream->map.len;
-
-	/*
-	 * read the object header, which is an (uncompressed)
-	 * binary encoding of the object type and size.
-	 */
-	if ((error = parse_header_packlike(hdr, &head_len, data, data_len)) < 0)
-		return error;
-
-	if (!git_object_type_is_valid(hdr->type)) {
-		git_error_set(GIT_ERROR_ODB, "failed to inflate loose object");
-		return -1;
-	}
-
-	return git_zstream_set_input(&stream->zstream,
-		data + head_len, data_len - head_len);
-}
-
 static int loose_backend__readstream_standard(
 	obj_hdr *hdr,
 	loose_readstream *stream)
@@ -1070,13 +918,7 @@ static int loose_backend__readstream(
 	    (error = git_zstream_init(&stream->zstream, GIT_ZSTREAM_INFLATE)) < 0)
 		goto done;
 
-	/* check for a packlike loose object */
-	if (!is_zlib_compressed_data(stream->map.data, stream->map.len))
-		error = loose_backend__readstream_packlike(&hdr, stream);
-	else
-		error = loose_backend__readstream_standard(&hdr, stream);
-
-	if (error < 0)
+	if ((error = loose_backend__readstream_standard(&hdr, stream)) < 0)
 		goto done;
 
 	stream->stream.backend = _backend;
