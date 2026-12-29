@@ -587,3 +587,20 @@ void test_ignore_path__negative_more_specific(void)
 	assert_is_ignored(false, "dir/test.txt");
 	assert_is_ignored(true, "outer/dir/test.txt");
 }
+
+void test_ignore_path__negated_rule_with_empty_pattern(void)
+{
+	/*
+	 * A negated line that ends in a lone backslash right before a NUL byte
+	 * used to leave a rule with an empty pattern; comparing that rule with
+	 * an earlier one passed a NULL path to wildmatch() and crashed.
+	 */
+	static const char content[] = "*.txt\n!\\\0\n";
+
+	cl_git_write2file("attr/.gitignore", content, sizeof(content) - 1,
+		O_WRONLY | O_CREAT | O_TRUNC, 0666);
+
+	assert_is_ignored(true, "a.txt");
+	assert_is_ignored(false, "b.md");
+
+}
