@@ -831,6 +831,17 @@ int git_attr_fnmatch__parse(
 		spec->length = unescape_spaces(spec->pattern);
 	}
 
+	/*
+	 * Unescaping can leave nothing behind when the line ended in a lone
+	 * backslash, e.g. "!\\" followed by a NUL byte. Such a pattern matches
+	 * nothing, and an empty pattern cannot be used for matching: it would
+	 * leave the negated rule with a NULL path to compare against.
+	 */
+	if (spec->length == 0) {
+		*base = git__next_line(pattern);
+		return GIT_ENOTFOUND;
+	}
+
 	return 0;
 }
 
