@@ -144,3 +144,179 @@ void test_pack_midx__odb_create(void)
 
 	cl_git_pass(git_futils_rmdir_r("./clone.git", NULL, GIT_RMDIR_REMOVE_FILES));
 }
+
+static void put_be32(unsigned char *out, uint32_t value)
+{
+	out[0] = (unsigned char)((value >> 24) & 0xff);
+	out[1] = (unsigned char)((value >> 16) & 0xff);
+	out[2] = (unsigned char)((value >> 8) & 0xff);
+	out[3] = (unsigned char)(value & 0xff);
+}
+
+static void midx_put_chunk(git_str *out, uint32_t id, uint64_t offset)
+{
+	unsigned char chunk[12];
+
+	put_be32(chunk, id);
+	put_be32(chunk + 4, (uint32_t)(offset >> 32));
+	put_be32(chunk + 8, (uint32_t)(offset & 0xffffffff));
+
+	cl_git_pass(git_str_put(out, (const char *)chunk, sizeof(chunk)));
+}
+
+/*
+ * Build a multi-pack-index image whose header declares `packfiles`
+ * packfiles while the Packfile Names chunk holds `name_count` names.  The
+ * rest of the file (one object) is well formed, so the only thing under
+ * test is the declared packfile count.
+ */
+static void midx_build(
+	git_str *out,
+	uint32_t packfiles,
+	const char *const *names,
+	size_t name_count)
+{
+	unsigned char header[12], oid_fanout[256 * 4], oid_lookup[GIT_OID_SHA1_SIZE];
+	unsigned char object_offsets[8], trailer[GIT_OID_SHA1_SIZE];
+	const uint64_t chunk_table_end = sizeof(header) + 5 * 12;
+	uint64_t pnam_len = 0, oid_fanout_offset, oid_lookup_offset, object_offsets_offset;
+	size_t i;
+
+	for (i = 0; i < name_count; i++)
+		pnam_len += strlen(names[i]) + 1;
+
+	oid_fanout_offset = chunk_table_end + pnam_len;
+	oid_lookup_offset = oid_fanout_offset + sizeof(oid_fanout);
+	object_offsets_offset = oid_lookup_offset + sizeof(oid_lookup);
+
+	memcpy(header, "MIDX", 4);
+	header[4] = 1;	/* version */
+	header[5] = 1;	/* object id version: sha1 */
+	header[6] = 4;	/* chunks: PNAM, OIDF, OIDL, OOFF */
+	header[7] = 0;	/* base midx files */
+	put_be32(header + 8, packfiles);
+
+	cl_git_pass(git_str_put(out, (const char *)header, sizeof(header)));
+
+	midx_put_chunk(out, 0x504e414d, chunk_table_end);		/* PNAM */
+	midx_put_chunk(out, 0x4f494446, oid_fanout_offset);		/* OIDF */
+	midx_put_chunk(out, 0x4f49444c, oid_lookup_offset);		/* OIDL */
+	midx_put_chunk(out, 0x4f4f4646, object_offsets_offset);		/* OOFF */
+	midx_put_chunk(out, 0, object_offsets_offset + sizeof(object_offsets));
+
+	for (i = 0; i < name_count; i++)
+		cl_git_pass(git_str_put(out, names[i], strlen(names[i]) + 1));
+
+	memset(oid_fanout, 0, sizeof(oid_fanout));
+	put_be32(oid_fanout + sizeof(oid_fanout) - 4, 1);
+	cl_git_pass(git_str_put(out, (const char *)oid_fanout, sizeof(oid_fanout)));
+
+	memset(oid_lookup, 0x11, sizeof(oid_lookup));
+	cl_git_pass(git_str_put(out, (const char *)oid_lookup, sizeof(oid_lookup)));
+
+	memset(object_offsets, 0, sizeof(object_offsets));
+	cl_git_pass(git_str_put(out, (const char *)object_offsets, sizeof(object_offsets)));
+
+	memset(trailer, 0, sizeof(trailer));
+	cl_git_pass(git_str_put(out, (const char *)trailer, sizeof(trailer)));
+}
+
+void test_pack_midx__parse_packfile_count(void)
+{
+	const char *two_names[] = {
+		"pack-0000000000000000000000000000000000000000.idx",
+		"pack-ffffffffffffffffffffffffffffffffffffffff.idx"
+	};
+	struct git_midx_file idx;
+	git_str midx = GIT_STR_INIT;
+
+	/* control: a file declaring two names for two packfiles parses */
+	midx_build(&midx, 2, two_names, 2);
+	memset(&idx, 0, sizeof(idx));
+	idx.oid_type = GIT_OID_SHA1;
+	cl_git_pass(git_midx_parse(&idx,
+		(const unsigned char *)git_str_cstr(&midx), git_str_len(&midx)));
+	cl_assert_equal_sz(2, git_vector_length(&idx.packfile_names));
+	cl_assert_equal_i(1, idx.num_objects);
+	git_midx_close(&idx);
+
+	/*
+	 * Counts that cannot be backed by the chunk at all are rejected
+	 * before the name vector is sized for them.
+	 */
+	git_str_clear(&midx);
+	midx_build(&midx, 0x20000000u, two_names, 1);
+	memset(&idx, 0, sizeof(idx));
+	idx.oid_type = GIT_OID_SHA1;
+	cl_git_fail(git_midx_parse(&idx,
+		(const unsigned char *)git_str_cstr(&midx), git_str_len(&midx)));
+	cl_assert_equal_s(
+		"invalid multi-pack-index file - packfile count exceeds Packfile Names chunk size",
+		git_error_last()->message);
+	git_midx_close(&idx);
+
+	git_str_clear(&midx);
+	midx_build(&midx, 0xfffffff0u, two_names, 1);
+	memset(&idx, 0, sizeof(idx));
+	idx.oid_type = GIT_OID_SHA1;
+	cl_git_fail(git_midx_parse(&idx,
+		(const unsigned char *)git_str_cstr(&midx), git_str_len(&midx)));
+	cl_assert_equal_s(
+		"invalid multi-pack-index file - packfile count exceeds Packfile Names chunk size",
+		git_error_last()->message);
+	git_midx_close(&idx);
+
+	git_str_clear(&midx);
+	midx_build(&midx, 9, two_names, 1);
+	memset(&idx, 0, sizeof(idx));
+	idx.oid_type = GIT_OID_SHA1;
+	cl_git_fail(git_midx_parse(&idx,
+		(const unsigned char *)git_str_cstr(&midx), git_str_len(&midx)));
+	cl_assert_equal_s(
+		"invalid multi-pack-index file - packfile count exceeds Packfile Names chunk size",
+		git_error_last()->message);
+	git_midx_close(&idx);
+
+	/*
+	 * A declared count of two for a single name still fits the size
+	 * bound and is caught by the per-name validation instead.
+	 */
+	git_str_clear(&midx);
+	midx_build(&midx, 2, two_names, 1);
+	memset(&idx, 0, sizeof(idx));
+	idx.oid_type = GIT_OID_SHA1;
+	cl_git_fail(git_midx_parse(&idx,
+		(const unsigned char *)git_str_cstr(&midx), git_str_len(&midx)));
+	cl_assert_equal_s("invalid multi-pack-index file - empty packfile name",
+		git_error_last()->message);
+	git_midx_close(&idx);
+
+	/* the same, with the single name's trailing NUL overwritten */
+	git_str_clear(&midx);
+	midx_build(&midx, 1, two_names, 1);
+	midx.ptr[12 + 5 * 12 + strlen(two_names[0])] = 'A';
+	memset(&idx, 0, sizeof(idx));
+	idx.oid_type = GIT_OID_SHA1;
+	cl_git_fail(git_midx_parse(&idx,
+		(const unsigned char *)git_str_cstr(&midx), git_str_len(&midx)));
+	cl_assert_equal_s("invalid multi-pack-index file - unterminated packfile name",
+		git_error_last()->message);
+	git_midx_close(&idx);
+
+	/*
+	 * A count that still fits the bound but not the chunk falls through
+	 * to the parser, which runs out of data: the bound is not the only
+	 * guard, it only has to reject counts that cannot possibly fit.
+	 */
+	git_str_clear(&midx);
+	midx_build(&midx, 8, two_names, 1);
+	memset(&idx, 0, sizeof(idx));
+	idx.oid_type = GIT_OID_SHA1;
+	cl_git_fail(git_midx_parse(&idx,
+		(const unsigned char *)git_str_cstr(&midx), git_str_len(&midx)));
+	cl_assert_equal_s("invalid multi-pack-index file - empty packfile name",
+		git_error_last()->message);
+	git_midx_close(&idx);
+
+	git_str_dispose(&midx);
+}
