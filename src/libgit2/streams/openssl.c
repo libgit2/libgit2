@@ -499,7 +499,7 @@ static int verify_server_cert(SSL *ssl, const char *host)
 	struct in_addr addr4;
 	void *addr = NULL;
 	size_t addrlen = 0;
-	int i = -1, j, error = 0;
+	int i = -1, j, cn_pos = -1, error = 0;
 
 	if (!chain_trusted(ssl, host)) {
 		git_error_set(GIT_ERROR_SSL, "the SSL certificate is invalid");
@@ -570,14 +570,14 @@ static int verify_server_cert(SSL *ssl, const char *host)
 
 	if (peer_name) {
 		/* Get the index of the last CN entry */
-		while ((j = X509_NAME_get_index_by_NID(peer_name, NID_commonName, i)) >= 0)
-			i = j;
+		while ((j = X509_NAME_get_index_by_NID(peer_name, NID_commonName, cn_pos)) >= 0)
+			cn_pos = j;
 	}
 
-	if (i < 0)
+	if (cn_pos < 0)
 		goto on_error;
 
-	str = X509_NAME_ENTRY_get_data(X509_NAME_get_entry(peer_name, i));
+	str = X509_NAME_ENTRY_get_data(X509_NAME_get_entry(peer_name, cn_pos));
 	if (str == NULL)
 		goto on_error;
 
@@ -590,6 +590,10 @@ static int verify_server_cert(SSL *ssl, const char *host)
 			GIT_ERROR_CHECK_ALLOC(peer_cn);
 			memcpy(peer_cn, ASN1_STRING_get0_data(str), size);
 			peer_cn[size] = '\0';
+
+			/* If it contains embedded NULs, don't even try */
+			if (memchr(peer_cn, '\0', size))
+				goto cert_fail_name;
 		} else {
 			goto cert_fail_name;
 		}
