@@ -422,17 +422,14 @@ int git_process_start(git_process *process)
 
 		if (process->capture_in) {
 			CLOSE_FD(in[0]);
-			process->child_in  = in[1];
 		}
 
 		if (process->capture_out) {
 			CLOSE_FD(out[1]);
-			process->child_out = out[0];
 		}
 
 		if (process->capture_err) {
 			CLOSE_FD(err[1]);
-			process->child_err = err[0];
 		}
 
 		/* Try to read the status */
@@ -442,6 +439,11 @@ int git_process_start(git_process *process)
 		}
 
 		CLOSE_FD(status[0]);
+
+		/* These are -1 unless we're capturing them. */
+		process->child_in  = in[1];
+		process->child_out = out[0];
+		process->child_err = err[0];
 		process->pid = pid;
 		return 0;
 	}

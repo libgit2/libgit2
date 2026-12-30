@@ -355,3 +355,30 @@ void test_process_start__failure_does_not_reap_other_children(void)
 	git_process_free(other);
 #endif
 }
+
+void test_process_start__failure_does_not_keep_descriptors(void)
+{
+#ifdef GIT_WIN32
+	cl_skip();
+#else
+	const char *args_array[] = { "/bin/sh", "-c", "exit 0" };
+	git_process *process;
+	git_process_options opts = GIT_PROCESS_OPTIONS_INIT;
+	int fd;
+
+	opts.cwd = "/nonexistent/directory";
+	opts.capture_out = 1;
+
+	cl_git_pass(git_process_new(&process, args_array, ARRAY_SIZE(args_array), NULL, 0, &opts));
+	cl_git_fail(git_process_start(process));
+
+	/* This reuses the number of a descriptor that was just closed. */
+	cl_must_pass((fd = open("/dev/null", O_RDONLY)));
+
+	git_process_close(process);
+	git_process_free(process);
+
+	cl_must_pass(fcntl(fd, F_GETFD));
+	cl_must_pass(close(fd));
+#endif
+}
