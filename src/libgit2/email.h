@@ -22,4 +22,13 @@ extern int git_email__append_from_diff(
 	const git_signature *author,
 	const git_email_create_options *given_opts);
 
+/* Create an email from a commit's text, converted to UTF-8, and a diff. */
+extern int git_email__create_from_commit_diff(
+	git_buf *out,
+	git_diff *diff,
+	size_t patch_idx,
+	size_t patch_count,
+	const git_commit *commit,
+	const git_email_create_options *opts);
+
 #endif

@@ -103,6 +103,12 @@ of libgit2.
   Commit summaries in reflogs, stashes and conflict markers are also
   UTF-8.
 
+* Emails created from commits now have the commit's text in UTF-8, and
+  the same headers that core git writes. Names and subjects that aren't
+  ASCII are encoded (following RFC 2047), names are quoted when they
+  need to be, long headers are split into several lines, and there are
+  MIME headers when the message isn't ASCII.
+
 * Creating a commit now makes sure that its text is valid UTF-8, unless
   you specify another `message_encoding`. Like core git, any invalid
   bytes are treated as Latin-1, and converted. Previously, they were

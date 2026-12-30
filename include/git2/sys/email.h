@@ -24,6 +24,8 @@ GIT_BEGIN_DECL
 /**
  * Create a diff for a commit in mbox format for sending via email.
  *
+ * The `summary`, `body` and `author` should be UTF-8.
+ *
  * @param out buffer to store the e-mail patch in
  * @param diff the changes to include in the email
  * @param patch_idx the patch index
