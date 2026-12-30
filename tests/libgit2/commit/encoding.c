@@ -672,3 +672,50 @@ void test_commit_encoding__merge_conflict(void)
 	git_commit_free(theirs);
 	git_commit_free(ours);
 }
+
+static void assert_mailmap(
+	const char *expected_name,
+	const char *expected_email,
+	const char *contents)
+{
+	git_mailmap *mailmap = NULL;
+	git_signature *signature;
+
+	if (contents)
+		cl_git_pass(git_mailmap_from_buffer(&mailmap, contents, strlen(contents)));
+
+	cl_git_pass(git_commit_author_with_mailmap(&signature, original, mailmap));
+	cl_assert_equal_s(expected_name, signature->name);
+	cl_assert_equal_s(expected_email, signature->email);
+	git_signature_free(signature);
+
+	cl_git_pass(git_commit_committer_with_mailmap(&signature, original, mailmap));
+	cl_assert_equal_s(expected_name, signature->name);
+	cl_assert_equal_s(expected_email, signature->email);
+	git_signature_free(signature);
+
+	git_mailmap_free(mailmap);
+}
+
+#define UTF8_MAILMAP   "New <new@example.com> " UTF8_NAME " <rene@example.com>\n"
+#define LATIN1_MAILMAP "New <new@example.com> " LATIN1_NAME " <rene@example.com>\n"
+
+void test_commit_encoding__mailmap(void)
+{
+	require_i18n();
+	create_original(LATIN1_NAME, "ISO-8859-1", LATIN1_MESSAGE);
+
+	assert_mailmap("New", "new@example.com", UTF8_MAILMAP);
+
+	/* These don't match, but the name is still converted */
+	assert_mailmap(UTF8_NAME, "rene@example.com", LATIN1_MAILMAP);
+	assert_mailmap(UTF8_NAME, "rene@example.com", NULL);
+}
+
+void test_commit_encoding__mailmap_unknown_encoding(void)
+{
+	create_original(LATIN1_NAME, "not-an-encoding", LATIN1_MESSAGE);
+
+	assert_mailmap(LATIN1_NAME, "rene@example.com", UTF8_MAILMAP);
+	assert_mailmap("New", "new@example.com", LATIN1_MAILMAP);
+}

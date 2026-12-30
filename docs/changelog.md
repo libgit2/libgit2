@@ -103,6 +103,10 @@ of libgit2.
   Commit summaries in reflogs, stashes and conflict markers are also
   UTF-8.
 
+* `git_commit_author_with_mailmap` and `git_commit_committer_with_mailmap`
+  now return UTF-8 signatures, and use the UTF-8 name to look for an
+  entry in the mailmap.
+
 * Emails created from commits now have the commit's text in UTF-8, and
   the same headers that core git writes. Names and subjects that aren't
   ASCII are encoded (following RFC 2047), names are quoted when they

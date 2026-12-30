@@ -180,6 +180,10 @@ GIT_EXTERN(const git_signature *) git_commit_author(const git_commit *commit);
  * Get the committer of a commit, using the mailmap to map names and email
  * addresses to canonical real names and email addresses.
  *
+ * The signature is converted to UTF-8 before it's looked up in the mailmap,
+ * which should also be UTF-8. If the commit's text cannot be converted then
+ * the signature is used as it is.
+ *
  * Call `git_signature_free` to free the signature.
  *
  * @param[out] out a pointer to store the resolved signature.
@@ -195,6 +199,10 @@ GIT_EXTERN(int) git_commit_committer_with_mailmap(
 /**
  * Get the author of a commit, using the mailmap to map names and email
  * addresses to canonical real names and email addresses.
+ *
+ * The signature is converted to UTF-8 before it's looked up in the mailmap,
+ * which should also be UTF-8. If the commit's text cannot be converted then
+ * the signature is used as it is.
  *
  * Call `git_signature_free` to free the signature.
  *
