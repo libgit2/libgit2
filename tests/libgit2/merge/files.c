@@ -623,3 +623,29 @@ void test_merge_files__labels_missing_ancestor_from_index(void)
 		">>>>>>> branch\n", &result);
 	git_merge_file_result_free(&result);
 }
+
+void test_merge_files__labels_missing_ancestor(void)
+{
+	git_merge_file_input ours = GIT_MERGE_FILE_INPUT_INIT,
+		theirs = GIT_MERGE_FILE_INPUT_INIT;
+	git_merge_file_options opts = GIT_MERGE_FILE_OPTIONS_INIT;
+	git_merge_file_result result = {0};
+
+	ours.ptr = "a\nb\n";
+	ours.size = 4;
+
+	theirs.ptr = "a\nc\n";
+	theirs.size = 4;
+
+	opts.ancestor_label = "base";
+	opts.our_label = "HEAD";
+	opts.their_label = "branch";
+	opts.flags |= GIT_MERGE_FILE_STYLE_DIFF3;
+
+	cl_git_pass(git_merge_file(&result, NULL, &ours, &theirs, &opts));
+	assert_merged_contents("<<<<<<< HEAD\na\nb\n"
+		"||||||| base\n"
+		"=======\na\nc\n"
+		">>>>>>> branch\n", &result);
+	git_merge_file_result_free(&result);
+}

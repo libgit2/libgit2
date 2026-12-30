@@ -92,9 +92,13 @@ static int merge_file__xdiff(
 		goto done;
 	}
 
+	/* There may not be an ancestor, but a diff3 still has a marker for it */
+	xmparam.ancestor = options.ancestor_label;
+
 	if (ancestor) {
-		xmparam.ancestor = (options.ancestor_label) ?
-			options.ancestor_label : ancestor->path;
+		if (!xmparam.ancestor)
+			xmparam.ancestor = ancestor->path;
+
 		ancestor_mmfile.ptr = (char *)ancestor->ptr;
 		ancestor_mmfile.size = (long)ancestor->size;
 	}
