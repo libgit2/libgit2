@@ -588,19 +588,29 @@ void test_ignore_path__negative_more_specific(void)
 	assert_is_ignored(true, "outer/dir/test.txt");
 }
 
-void test_ignore_path__negated_rule_with_empty_pattern(void)
+static void assert_empty_negation(
+	const char *content, size_t len, bool md_ignored)
 {
-	/*
-	 * A negated line that ends in a lone backslash right before a NUL byte
-	 * used to leave a rule with an empty pattern; comparing that rule with
-	 * an earlier one passed a NULL path to wildmatch() and crashed.
-	 */
-	static const char content[] = "*.txt\n!\\\0\n";
-
-	cl_git_write2file("attr/.gitignore", content, sizeof(content) - 1,
+	cl_git_write2file("attr/.gitignore", content, len,
 		O_WRONLY | O_CREAT | O_TRUNC, 0666);
+	cl_git_pass(git_attr_cache_flush(g_repo));
 
 	assert_is_ignored(true, "a.txt");
-	assert_is_ignored(false, "b.md");
+	assert_is_ignored(md_ignored, "b.md");
+	assert_is_ignored(false, "c.c");
+}
 
+#define ASSERT_EMPTY_NEGATION(content, md_ignored) \
+	assert_empty_negation(content, sizeof(content) - 1, md_ignored)
+
+void test_ignore_path__negated_rule_with_empty_pattern(void)
+{
+	/* a trailing backslash, at the end of the file or before a NUL */
+	ASSERT_EMPTY_NEGATION("*.txt\n!\\", false);
+	ASSERT_EMPTY_NEGATION("*.txt\n!\\\0\n", false);
+
+	/* the rules after the empty pattern still apply */
+	ASSERT_EMPTY_NEGATION("*.txt\r\n!\\\r\n*.md\r\n", true);
+	ASSERT_EMPTY_NEGATION("*.txt\n!\\/\n*.md\n", true);
+	ASSERT_EMPTY_NEGATION("*.txt\n!//\n*.md\n", true);
 }
