@@ -173,8 +173,6 @@ int git_revert(
 	git_reference *our_ref = NULL;
 	git_commit *our_commit = NULL;
 	char commit_id[GIT_OID_MAX_HEXSIZE + 1];
-	git_encoding_converter converter = GIT_ENCODING_CONVERTER_INIT;
-	git_commit_text text = { NULL };
 	git_str summary = GIT_STR_INIT, their_label = GIT_STR_INIT;
 	git_index *index = NULL;
 	git_indexwriter indexwriter = GIT_INDEXWRITER_INIT;
@@ -190,11 +188,8 @@ int git_revert(
 
 	git_oid_tostr(commit_id, GIT_OID_MAX_HEXSIZE + 1, git_commit_id(commit));
 
-	if ((error = git_commit__text(&text, commit, NULL, &converter)) < 0 ||
-		(error = git_commit__message_summary(&summary, text.message)) < 0)
-		goto on_error;
-
-	if ((error = git_str_printf(&their_label, "parent of %.7s... %s", commit_id, git_str_cstr(&summary))) < 0 ||
+	if ((error = git_commit__utf8_summary(&summary, commit)) < 0 ||
+		(error = git_str_printf(&their_label, "parent of %.7s... %s", commit_id, git_str_cstr(&summary))) < 0 ||
 		(error = revert_normalize_opts(repo, &opts, given_opts, git_str_cstr(&their_label))) < 0 ||
 		(error = git_indexwriter_init_for_operation(&indexwriter, repo, &opts.checkout_opts.checkout_strategy)) < 0 ||
 		(error = write_revert_head(repo, git_commit_id(commit))) < 0 ||
@@ -220,8 +215,6 @@ done:
 	git_reference_free(our_ref);
 	git_str_dispose(&their_label);
 	git_str_dispose(&summary);
-	git_commit_text_dispose(&text);
-	git_encoding_converter_dispose(&converter);
 
 	return error;
 }

@@ -1029,6 +1029,20 @@ int git_commit__message_summary(git_str *out, const char *message)
 	return git_str_oom(out) ? -1 : 0;
 }
 
+int git_commit__utf8_summary(git_str *out, const git_commit *commit)
+{
+	git_encoding_converter converter = GIT_ENCODING_CONVERTER_INIT;
+	git_commit_text text = { NULL };
+	int error;
+
+	if ((error = git_commit__text(&text, commit, NULL, &converter)) == 0)
+		error = git_commit__message_summary(out, text.message);
+
+	git_commit_text_dispose(&text);
+	git_encoding_converter_dispose(&converter);
+	return error;
+}
+
 const char *git_commit_summary(git_commit *commit)
 {
 	git_str summary = GIT_STR_INIT;
