@@ -32,6 +32,9 @@ GIT_EXTERN(git_filter *) git_filter_lookup(const char *name);
 /** The "ident" filter */
 #define GIT_FILTER_IDENT "ident"
 
+/** The "working-tree-encoding" filter */
+#define GIT_FILTER_WORKING_TREE_ENCODING "working-tree-encoding"
+
 /**
  * This is priority that the internal CRLF filter will be registered with
  */
@@ -41,6 +44,12 @@ GIT_EXTERN(git_filter *) git_filter_lookup(const char *name);
  * This is priority that the internal ident filter will be registered with
  */
 #define GIT_FILTER_IDENT_PRIORITY 100
+
+/**
+ * This is priority that the internal working-tree-encoding filter will be
+ * registered with
+ */
+#define GIT_FILTER_WORKING_TREE_ENCODING_PRIORITY 150
 
 /**
  * This is priority to use with a custom filter to imitate a core Git

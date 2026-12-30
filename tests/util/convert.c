@@ -200,3 +200,107 @@ void test_convert__code_pages(void)
 	cl_skip();
 #endif
 }
+
+static void assert_utf(
+	const char *utf8,
+	size_t utf8_len,
+	const char *utf,
+	size_t utf_len,
+	size_t unit_size,
+	bool big_endian)
+{
+	git_str_clear(&buf);
+	cl_git_pass(git_encoding_utf_to_utf8(&buf,
+		utf, utf_len, unit_size, big_endian));
+	cl_assert_equal_i(utf8_len, buf.size);
+	cl_assert(!memcmp(utf8, buf.ptr, utf8_len));
+
+	git_str_clear(&buf);
+	cl_git_pass(git_encoding_utf8_to_utf(&buf,
+		utf8, utf8_len, unit_size, big_endian));
+	cl_assert_equal_i(utf_len, buf.size);
+	cl_assert(!memcmp(utf, buf.ptr, utf_len));
+}
+
+void test_convert__utf16(void)
+{
+	assert_utf("a", 1, "a\0", 2, 2, false);
+	assert_utf("a", 1, "\0a", 2, 2, true);
+	assert_utf("a\0b", 3, "a\0\0\0b\0", 6, 2, false);
+	assert_utf("\xc3\xa9\xe2\x82\xac", 5, "\0\xe9\x20\xac", 4, 2, true);
+
+	/* The first and last characters that need two units */
+	assert_utf("\xf0\x90\x80\x80", 4, "\xd8\x00\xdc\x00", 4, 2, true);
+	assert_utf("\xf4\x8f\xbf\xbf", 4, "\xff\xdb\xff\xdf", 4, 2, false);
+
+	/* Byte order marks and noncharacters aren't special here */
+	assert_utf("\xef\xbb\xbf\xef\xbf\xbf", 6, "\xfe\xff\xff\xff", 4, 2, true);
+}
+
+void test_convert__utf32(void)
+{
+	assert_utf("a", 1, "a\0\0\0", 4, 4, false);
+	assert_utf("a", 1, "\0\0\0a", 4, 4, true);
+	assert_utf("\xf0\x9f\x98\x80", 4, "\0\x01\xf6\0", 4, 4, true);
+	assert_utf("\xf4\x8f\xbf\xbf", 4, "\xff\xff\x10\0", 4, 4, false);
+}
+
+static void assert_invalid_utf(
+	const char *text,
+	size_t len,
+	size_t unit_size,
+	bool big_endian)
+{
+	git_str_clear(&buf);
+	cl_git_pass(git_str_puts(&buf, "before"));
+	cl_git_fail_with(GIT_EINVALID, git_encoding_utf_to_utf8(&buf,
+		text, len, unit_size, big_endian));
+	cl_assert_equal_s("before", buf.ptr);
+}
+
+void test_convert__invalid_utf(void)
+{
+	/* An incomplete unit */
+	assert_invalid_utf("\0a\0", 3, 2, true);
+	assert_invalid_utf("\0\0\0a\0\0", 6, 4, true);
+
+	/* Surrogates that aren't a pair */
+	assert_invalid_utf("\0a\xd8\x3d", 4, 2, true);
+	assert_invalid_utf("\xd8\x3d\0a", 4, 2, true);
+	assert_invalid_utf("\xd8\x3d\xd8\x3d", 4, 2, true);
+	assert_invalid_utf("\xde\x00\xd8\x3d", 4, 2, true);
+	assert_invalid_utf("\0\0\xd8\x3d", 4, 4, true);
+
+	/* Beyond the last character */
+	assert_invalid_utf("\0\x11\0\0", 4, 4, true);
+	assert_invalid_utf("\xff\xff\xff\xff", 4, 4, true);
+}
+
+static void assert_invalid_utf8(const char *text, size_t len)
+{
+	git_str_clear(&buf);
+	cl_git_pass(git_str_puts(&buf, "before"));
+	cl_git_fail_with(GIT_EINVALID,
+		git_encoding_utf8_to_utf(&buf, text, len, 2, true));
+	cl_assert_equal_s("before", buf.ptr);
+}
+
+void test_convert__invalid_utf8_to_utf(void)
+{
+	/* A lone continuation byte, and bytes that are never valid */
+	assert_invalid_utf8("a\x80", 2);
+	assert_invalid_utf8("a\xff", 2);
+
+	/* Incomplete; the length must stop us, and not the next byte */
+	assert_invalid_utf8("a\xe2\x82\xac", 3);
+	assert_invalid_utf8("\xc3" "a", 2);
+
+	/* Longer than necessary */
+	assert_invalid_utf8("\xc0\x80", 2);
+	assert_invalid_utf8("\xe0\x80\x80", 3);
+	assert_invalid_utf8("\xf0\x80\x80\x80", 4);
+
+	/* A surrogate, and beyond the last character */
+	assert_invalid_utf8("\xed\xa0\x80", 3);
+	assert_invalid_utf8("\xf4\x90\x80\x80", 4);
+}

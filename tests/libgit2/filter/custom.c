@@ -245,6 +245,7 @@ void test_filter_custom__filter_registry_failure_cases(void)
 
 	cl_git_fail(git_filter_unregister(GIT_FILTER_CRLF));
 	cl_git_fail(git_filter_unregister(GIT_FILTER_IDENT));
+	cl_git_fail(git_filter_unregister(GIT_FILTER_WORKING_TREE_ENCODING));
 	cl_assert_equal_i(GIT_ENOTFOUND, git_filter_unregister("not-a-filter"));
 }
 

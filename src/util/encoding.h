@@ -59,6 +59,37 @@ extern int git_encoding_convert(
 	const char *from);
 
 /*
+ * Convert UTF-16 or UTF-32 to UTF-8, and append it. A byte order mark is
+ * converted like any other character. This does not need support for
+ * encodings.
+ *
+ * @param out buffer to append the UTF-8 text to
+ * @param text the text to convert
+ * @param text_len the length of the text, in bytes
+ * @param unit_size 2 to convert from UTF-16, or 4 to convert from UTF-32
+ * @param big_endian whether the text is big-endian, or little-endian
+ * @return 0 if successful; GIT_EINVALID if the text is not valid; -1 on
+ *         other errors
+ */
+extern int git_encoding_utf_to_utf8(
+	git_str *out,
+	const char *text,
+	size_t text_len,
+	size_t unit_size,
+	bool big_endian);
+
+/*
+ * Convert UTF-8 to UTF-16 or UTF-32, and append it. This is the opposite of
+ * `git_encoding_utf_to_utf8`.
+ */
+extern int git_encoding_utf8_to_utf(
+	git_str *out,
+	const char *text,
+	size_t text_len,
+	size_t unit_size,
+	bool big_endian);
+
+/*
  * Append text that should be UTF-8, and make sure that it is: any bytes
  * that aren't valid UTF-8 are expected to be Latin-1, and are converted.
  * This does not need support for encodings.

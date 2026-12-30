@@ -119,6 +119,14 @@ of libgit2.
   written to the commit as they were. To reject them instead, enable
   the new `GIT_OPT_ENABLE_STRICT_COMMIT_ENCODING` library option.
 
+* The `working-tree-encoding` attribute is now supported. Files that
+  have it are converted to UTF-8 when they're added, and back to that
+  encoding when they're checked out; previously, they were not
+  converted. Adding a file fails when it can't be converted. UTF-16 and
+  UTF-32 always work, but other encodings need the `USE_I18N` build
+  option (or Windows). If you've registered your own filter for this
+  attribute, remove it, or files will be converted twice.
+
 ## What's Changed
 
 ### New features

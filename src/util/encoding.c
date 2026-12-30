@@ -23,6 +23,193 @@ bool git_encoding_equal(const char *a, const char *b)
 	return !git__strcasecmp(a, b);
 }
 
+#define is_surrogate(c)      ((c) >= 0xd800 && (c) <= 0xdfff)
+#define is_high_surrogate(c) ((c) >= 0xd800 && (c) <= 0xdbff)
+#define is_low_surrogate(c)  ((c) >= 0xdc00 && (c) <= 0xdfff)
+
+static uint32_t read_unit(const char *text, size_t unit_size, bool big_endian)
+{
+	const unsigned char *bytes = (const unsigned char *)text;
+	uint32_t unit = 0;
+	size_t i;
+
+	for (i = 0; i < unit_size; i++)
+		unit = (unit << 8) | bytes[big_endian ? i : unit_size - 1 - i];
+
+	return unit;
+}
+
+static void put_unit(
+	git_str *out,
+	uint32_t unit,
+	size_t unit_size,
+	bool big_endian)
+{
+	char bytes[4];
+	size_t i;
+
+	for (i = 0; i < unit_size; i++, unit >>= 8)
+		bytes[big_endian ? unit_size - 1 - i : i] = (char)(unit & 0xff);
+
+	git_str_put(out, bytes, unit_size);
+}
+
+static void put_utf8(git_str *out, uint32_t c)
+{
+	char bytes[4];
+	size_t len;
+
+	if (c < 0x80) {
+		bytes[0] = (char)c;
+		len = 1;
+	} else if (c < 0x800) {
+		bytes[0] = (char)(0xc0 | (c >> 6));
+		bytes[1] = (char)(0x80 | (c & 0x3f));
+		len = 2;
+	} else if (c < 0x10000) {
+		bytes[0] = (char)(0xe0 | (c >> 12));
+		bytes[1] = (char)(0x80 | ((c >> 6) & 0x3f));
+		bytes[2] = (char)(0x80 | (c & 0x3f));
+		len = 3;
+	} else {
+		bytes[0] = (char)(0xf0 | (c >> 18));
+		bytes[1] = (char)(0x80 | ((c >> 12) & 0x3f));
+		bytes[2] = (char)(0x80 | ((c >> 6) & 0x3f));
+		bytes[3] = (char)(0x80 | (c & 0x3f));
+		len = 4;
+	}
+
+	git_str_put(out, bytes, len);
+}
+
+/*
+ * Read a character, and return its length; or 0 if it's invalid. Unlike
+ * `git_utf8_iterate`, this allows noncharacters (like U+FFFF): files can
+ * have these, and we must not lose them.
+ */
+static size_t read_utf8(uint32_t *out, const char *text, size_t text_len)
+{
+	const unsigned char *bytes = (const unsigned char *)text;
+	uint32_t c, min;
+	size_t len, i;
+
+	if (bytes[0] < 0x80) {
+		*out = bytes[0];
+		return 1;
+	} else if ((bytes[0] & 0xe0) == 0xc0) {
+		c = bytes[0] & 0x1f;
+		len = 2;
+		min = 0x80;
+	} else if ((bytes[0] & 0xf0) == 0xe0) {
+		c = bytes[0] & 0x0f;
+		len = 3;
+		min = 0x800;
+	} else if ((bytes[0] & 0xf8) == 0xf0) {
+		c = bytes[0] & 0x07;
+		len = 4;
+		min = 0x10000;
+	} else {
+		return 0;
+	}
+
+	if (len > text_len)
+		return 0;
+
+	for (i = 1; i < len; i++) {
+		if ((bytes[i] & 0xc0) != 0x80)
+			return 0;
+
+		c = (c << 6) | (bytes[i] & 0x3f);
+	}
+
+	if (c < min || c > 0x10ffff || is_surrogate(c))
+		return 0;
+
+	*out = c;
+	return len;
+}
+
+static int invalid_utf(git_str *out, size_t start, const char *encoding)
+{
+	git_str_truncate(out, start);
+	git_error_set(GIT_ERROR_INVALID, "text is not valid %s", encoding);
+	return GIT_EINVALID;
+}
+
+int git_encoding_utf_to_utf8(
+	git_str *out,
+	const char *text,
+	size_t text_len,
+	size_t unit_size,
+	bool big_endian)
+{
+	const char *encoding = (unit_size == 2) ? "UTF-16" : "UTF-32";
+	size_t start, i;
+	uint32_t c, low;
+
+	GIT_ASSERT_ARG(out);
+	GIT_ASSERT_ARG(text);
+	GIT_ASSERT_ARG(unit_size == 2 || unit_size == 4);
+
+	start = out->size;
+
+	if (text_len % unit_size)
+		return invalid_utf(out, start, encoding);
+
+	for (i = 0; i < text_len; i += unit_size) {
+		c = read_unit(text + i, unit_size, big_endian);
+
+		/* A pair of surrogates is a single character */
+		if (unit_size == 2 && is_high_surrogate(c) && text_len - i >= 4) {
+			low = read_unit(text + i + 2, unit_size, big_endian);
+
+			if (is_low_surrogate(low)) {
+				c = 0x10000 + ((c - 0xd800) << 10) + (low - 0xdc00);
+				i += unit_size;
+			}
+		}
+
+		if (c > 0x10ffff || is_surrogate(c))
+			return invalid_utf(out, start, encoding);
+
+		put_utf8(out, c);
+	}
+
+	return git_str_oom(out) ? -1 : 0;
+}
+
+int git_encoding_utf8_to_utf(
+	git_str *out,
+	const char *text,
+	size_t text_len,
+	size_t unit_size,
+	bool big_endian)
+{
+	size_t start, len, i;
+	uint32_t c;
+
+	GIT_ASSERT_ARG(out);
+	GIT_ASSERT_ARG(text);
+	GIT_ASSERT_ARG(unit_size == 2 || unit_size == 4);
+
+	start = out->size;
+
+	for (i = 0; i < text_len; i += len) {
+		if ((len = read_utf8(&c, text + i, text_len - i)) == 0)
+			return invalid_utf(out, start, "UTF-8");
+
+		if (unit_size == 2 && c >= 0x10000) {
+			c -= 0x10000;
+			put_unit(out, 0xd800 + (c >> 10), unit_size, big_endian);
+			put_unit(out, 0xdc00 + (c & 0x3ff), unit_size, big_endian);
+		} else {
+			put_unit(out, c, unit_size, big_endian);
+		}
+	}
+
+	return git_str_oom(out) ? -1 : 0;
+}
+
 int git_encoding_ensure_utf8(
 	git_str *out,
 	const char *text,

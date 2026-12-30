@@ -49,7 +49,11 @@ typedef enum {
 typedef enum {
 	GIT_FILTER_DEFAULT = 0u,
 
-	/** Don't error for `safecrlf` violations, allow them to continue. */
+	/**
+	 * Don't error for `safecrlf` violations, or files that can't be
+	 * converted from their `working-tree-encoding`; allow them to
+	 * continue.
+	 */
 	GIT_FILTER_ALLOW_UNSAFE = (1u << 0),
 
 	/** Don't load `/etc/gitattributes` (or the system equivalent) */

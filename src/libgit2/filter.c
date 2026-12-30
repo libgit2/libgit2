@@ -190,7 +190,7 @@ static int filter_registry_insert(
 
 int git_filter_global_init(void)
 {
-	git_filter *crlf = NULL, *ident = NULL;
+	git_filter *crlf = NULL, *ident = NULL, *encoding = NULL;
 	int error = 0;
 
 	if (git_rwlock_init(&filter_registry.lock) < 0)
@@ -205,7 +205,11 @@ int git_filter_global_init(void)
 			GIT_FILTER_CRLF, crlf, GIT_FILTER_CRLF_PRIORITY) < 0 ||
 		(ident = git_ident_filter_new()) == NULL ||
 		filter_registry_insert(
-			GIT_FILTER_IDENT, ident, GIT_FILTER_IDENT_PRIORITY) < 0)
+			GIT_FILTER_IDENT, ident, GIT_FILTER_IDENT_PRIORITY) < 0 ||
+		(encoding = git_working_tree_encoding_filter_new()) == NULL ||
+		filter_registry_insert(
+			GIT_FILTER_WORKING_TREE_ENCODING, encoding,
+			GIT_FILTER_WORKING_TREE_ENCODING_PRIORITY) < 0)
 		error = -1;
 
 	if (!error)
@@ -215,6 +219,7 @@ done:
 	if (error) {
 		git_filter_free(crlf);
 		git_filter_free(ident);
+		git_filter_free(encoding);
 	}
 
 	return error;
@@ -300,7 +305,9 @@ int git_filter_unregister(const char *name)
 	GIT_ASSERT_ARG(name);
 
 	/* cannot unregister default filters */
-	if (!strcmp(GIT_FILTER_CRLF, name) || !strcmp(GIT_FILTER_IDENT, name)) {
+	if (!strcmp(GIT_FILTER_CRLF, name) ||
+	    !strcmp(GIT_FILTER_IDENT, name) ||
+	    !strcmp(GIT_FILTER_WORKING_TREE_ENCODING, name)) {
 		git_error_set(GIT_ERROR_FILTER, "cannot unregister filter '%s'", name);
 		return -1;
 	}
@@ -599,8 +606,7 @@ int git_filter_list__load(
 	git_rwlock_rdunlock(&filter_registry.lock);
 
 	if (error && fl != NULL) {
-		git_array_clear(fl->filters);
-		git__free(fl);
+		git_filter_list_free(fl);
 		fl = NULL;
 	}
 
