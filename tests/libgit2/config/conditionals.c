@@ -110,6 +110,23 @@ void test_config_conditionals__gitdir_i(void)
 	git_str_dispose(&path);
 }
 
+void test_config_conditionals__gitdir_with_prefix(void)
+{
+	git_str path = GIT_STR_INIT, pattern = GIT_STR_INIT;
+
+	cl_git_pass(git_str_printf(&pattern, "%%(prefix)/%s",
+		sandbox_path(&path, "empty_standard_repo/")));
+	assert_condition_includes("gitdir", pattern.ptr, true);
+
+	git_str_clear(&pattern);
+	cl_git_pass(git_str_printf(&pattern, "%%(prefix)/%s",
+		sandbox_path(&path, "nonexistent/")));
+	assert_condition_includes("gitdir", pattern.ptr, false);
+
+	git_str_dispose(&pattern);
+	git_str_dispose(&path);
+}
+
 void test_config_conditionals__invalid_conditional_fails(void)
 {
 	assert_condition_includes("foobar", ".git", false);

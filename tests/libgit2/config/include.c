@@ -40,6 +40,22 @@ void test_config_include__absolute(void)
 	cl_git_pass(p_unlink("config-include-absolute"));
 }
 
+void test_config_include__absolute_with_prefix(void)
+{
+	git_str cfgdata = GIT_STR_INIT;
+	cl_git_pass(git_str_printf(&cfgdata, "[include]\npath = %%(prefix)/%s/config-included", cl_fixture("config")));
+
+	cl_git_mkfile("config-include-prefix", cfgdata.ptr);
+	git_str_dispose(&cfgdata);
+
+	cl_git_pass(git_config_open_ondisk(&cfg, "config-include-prefix"));
+
+	cl_git_pass(git_config_get_string_buf(&buf, cfg, "foo.bar.baz"));
+	cl_assert_equal_s("huzzah", buf.ptr);
+
+	cl_git_pass(p_unlink("config-include-prefix"));
+}
+
 void test_config_include__homedir(void)
 {
 	git_str homefile = GIT_STR_INIT;
