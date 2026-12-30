@@ -437,7 +437,7 @@ int git_process_start(git_process *process)
 
 		/* Try to read the status */
 		if ((error = read_status(status[0])) < 0) {
-			waitpid(process->pid, &state, 0);
+			waitpid(pid, &state, 0);
 			goto on_error;
 		}
 
