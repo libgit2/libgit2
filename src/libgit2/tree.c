@@ -531,9 +531,10 @@ static int write_entry(
 	const char *filename,
 	size_t filename_len,
 	const git_oid *id,
-	size_t oid_size,
 	unsigned int mode)
 {
+	size_t oid_size = git_oid_size(git_oid_type(id));
+
 	git_str_printf(buf, "%o ", mode);
 	git_str_put(buf, filename, filename_len + 1);
 	git_str_put(buf, (const char *)id->id, oid_size);
@@ -551,7 +552,6 @@ static int git_treebuilder__write_with_buffer(
 	git_odb *odb;
 	git_tree_entry *entry;
 	git_vector entries = GIT_VECTOR_INIT;
-	size_t oid_size = git_oid_size(bld->repo->oid_type);
 	git_hashmap_iter_t iter = GIT_HASHMAP_ITER_INIT;
 
 	git_str_clear(buf);
@@ -576,7 +576,7 @@ static int git_treebuilder__write_with_buffer(
 		entry = git_vector_get(&entries, i);
 
 		if ((error = write_entry(buf, entry->filename, entry->filename_len,
-				&entry->oid, oid_size, entry->attr)) < 0)
+				&entry->oid, entry->attr)) < 0)
 			goto out;
 	}
 
@@ -627,7 +627,7 @@ static int write_index_entry(
 	if ((len = strlen(filename)) > UINT16_MAX)
 		return tree_error("tree entry path too long", NULL);
 
-	return write_entry(buf, filename, len, id, git_oid_size(repo->oid_type), mode);
+	return write_entry(buf, filename, len, id, mode);
 }
 
 static int write_tree(
