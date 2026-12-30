@@ -363,3 +363,134 @@ void test_email_create__commit_subjects(void)
 	opts.flags = GIT_EMAIL_CREATE_OMIT_NUMBERS;
 	assert_subject_match("Modify some content", "9264b96c6d104d0e07ae33d3007b6a48246c6f92", &opts);
 }
+
+static void assert_headers(
+	const char *expected,
+	const char *name,
+	const char *encoding,
+	const char *message)
+{
+	git_signature *author;
+	git_commit *parent, *commit;
+	git_buf buf = GIT_BUF_INIT;
+	git_tree *tree;
+	git_oid id;
+	const char *headers;
+	char *end;
+
+	cl_git_pass(git_reference_name_to_id(&id, repo, "HEAD"));
+	cl_git_pass(git_commit_lookup(&parent, repo, &id));
+	cl_git_pass(git_commit_tree(&tree, parent));
+
+	cl_git_pass(git_signature_new(&author, name, "a@example.com", 1, 0));
+	cl_git_pass(git_commit_create(&id, repo, NULL, author, author, encoding,
+		message, tree, 1, (const git_commit **)&parent));
+	cl_git_pass(git_commit_lookup(&commit, repo, &id));
+
+	cl_git_pass(git_email_create_from_commit(&buf, commit, NULL));
+
+	/* Skip the "From <id>" line, and don't include the diff */
+	cl_assert((headers = strchr(buf.ptr, '\n')) != NULL);
+	cl_assert((end = strstr(buf.ptr, "---\n")) != NULL);
+	*end = '\0';
+	cl_assert_equal_s(expected, headers + 1);
+
+	git_buf_dispose(&buf);
+	git_commit_free(commit);
+	git_commit_free(parent);
+	git_tree_free(tree);
+	git_signature_free(author);
+}
+
+#define DATE "Date: Thu, 1 Jan 1970 00:00:01 +0000\n"
+#define MIME "MIME-Version: 1.0\n" \
+	"Content-Type: text/plain; charset=UTF-8\n" \
+	"Content-Transfer-Encoding: 8bit\n"
+
+void test_email_create__utf8(void)
+{
+	assert_headers(
+		"From: =?UTF-8?q?Ren=C3=A9?= <a@example.com>\n" DATE
+		"Subject: [PATCH] =?UTF-8?q?caf=C3=A9=20=3F=5F(x)?=\n" MIME
+		"\nbody \xc3\xa9\n",
+		"Ren\xc3\xa9", NULL, "caf\xc3\xa9 ?_(x)\n\nbody \xc3\xa9\n");
+}
+
+void test_email_create__utf8_body(void)
+{
+	assert_headers(
+		"From: Rene <a@example.com>\n" DATE
+		"Subject: [PATCH] cafe\n" MIME
+		"\nbody \xc3\xa9\n",
+		"Rene", NULL, "cafe\n\nbody \xc3\xa9\n");
+}
+
+void test_email_create__utf8_author(void)
+{
+	/* The message is ASCII, so it doesn't need MIME headers */
+	assert_headers(
+		"From: =?UTF-8?q?Ren=C3=A9=20B=2E=20=28x=29?= <a@example.com>\n" DATE
+		"Subject: [PATCH] cafe\n"
+		"\nbody\n",
+		"Ren\xc3\xa9 B. (x)", NULL, "cafe\n\nbody\n");
+}
+
+void test_email_create__converts_to_utf8(void)
+{
+#ifndef GIT_I18N
+	cl_skip();
+#else
+	assert_headers(
+		"From: =?UTF-8?q?Ren=C3=A9?= <a@example.com>\n" DATE
+		"Subject: [PATCH] =?UTF-8?q?caf=C3=A9?=\n" MIME
+		"\nbody \xc3\xa9\n",
+		"Ren\xe9", "ISO-8859-1", "caf\xe9\n\nbody \xe9\n");
+#endif
+}
+
+void test_email_create__unknown_encoding(void)
+{
+	assert_headers(
+		"From: =?UTF-8?q?Ren=E9?= <a@example.com>\n" DATE
+		"Subject: [PATCH] =?UTF-8?q?caf=E9?=\n" MIME
+		"\nbody \xe9\n",
+		"Ren\xe9", "not-an-encoding", "caf\xe9\n\nbody \xe9\n");
+}
+
+void test_email_create__quoted_author(void)
+{
+	assert_headers(
+		"From: \"R. \\\"Bob\\\" Smith, Jr\" <a@example.com>\n" DATE
+		"Subject: [PATCH] cafe\n\n",
+		"R. \"Bob\" Smith, Jr", NULL, "cafe\n");
+}
+
+void test_email_create__subject_that_looks_encoded(void)
+{
+	assert_headers(
+		"From: Rene <a@example.com>\n" DATE
+		"Subject: [PATCH] =?UTF-8?q?a=20=3D=3Fb=3F=3D=20c=5Fd?=\n\n",
+		"Rene", NULL, "a =?b?= c_d\n");
+}
+
+void test_email_create__long_subject(void)
+{
+	assert_headers(
+		"From: Rene <a@example.com>\n" DATE
+		"Subject: [PATCH] one two three four five six seven eight nine ten eleven\n"
+		" twelve thirteen fourteen\n\n",
+		"Rene", NULL,
+		"one two three four five six seven eight nine ten eleven twelve thirteen fourteen\n");
+}
+
+void test_email_create__long_utf8_subject(void)
+{
+	/* Characters aren't split between lines */
+	assert_headers(
+		"From: Rene <a@example.com>\n" DATE
+		"Subject: [PATCH] =?UTF-8?q?=E6=97=A5=E6=9C=AC=E6=97=A5=E6=9C=AC=E6=97=A5?=\n"
+		" =?UTF-8?q?=E6=9C=AC=E6=97=A5=E6=9C=AC?=\n" MIME "\n",
+		"Rene", NULL,
+		"\xe6\x97\xa5\xe6\x9c\xac\xe6\x97\xa5\xe6\x9c\xac"
+		"\xe6\x97\xa5\xe6\x9c\xac\xe6\x97\xa5\xe6\x9c\xac\n");
+}

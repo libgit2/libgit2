@@ -1060,28 +1060,40 @@ const char *git_commit_summary(git_commit *commit)
 	return commit->summary;
 }
 
-const char *git_commit_body(git_commit *commit)
+int git_commit__message_body(git_str *out, const char *message)
 {
 	const char *msg, *end;
+
+	/* search for end of summary */
+	for (msg = message; *msg; ++msg)
+		if (msg[0] == '\n' && (!msg[1] || msg[1] == '\n'))
+			break;
+
+	/* trim leading and trailing whitespace */
+	for (; *msg; ++msg)
+		if (!git__isspace(*msg))
+			break;
+	for (end = msg + strlen(msg) - 1; msg <= end; --end)
+		if (!git__isspace(*end))
+			break;
+
+	if (*msg)
+		git_str_put(out, msg, end - msg + 1);
+
+	return git_str_oom(out) ? -1 : 0;
+}
+
+const char *git_commit_body(git_commit *commit)
+{
+	git_str body = GIT_STR_INIT;
 
 	GIT_ASSERT_ARG_WITH_RETVAL(commit, NULL);
 
 	if (!commit->body) {
-		/* search for end of summary */
-		for (msg = git_commit_message(commit); *msg; ++msg)
-			if (msg[0] == '\n' && (!msg[1] || msg[1] == '\n'))
-				break;
+		git_commit__message_body(&body, git_commit_message(commit));
 
-		/* trim leading and trailing whitespace */
-		for (; *msg; ++msg)
-			if (!git__isspace(*msg))
-				break;
-		for (end = msg + strlen(msg) - 1; msg <= end; --end)
-			if (!git__isspace(*end))
-				break;
-
-		if (*msg)
-			commit->body = git__strndup(msg, end - msg + 1);
+		/* this is NULL when there's no body */
+		commit->body = git_str_detach(&body);
 	}
 
 	return commit->body;

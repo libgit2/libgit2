@@ -109,6 +109,9 @@ GIT_EXTERN(int) git_email_create_options_init(
  * Create a diff for a commit in mbox format for sending via email.
  * The commit must not be a merge commit.
  *
+ * The commit's text is converted to UTF-8; if it cannot be converted then
+ * it is used as it is.
+ *
  * @param out buffer to store the e-mail patch in
  * @param commit commit to create a patch for
  * @param opts email creation options

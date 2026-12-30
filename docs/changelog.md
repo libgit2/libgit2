@@ -95,20 +95,6 @@ of libgit2.
   target) in comparison. Two references with different names will
   compare as different.
 
-* Amending and rebasing a commit now convert its text to UTF-8, or to
-  the `message_encoding` that you specify, instead of keeping the
-  original commit's encoding. In particular, a new message given to
-  `git_commit_amend` with a `NULL` encoding is expected to be UTF-8.
-  `git_cherrypick` and `git_revert` write `MERGE_MSG` as UTF-8.
-  Commit summaries in reflogs, stashes and conflict markers are also
-  UTF-8.
-
-* Creating a commit now makes sure that its text is valid UTF-8, unless
-  you specify another `message_encoding`. Like core git, any invalid
-  bytes are treated as Latin-1, and converted. Previously, they were
-  written to the commit as they were. To reject them instead, enable
-  the new `GIT_OPT_ENABLE_STRICT_COMMIT_ENCODING` library option.
-
 ## What's Changed
 
 ### New features
