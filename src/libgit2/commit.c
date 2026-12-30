@@ -1729,13 +1729,31 @@ done:
 int git_commit_committer_with_mailmap(
 	git_signature **out, const git_commit *commit, const git_mailmap *mailmap)
 {
-	return git_mailmap_resolve_signature(out, mailmap, commit->committer);
+	git_encoding_converter converter = GIT_ENCODING_CONVERTER_INIT;
+	git_commit_text text = { NULL };
+	int error;
+
+	if ((error = git_commit__text(&text, commit, NULL, &converter)) == 0)
+		error = git_mailmap_resolve_signature(out, mailmap, text.committer);
+
+	git_commit_text_dispose(&text);
+	git_encoding_converter_dispose(&converter);
+	return error;
 }
 
 int git_commit_author_with_mailmap(
 	git_signature **out, const git_commit *commit, const git_mailmap *mailmap)
 {
-	return git_mailmap_resolve_signature(out, mailmap, commit->author);
+	git_encoding_converter converter = GIT_ENCODING_CONVERTER_INIT;
+	git_commit_text text = { NULL };
+	int error;
+
+	if ((error = git_commit__text(&text, commit, NULL, &converter)) == 0)
+		error = git_mailmap_resolve_signature(out, mailmap, text.author);
+
+	git_commit_text_dispose(&text);
+	git_encoding_converter_dispose(&converter);
+	return error;
 }
 
 void git_commitarray_dispose(git_commitarray *array)
