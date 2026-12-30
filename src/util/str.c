@@ -293,7 +293,7 @@ static const int8_t base64_decode[] = {
 	-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
 	-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
 	-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 62, -1, -1, -1, 63,
-	52, 53, 54, 55, 56, 57, 58, 59, 60, 61, -1, -1, -1,  0, -1, -1,
+	52, 53, 54, 55, 56, 57, 58, 59, 60, 61, -1, -1, -1, -1, -1, -1,
 	-1,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14,
 	15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, -1, -1, -1, -1, -1,
 	-1, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
@@ -310,7 +310,7 @@ static const int8_t base64_decode[] = {
 
 int git_str_decode_base64(git_str *buf, const char *base64, size_t len)
 {
-	size_t i;
+	size_t i, padding = 0;
 	int8_t a, b, c, d;
 	size_t orig_size = buf->size, new_size;
 
@@ -320,15 +320,28 @@ int git_str_decode_base64(git_str *buf, const char *base64, size_t len)
 	}
 
 	GIT_ASSERT_ARG(len % 4 == 0);
+
+	/* only the final quantum may be padded, by one or two '=' */
+	if (len) {
+		if (base64[len - 1] == '=')
+			padding++;
+		if (padding && base64[len - 2] == '=')
+			padding++;
+	}
+
 	GIT_ERROR_CHECK_ALLOC_ADD(&new_size, (len / 4 * 3), buf->size);
 	GIT_ERROR_CHECK_ALLOC_ADD(&new_size, new_size, 1);
 	ENSURE_SIZE(buf, new_size);
 
 	for (i = 0; i < len; i += 4) {
-		if ((a = base64_decode[(unsigned char)base64[i]]) < 0 ||
-			(b = base64_decode[(unsigned char)base64[i+1]]) < 0 ||
-			(c = base64_decode[(unsigned char)base64[i+2]]) < 0 ||
-			(d = base64_decode[(unsigned char)base64[i+3]]) < 0) {
+		size_t decoded = (i + 4 == len) ? 3 - padding : 3;
+
+		a = base64_decode[(unsigned char)base64[i]];
+		b = base64_decode[(unsigned char)base64[i+1]];
+		c = (decoded > 1) ? base64_decode[(unsigned char)base64[i+2]] : 0;
+		d = (decoded > 2) ? base64_decode[(unsigned char)base64[i+3]] : 0;
+
+		if (a < 0 || b < 0 || c < 0 || d < 0) {
 			buf->size = orig_size;
 			buf->ptr[buf->size] = '\0';
 
@@ -337,8 +350,11 @@ int git_str_decode_base64(git_str *buf, const char *base64, size_t len)
 		}
 
 		buf->ptr[buf->size++] = ((a << 2) | (b & 0x30) >> 4);
-		buf->ptr[buf->size++] = ((b & 0x0f) << 4) | ((c & 0x3c) >> 2);
-		buf->ptr[buf->size++] = (c & 0x03) << 6 | (d & 0x3f);
+
+		if (decoded > 1)
+			buf->ptr[buf->size++] = ((b & 0x0f) << 4) | ((c & 0x3c) >> 2);
+		if (decoded > 2)
+			buf->ptr[buf->size++] = (c & 0x03) << 6 | (d & 0x3f);
 	}
 
 	buf->ptr[buf->size] = '\0';

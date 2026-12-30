@@ -775,18 +775,42 @@ void test_gitstr__decode_base64(void)
 	git_str buf = GIT_STR_INIT;
 
 	cl_git_pass(git_str_decode_base64(&buf, "dGhpcw==", 8));
+	cl_assert_equal_i(4, buf.size);
 	cl_assert_equal_s("this", buf.ptr);
 
 	git_str_clear(&buf);
 	cl_git_pass(git_str_decode_base64(&buf, "dGhpcyE=", 8));
+	cl_assert_equal_i(5, buf.size);
 	cl_assert_equal_s("this!", buf.ptr);
 
 	git_str_clear(&buf);
 	cl_git_pass(git_str_decode_base64(&buf, "dGhpcyEK", 8));
+	cl_assert_equal_i(6, buf.size);
 	cl_assert_equal_s("this!\n", buf.ptr);
 
 	cl_git_fail(git_str_decode_base64(&buf, "This is not a valid base64 string!!!", 36));
+	cl_assert_equal_i(6, buf.size);
 	cl_assert_equal_s("this!\n", buf.ptr);
+
+	git_str_dispose(&buf);
+}
+
+void test_gitstr__decode_base64_rejects_misplaced_padding(void)
+{
+	git_str buf = GIT_STR_INIT;
+
+	/* padding is only meaningful in the last one or two positions */
+	cl_git_fail(git_str_decode_base64(&buf, "=Ghpcw==", 8));
+	cl_git_fail(git_str_decode_base64(&buf, "d=hpcw==", 8));
+	cl_git_fail(git_str_decode_base64(&buf, "dG==dGhp", 8));
+	cl_git_fail(git_str_decode_base64(&buf, "dGhpc=w=", 8));
+	cl_git_fail(git_str_decode_base64(&buf, "d===", 4));
+	cl_git_fail(git_str_decode_base64(&buf, "====", 4));
+	cl_assert_equal_i(0, buf.size);
+
+	/* a well-formed final quantum still decodes */
+	cl_git_pass(git_str_decode_base64(&buf, "dGh=", 4));
+	cl_assert_equal_i(2, buf.size);
 
 	git_str_dispose(&buf);
 }
