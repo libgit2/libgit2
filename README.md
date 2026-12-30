@@ -164,7 +164,7 @@ adjust to changes made upstream. This has two major consequences:
   we try to implement functions in a generic way so that no future
   changes are required, we cannot promise a completely stable API.
 * As we have to keep up with changes in behavior made upstream, we
-  may lag behind in some areas. We usually to document these
+  may lag behind in some areas. We usually do document these
   incompatibilities in our issue tracker with the label "git change".
 
 Optional dependencies
