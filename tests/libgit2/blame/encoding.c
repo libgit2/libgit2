@@ -143,3 +143,36 @@ void test_blame_encoding__updated_from_a_buffer(void)
 	cl_skip();
 #endif
 }
+
+void test_blame_encoding__raw_text(void)
+{
+	git_blame *updated;
+
+	/* This only matches the converted name */
+	cl_git_mkfile("blame_encoding/.mailmap",
+		"Zo\xc3\xab <new@example.com> Ren\xc3\xa9 <a@example.com>\n");
+
+	blame_commit("Ren\xe9", "caf\xe9\n", "ISO-8859-1",
+		GIT_BLAME_RAW_TEXT | GIT_BLAME_USE_MAILMAP);
+	assert_hunk(g_blame, "Ren\xe9", "caf\xe9");
+
+	cl_git_pass(git_blame_update_from_buffer(&updated, g_blame, "1\n2\n", 4));
+	assert_hunk(updated, "Ren\xe9", "caf\xe9");
+	git_blame_free(updated);
+}
+
+/* The escape sequences are a part of the text */
+void test_blame_encoding__raw_text_with_escape_sequences(void)
+{
+	const char *name = "\x1b$B4A;z\x1b(B", *message = "\x1b$B4A\x1b(B\n";
+
+	blame_commit(name, message, "ISO-2022-JP", GIT_BLAME_RAW_TEXT);
+	assert_hunk(g_blame, name, "\x1b$B4A\x1b(B");
+
+	git_blame_free(g_blame);
+	g_blame = NULL;
+
+	blame_commit(name, message, "ISO-2022-JP",
+		GIT_BLAME_RAW_TEXT | GIT_BLAME_USE_MAILMAP);
+	assert_hunk(g_blame, name, "\x1b$B4A\x1b(B");
+}

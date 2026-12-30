@@ -122,6 +122,16 @@ int git_commit__text_for_rewrite(
 
 void git_commit_text_dispose(git_commit_text *text);
 
+/*
+ * Get the signatures as they were written in the commit, before they were
+ * converted to UTF-8, or had any control characters removed. The caller
+ * must free them.
+ */
+int git_commit__raw_signatures(
+	git_signature **author,
+	git_signature **committer,
+	const git_commit *commit);
+
 /* Get the summary (the first paragraph, on a single line) of a message. */
 int git_commit__message_summary(git_str *out, const char *message);
 

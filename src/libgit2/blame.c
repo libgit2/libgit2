@@ -2144,7 +2144,10 @@ static bool is_same_hunk(
  */
 static const char *commit_summary(git_blame *blame, const git_commit *commit)
 {
-	const char *line = git_commit_message(commit), *pos;
+	bool raw = (blame->options.flags & GIT_BLAME_RAW_TEXT) != 0;
+	const char *line = raw ?
+		git_commit_message_raw(commit) : git_commit_message(commit);
+	const char *pos;
 	char id[GIT_OID_MAX_HEXSIZE + 3];
 
 	for (pos = line; git__isspace(*pos); pos++) {
@@ -2158,6 +2161,35 @@ static const char *commit_summary(git_blame *blame, const git_commit *commit)
 	}
 
 	return git_pool_strndup(&blame->path_pool, line, strcspn(line, "\n"));
+}
+
+static int fill_signatures(
+	git_blame_hunk *hunk,
+	git_blame *blame,
+	const git_commit *commit)
+{
+	const git_signature *author = git_commit_author(commit);
+	const git_signature *committer = git_commit_committer(commit);
+	git_signature *raw_author = NULL, *raw_committer = NULL;
+	int error;
+
+	if (blame->options.flags & GIT_BLAME_RAW_TEXT) {
+		if ((error = git_commit__raw_signatures(&raw_author,
+				&raw_committer, commit)) < 0)
+			return error;
+
+		author = raw_author;
+		committer = raw_committer;
+	}
+
+	if ((error = fill_signature(&hunk->final_signature,
+	                            blame->mailmap, author)) == 0)
+		error = fill_signature(&hunk->final_committer,
+		                       blame->mailmap, committer);
+
+	git_signature_free(raw_author);
+	git_signature_free(raw_committer);
+	return error;
 }
 
 static int collect_range_hunks(git_blame *blame, size_t first, size_t last)
@@ -2200,12 +2232,7 @@ static int collect_range_hunks(git_blame *blame, size_t first, size_t last)
 		if ((error = lookup_commit(&commit, blame, &result->commit_id)) < 0)
 			return error;
 
-		if ((error = fill_signature(&hunk->final_signature,
-		                            blame->mailmap,
-		                            git_commit_author(commit))) < 0 ||
-		    (error = fill_signature(&hunk->final_committer,
-		                            blame->mailmap,
-		                            git_commit_committer(commit))) < 0) {
+		if ((error = fill_signatures(hunk, blame, commit)) < 0) {
 			git_commit_free(commit);
 			return error;
 		}

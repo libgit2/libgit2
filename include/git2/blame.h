@@ -91,7 +91,14 @@ typedef enum {
 	 * example. A blame made by `git_blame_update_from_buffer` uses the
 	 * setting of its `base`.
 	 */
-	GIT_BLAME_DISABLE_FILTERS = (1<<8)
+	GIT_BLAME_DISABLE_FILTERS = (1<<8),
+
+	/**
+	 * Do not convert the signatures and summaries of commits to UTF-8;
+	 * leave them as they are in the commit. With `GIT_BLAME_USE_MAILMAP`,
+	 * names that are not in UTF-8 may not match the mailmap.
+	 */
+	GIT_BLAME_RAW_TEXT = (1<<9)
 } git_blame_flag_t;
 
 /** A range of lines in a file. */
@@ -242,6 +249,7 @@ typedef enum {
  * that the commit names. If a commit's text cannot be converted, because
  * its encoding is unknown, it is not valid, or libgit2 was built without
  * internationalization support, then it is left as it is in the commit.
+ * Nothing is converted if `GIT_BLAME_RAW_TEXT` is set.
  */
 typedef struct git_blame_hunk {
 	/**
