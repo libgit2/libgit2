@@ -239,3 +239,90 @@ void test_index_cache__read_tree_children(void)
 
 	git_index_free(index);
 }
+
+static void assert_tree_cache_read_fails_oid(
+	const char *data, size_t len, git_oid_t oid_type)
+{
+	git_pool pool = GIT_POOL_INIT;
+	git_tree_cache *tree = NULL;
+	char *buf = NULL;
+
+	if (len > 0 && data != NULL) {
+		buf = git__malloc(len);
+		cl_assert(buf != NULL);
+		memcpy(buf, data, len);
+	}
+
+	cl_git_pass(git_pool_init(&pool, 1));
+	cl_git_fail(git_tree_cache_read(&tree, buf ? buf : data, len, oid_type, &pool));
+	cl_assert(git_error_last() != NULL);
+	cl_assert_equal_i(GIT_ERROR_INDEX, git_error_last()->klass);
+	cl_assert(tree == NULL);
+
+	git_pool_clear(&pool);
+	git__free(buf);
+}
+
+static void assert_tree_cache_read_fails(const char *data, size_t len)
+{
+	assert_tree_cache_read_fails_oid(data, len, GIT_OID_SHA1);
+}
+
+void test_index_cache__read_corrupted(void)
+{
+	git_pool pool = GIT_POOL_INIT;
+	git_tree_cache *tree = NULL;
+	const char valid[] = "\0-1 2\nsub\0-1 0\n\0-1 0\n";
+	const char nested_overflow[] = "\0-1 2\n\0-1 1\n\0-1 0\n";
+	const char sha1_entry[] = "\0" "0 0\n01234567890123456789";
+	const char sha256_entry[] = "\0" "0 0\n01234567890123456789012345678901";
+
+	/* Truncated right after entry_count or children_count */
+	assert_tree_cache_read_fails("\0-1", 3);
+	assert_tree_cache_read_fails("\0-1 0", 5);
+
+	/* Empty / NULL buffers and truncated OIDs */
+	assert_tree_cache_read_fails(NULL, 0);
+	assert_tree_cache_read_fails(NULL, 1);
+	assert_tree_cache_read_fails("", 0);
+	assert_tree_cache_read_fails("\0" "0 0\n1234", 9);
+	assert_tree_cache_read_fails_oid(sha1_entry, sizeof(sha1_entry) - 1, GIT_OID_SHA256);
+
+	/* Negative or oversized child counts, including sibling budget overflow */
+	assert_tree_cache_read_fails("\0-1 -1\n", 7);
+	assert_tree_cache_read_fails("\0-1 2147483647\n", 15);
+	assert_tree_cache_read_fails(nested_overflow, sizeof(nested_overflow) - 1);
+
+	/* Unexpected trailing data should not populate the output pointer */
+	assert_tree_cache_read_fails("\0-1 0\nextra", 11);
+
+	/* Valid trees still parse for both SHA-1 and SHA-256 */
+	cl_git_pass(git_pool_init(&pool, 1));
+	cl_git_pass(git_tree_cache_read(&tree, valid, sizeof(valid) - 1, GIT_OID_SHA1, &pool));
+	cl_assert(tree != NULL);
+	cl_assert_equal_i(-1, tree->entry_count);
+	cl_assert_equal_sz(2, tree->children_count);
+	cl_assert_equal_s("sub", tree->children[0]->name);
+	cl_assert_equal_s("", tree->children[1]->name);
+	git_pool_clear(&pool);
+
+	tree = NULL;
+	cl_git_pass(git_pool_init(&pool, 1));
+	cl_git_pass(git_tree_cache_read(&tree, sha1_entry, sizeof(sha1_entry) - 1, GIT_OID_SHA1, &pool));
+	cl_assert(tree != NULL);
+	cl_assert_equal_i(0, tree->entry_count);
+	cl_assert_equal_sz(0, tree->children_count);
+	cl_assert_equal_i(GIT_OID_SHA1, tree->oid.type);
+	cl_assert_equal_i(0, memcmp(tree->oid.id, sha1_entry + 5, GIT_OID_SHA1_SIZE));
+	git_pool_clear(&pool);
+
+	tree = NULL;
+	cl_git_pass(git_pool_init(&pool, 1));
+	cl_git_pass(git_tree_cache_read(&tree, sha256_entry, sizeof(sha256_entry) - 1, GIT_OID_SHA256, &pool));
+	cl_assert(tree != NULL);
+	cl_assert_equal_i(0, tree->entry_count);
+	cl_assert_equal_sz(0, tree->children_count);
+	cl_assert_equal_i(GIT_OID_SHA256, tree->oid.type);
+	cl_assert_equal_i(0, memcmp(tree->oid.id, sha256_entry + 5, GIT_OID_SHA256_SIZE));
+	git_pool_clear(&pool);
+}
