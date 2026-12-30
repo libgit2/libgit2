@@ -104,7 +104,8 @@ of libgit2.
 * Creating a commit now makes sure that its text is valid UTF-8, unless
   you specify another `message_encoding`. Like core git, any invalid
   bytes are treated as Latin-1, and converted. Previously, they were
-  written to the commit as they were.
+  written to the commit as they were. To reject them instead, enable
+  the new `GIT_OPT_ENABLE_STRICT_COMMIT_ENCODING` library option.
 
 ## What's Changed
 

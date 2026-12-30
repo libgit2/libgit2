@@ -24,6 +24,8 @@
 #include "oidarray.h"
 #include "grafts.h"
 
+bool git_commit__strict_encoding = false;
+
 void git_commit__free(void *_commit)
 {
 	git_commit *commit = _commit;
@@ -257,7 +259,10 @@ static bool has_utf8_text(const git_commit_create_ext_options *opts)
 	return true;
 }
 
-/* Make sure that the commit, from the given position, is valid UTF-8. */
+/*
+ * Make sure that the commit, from the given position, is valid UTF-8.
+ * Returns GIT_EINVALID if it's not, and we're strict about that.
+ */
 static int ensure_utf8(git_str *commit, size_t start)
 {
 	git_str valid = GIT_STR_INIT;
@@ -270,6 +275,12 @@ static int ensure_utf8(git_str *commit, size_t start)
 	/* Invalid bytes always get longer */
 	if (valid.size == len)
 		goto done;
+
+	if (git_commit__strict_encoding) {
+		git_error_set(GIT_ERROR_INVALID, "commit is not valid UTF-8, and does not have another encoding");
+		error = GIT_EINVALID;
+		goto done;
+	}
 
 	/*
 	 * TODO: issue warning when warning API is available. Core git's
@@ -302,6 +313,7 @@ static int git_commit__create_buffer_internal(
 {
 	size_t start, i = 0;
 	const git_oid *parent;
+	int error = -1;
 
 	GIT_ASSERT_ARG(out);
 	GIT_ASSERT_ARG(tree);
@@ -340,14 +352,14 @@ static int git_commit__create_buffer_internal(
 	if (git_str_puts(out, message) < 0)
 		goto on_error;
 
-	if (has_utf8_text(opts) && ensure_utf8(out, start) < 0)
+	if (has_utf8_text(opts) && (error = ensure_utf8(out, start)) < 0)
 		goto on_error;
 
 	return 0;
 
 on_error:
 	git_str_dispose(out);
-	return -1;
+	return error;
 }
 
 static int validate_tree_and_parents(git_array_oid_t *parents, git_repository *repo, const git_oid *tree,
