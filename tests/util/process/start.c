@@ -321,3 +321,64 @@ void test_process_start__closes_status_pipe(void)
 	cl_assert_equal_i(before, after);
 #endif
 }
+
+void test_process_start__failure_does_not_reap_other_children(void)
+{
+#ifdef GIT_WIN32
+	cl_skip();
+#else
+	const char *other_args[] = { "/bin/sh", "-c", "exit 7" };
+	const char *failed_args[] = { "/bin/sh", "-c", "exit 0" };
+	git_process *other, *failed;
+	git_process_options other_opts = GIT_PROCESS_OPTIONS_INIT;
+	git_process_options failed_opts = GIT_PROCESS_OPTIONS_INIT;
+	git_process_result result = GIT_PROCESS_RESULT_INIT;
+	char buf[16];
+
+	/* The output is closed when the other child exits. */
+	other_opts.capture_out = 1;
+	cl_git_pass(git_process_new(&other, other_args, ARRAY_SIZE(other_args), NULL, 0, &other_opts));
+	cl_git_pass(git_process_start(other));
+	cl_assert_equal_i(0, git_process_read(other, buf, sizeof(buf)));
+
+	failed_opts.cwd = "/nonexistent/directory";
+	cl_git_pass(git_process_new(&failed, failed_args, ARRAY_SIZE(failed_args), NULL, 0, &failed_opts));
+	cl_git_fail(git_process_start(failed));
+	git_process_free(failed);
+
+	/* We can still get the result of the other child. */
+	cl_git_pass(git_process_wait(&result, other));
+	cl_assert_equal_i(GIT_PROCESS_STATUS_NORMAL, result.status);
+	cl_assert_equal_i(7, result.exitcode);
+
+	git_process_close(other);
+	git_process_free(other);
+#endif
+}
+
+void test_process_start__failure_does_not_keep_descriptors(void)
+{
+#ifdef GIT_WIN32
+	cl_skip();
+#else
+	const char *args_array[] = { "/bin/sh", "-c", "exit 0" };
+	git_process *process;
+	git_process_options opts = GIT_PROCESS_OPTIONS_INIT;
+	int fd;
+
+	opts.cwd = "/nonexistent/directory";
+	opts.capture_out = 1;
+
+	cl_git_pass(git_process_new(&process, args_array, ARRAY_SIZE(args_array), NULL, 0, &opts));
+	cl_git_fail(git_process_start(process));
+
+	/* This reuses the number of a descriptor that was just closed. */
+	cl_must_pass((fd = open("/dev/null", O_RDONLY)));
+
+	git_process_close(process);
+	git_process_free(process);
+
+	cl_must_pass(fcntl(fd, F_GETFD));
+	cl_must_pass(close(fd));
+#endif
+}

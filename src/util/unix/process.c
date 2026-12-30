@@ -39,7 +39,6 @@ struct git_process {
 	int child_in;
 	int child_out;
 	int child_err;
-	git_process_result_status status;
 };
 
 GIT_INLINE(bool) is_delete_env(const char *env)
@@ -189,7 +188,6 @@ int git_process_new(
 	process->child_in  = -1;
 	process->child_out = -1;
 	process->child_err = -1;
-	process->status    = -1;
 
 	*out = process;
 	return 0;
@@ -422,26 +420,28 @@ int git_process_start(git_process *process)
 
 		if (process->capture_in) {
 			CLOSE_FD(in[0]);
-			process->child_in  = in[1];
 		}
 
 		if (process->capture_out) {
 			CLOSE_FD(out[1]);
-			process->child_out = out[0];
 		}
 
 		if (process->capture_err) {
 			CLOSE_FD(err[1]);
-			process->child_err = err[0];
 		}
 
 		/* Try to read the status */
 		if ((error = read_status(status[0])) < 0) {
-			waitpid(process->pid, &state, 0);
+			waitpid(pid, &state, 0);
 			goto on_error;
 		}
 
 		CLOSE_FD(status[0]);
+
+		/* These are -1 unless we're capturing them. */
+		process->child_in  = in[1];
+		process->child_out = out[0];
+		process->child_err = err[0];
 		process->pid = pid;
 		return 0;
 	}
