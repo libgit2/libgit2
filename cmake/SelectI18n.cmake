@@ -1,4 +1,5 @@
 include(SanitizeInput)
+include(CheckSymbolExists)
 
 find_package(IntlIconv)
 
@@ -8,7 +9,22 @@ if(USE_I18N STREQUAL "" AND NOT USE_ICONV STREQUAL "")
 endif()
 
 if(USE_I18N STREQUAL "")
-	set(USE_I18N ON)
+	if(APPLE OR WIN32)
+		set(USE_I18N ON)
+	elseif(ICONV_FOUND)
+		# Some platforms have the header, but not the functions
+		set(CMAKE_REQUIRED_INCLUDES ${ICONV_INCLUDE_DIR})
+		set(CMAKE_REQUIRED_LIBRARIES ${ICONV_LIBRARIES})
+		check_symbol_exists(iconv_open iconv.h HAVE_ICONV_OPEN)
+		unset(CMAKE_REQUIRED_INCLUDES)
+		unset(CMAKE_REQUIRED_LIBRARIES)
+
+		set(USE_I18N ${HAVE_ICONV_OPEN})
+	endif()
+
+	if(NOT USE_I18N)
+		set(USE_I18N OFF)
+	endif()
 endif()
 
 sanitizeinput(USE_I18N)

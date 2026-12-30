@@ -36,11 +36,8 @@ option(BUILD_FUZZERS           "Build the fuzz targets"                         
 #  set(USE_XDIFF               "" CACHE STRING "Specifies the xdiff implementation; either system or builtin.")
    set(USE_REGEX               "" CACHE STRING "Selects regex provider. One of regcomp_l, pcre2, pcre, regcomp, or builtin.")
    set(USE_COMPRESSION         "" CACHE STRING "Selects compression backend. Either builtin or zlib.")
+   set(USE_I18N                "" CACHE STRING "Enables internationalization support. One of ON, OFF, or a specific provider: iconv or win32. (Defaults to ON, when available.)")
    set(USE_NSEC                "" CACHE STRING "Enable nanosecond precision timestamps. One of ON, OFF, or a specific provider: mtimespec, mtim, mtime, or win32. (Defaults to ON).")
-
-if(APPLE OR WIN32)
-	set(USE_I18N            "" CACHE STRING "Enables internationalization support. One of ON, OFF, or a specific provider: iconv or win32. (Defaults to ON.)")
-endif()
 
 # Debugging options
    set(DEBUG_LEAK_CHECKER      "" CACHE STRING "Configure for leak checking test runs. One of valgrind, leaks, or win32. Either valgrind or leaks.")
