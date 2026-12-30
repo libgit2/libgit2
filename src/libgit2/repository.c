@@ -2350,12 +2350,12 @@ static int repo_init_fs_configs(
 			git_error_clear();
 	}
 
-#ifdef GIT_I18N_ICONV
+#if defined(GIT_I18N_ICONV) && defined(__APPLE__)
 	if ((error = git_config_set_bool(
 			cfg, "core.precomposeunicode",
 			git_fs_path_does_decompose_unicode(work_dir))) < 0)
 		return error;
-	/* on non-iconv platforms, don't even set core.precomposeunicode */
+	/* on other platforms, don't even set core.precomposeunicode */
 #endif
 
 	return 0;
