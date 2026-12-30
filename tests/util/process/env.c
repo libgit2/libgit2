@@ -22,6 +22,8 @@ void test_process_env__cleanup(void)
 	git_vector_dispose(&env_result);
 	git_str_dispose(&accumulator);
 	git_str_dispose(&env_cmd);
+	cl_setenv("TEST_PREFIX_ENV", NULL);
+	cl_setenv("TEST_PREFIX_ENV_EXTRA", NULL);
 }
 
 static void run_env(const char **env_array, size_t env_len, bool exclude_env)
@@ -108,4 +110,30 @@ void test_process_env__can_clear_env(void)
 	 * to all processes.
 	 */
 	cl_assert_equal_i(GIT_ENOTFOUND, git_vector_search(NULL, &env_result, "SOME_EXISTING_ENV=propagated"));
+}
+
+void test_process_env__prefix_key_does_not_drop_env(void)
+{
+	const char *env_array[] = { "TEST_PREFIX_ENV_EXTRA=added" };
+
+	cl_setenv("TEST_PREFIX_ENV", "propagated");
+	run_env(env_array, ARRAY_SIZE(env_array), false);
+
+	cl_git_pass(git_vector_search(NULL, &env_result, "TEST_PREFIX_ENV=propagated"));
+	cl_git_pass(git_vector_search(NULL, &env_result, "TEST_PREFIX_ENV_EXTRA=added"));
+}
+
+void test_process_env__remove_prefix_key_does_not_drop_env(void)
+{
+	const char *env_array[] = { "TEST_PREFIX_ENV_EXTRA=" };
+	char *str;
+	size_t i;
+
+	cl_setenv("TEST_PREFIX_ENV", "propagated");
+	cl_setenv("TEST_PREFIX_ENV_EXTRA", "propagated");
+	run_env(env_array, ARRAY_SIZE(env_array), false);
+
+	cl_git_pass(git_vector_search(NULL, &env_result, "TEST_PREFIX_ENV=propagated"));
+	git_vector_foreach(&env_result, i, str)
+		cl_assert(git__prefixcmp(str, "TEST_PREFIX_ENV_EXTRA=") != 0);
 }
