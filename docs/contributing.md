@@ -38,7 +38,7 @@ The `main` branch is the main branch where development happens.
 Releases are tagged
 (e.g. [v0.21.0](https://github.com/libgit2/libgit2/releases/tag/v0.21.0) )
 and when a critical bug fix needs to be backported, it will be done on a
-`<tag>-maint` maintenance branch.
+`maint/v<major>.<minor>` maintenance branch (for example, `maint/v1.9`).
 
 ## Reporting Bugs
 
