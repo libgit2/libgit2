@@ -39,7 +39,6 @@ struct git_process {
 	int child_in;
 	int child_out;
 	int child_err;
-	git_process_result_status status;
 };
 
 GIT_INLINE(bool) is_delete_env(const char *env)
@@ -189,7 +188,6 @@ int git_process_new(
 	process->child_in  = -1;
 	process->child_out = -1;
 	process->child_err = -1;
-	process->status    = -1;
 
 	*out = process;
 	return 0;
