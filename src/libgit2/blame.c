@@ -2144,7 +2144,7 @@ static bool is_same_hunk(
  */
 static const char *commit_summary(git_blame *blame, const git_commit *commit)
 {
-	const char *line = git_commit_message_raw(commit), *pos;
+	const char *line = git_commit_message(commit), *pos;
 	char id[GIT_OID_MAX_HEXSIZE + 3];
 
 	for (pos = line; git__isspace(*pos); pos++) {

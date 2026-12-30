@@ -237,6 +237,11 @@ typedef enum {
 
 /**
  * Structure that represents a blame hunk.
+ *
+ * The signatures and the summary are converted to UTF-8 from the encoding
+ * that the commit names. If a commit's text cannot be converted, because
+ * its encoding is unknown, it is not valid, or libgit2 was built without
+ * internationalization support, then it is left as it is in the commit.
  */
 typedef struct git_blame_hunk {
 	/**
