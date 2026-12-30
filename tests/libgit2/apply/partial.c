@@ -229,3 +229,25 @@ void test_apply_partial__delete_and_change_nocontext_abort_change(void)
 		FILE_DELETE_AND_CHANGE, "file.txt",
 		FILE_DELETE_FIRSTLINE, &diff_opts, abort_change, NULL));
 }
+
+void test_apply_partial__prepend_and_delete_nocontext_skip_addition(void)
+{
+	git_diff_options diff_opts = GIT_DIFF_OPTIONS_INIT;
+	diff_opts.context_lines = 0;
+
+	cl_git_pass(apply_buf(
+		FILE_ORIGINAL, "file.txt",
+		FILE_PREPEND_AND_DELETE, "file.txt",
+		FILE_DELETE_MIDDLE_AND_LASTLINE, &diff_opts, skip_addition, NULL));
+}
+
+void test_apply_partial__prepend_and_delete_nocontext_skip_deletion(void)
+{
+	git_diff_options diff_opts = GIT_DIFF_OPTIONS_INIT;
+	diff_opts.context_lines = 0;
+
+	cl_git_pass(apply_buf(
+		FILE_ORIGINAL, "file.txt",
+		FILE_PREPEND_AND_DELETE, "file.txt",
+		FILE_PREPEND, &diff_opts, skip_deletion, NULL));
+}
