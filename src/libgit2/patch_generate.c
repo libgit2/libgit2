@@ -787,8 +787,8 @@ int git_patch_generated_old_data(
 int git_patch_generated_new_data(
 	char **ptr, long *len, git_patch_generated *patch)
 {
-	if (patch->ofile.map.len > LONG_MAX ||
-	    patch->ofile.map.len > GIT_XDIFF_MAX_SIZE) {
+	if (patch->nfile.map.len > LONG_MAX ||
+	    patch->nfile.map.len > GIT_XDIFF_MAX_SIZE) {
 		git_error_set(GIT_ERROR_INVALID, "files too large for diff");
 		return -1;
 	}
