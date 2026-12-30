@@ -896,12 +896,12 @@ int git_date_rfc2822_fmt(git_str *out, git_time_t time, int offset)
 	if (p_gmtime_r(&t, &gmt) == NULL)
 		return -1;
 
-	return git_str_printf(out, "%.3s, %u %.3s %.4u %02u:%02u:%02u %+03d%02d",
+	return git_str_printf(out, "%.3s, %u %.3s %.4u %02u:%02u:%02u %c%02d%02d",
 		weekday_names[gmt.tm_wday],
 		gmt.tm_mday,
 		month_names[gmt.tm_mon],
 		gmt.tm_year + 1900,
 		gmt.tm_hour, gmt.tm_min, gmt.tm_sec,
-		offset / 60, offset % 60);
+		offset < 0 ? '-' : '+', abs(offset / 60), abs(offset % 60));
 }
 
