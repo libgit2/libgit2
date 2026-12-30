@@ -41,6 +41,8 @@ struct git_remote {
 	git_fetch_negotiation nego;
 };
 
+git_repository *git_transport_local__path_source(git_transport *transport);
+
 int git_remote__urlfordirection(git_str *url_out, struct git_remote *remote, int direction, const git_remote_callbacks *callbacks);
 int git_remote__http_proxy(char **out, git_remote *remote, git_net_url *url);
 

@@ -192,6 +192,16 @@ extern int git_fs_path_fromurl(git_str *local_path_out, const char *file_url);
  */
 extern bool git_fs_path_exists(const char *path);
 
+/** Resolve links in an existing path into a GIT_PATH_MAX buffer. */
+#ifdef GIT_WIN32
+extern char *git_fs_path_realpath(const char *path, char *out);
+#else
+# define git_fs_path_realpath p_realpath
+#endif
+
+/** Check whether two existing paths refer to the same filesystem object. */
+extern bool git_fs_path_same_file(const char *a, const char *b);
+
 /**
  * Check if the given path points to a directory.
  * @return true or false
