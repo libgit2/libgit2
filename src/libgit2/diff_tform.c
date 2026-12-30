@@ -342,10 +342,10 @@ static int normalize_find_opts(
 
 		if (opts->flags & GIT_DIFF_FIND_IGNORE_WHITESPACE)
 			hashsig_opts = GIT_HASHSIG_IGNORE_WHITESPACE;
-		else if (opts->flags & GIT_DIFF_FIND_DONT_IGNORE_WHITESPACE)
-			hashsig_opts = GIT_HASHSIG_NORMAL;
-		else
+		else if (opts->flags & GIT_DIFF_FIND_IGNORE_LEADING_WHITESPACE)
 			hashsig_opts = GIT_HASHSIG_SMART_WHITESPACE;
+		else
+			hashsig_opts = GIT_HASHSIG_NORMAL;
 		hashsig_opts |= GIT_HASHSIG_ALLOW_SMALL_FILES;
 		opts->metric->payload = (void *)hashsig_opts;
 	}

@@ -738,14 +738,14 @@ void test_status_renames__rename_threshold(void)
 		git_status_free(statuslist);
 	}
 
-	/* Threshold set to 90 */
+	/* Threshold set to 95 */
 	{
 		struct status_entry expected[] = {
 			{ GIT_STATUS_WORKDIR_DELETED, "ikeepsix.txt", NULL },
 			{ GIT_STATUS_WORKDIR_NEW, "newname.txt", NULL }
 		};
 
-		opts.rename_threshold = 90;
+		opts.rename_threshold = 95;
 
 		cl_git_pass(git_status_workdir(&statuslist, g_repo, &opts));
 		check_status(statuslist, expected, 2);
