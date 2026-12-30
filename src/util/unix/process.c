@@ -436,12 +436,12 @@ int git_process_start(git_process *process)
 		}
 
 		/* Try to read the status */
-		process->status = status[0];
 		if ((error = read_status(status[0])) < 0) {
 			waitpid(process->pid, &state, 0);
 			goto on_error;
 		}
 
+		CLOSE_FD(status[0]);
 		process->pid = pid;
 		return 0;
 	}
