@@ -63,6 +63,7 @@ option(ENABLE_WERROR           "Enable compilation with -Werror"                
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	option(ENABLE_RELRO     "Enable full RELRO for the shared library"              ON)
+	option(ENABLE_STACK_PROTECTOR "Enable stack protection where supported"          ON)
 endif()
 
 if(UNIX)
