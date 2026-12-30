@@ -23,6 +23,28 @@ void test_index_collision__cleanup(void)
 	cl_git_sandbox_cleanup();
 }
 
+void test_index_collision__write_tree_in_git_order(void)
+{
+	const char *paths[] = { "a0", "a/b/c", "a-", "a/b0", "a/b-", "Z", "a/Z" };
+	git_index_entry entry = {{0}};
+	git_oid tree_id;
+	size_t i;
+
+	cl_git_pass(git_index_set_caps(g_index, GIT_INDEX_CAPABILITY_IGNORE_CASE));
+	entry.mode = GIT_FILEMODE_BLOB;
+	git_oid_cpy(&entry.id, &g_empty_id);
+
+	for (i = 0; i < ARRAY_SIZE(paths); i++) {
+		entry.path = paths[i];
+		cl_git_pass(git_index_add(g_index, &entry));
+	}
+
+	/* git write-tree orders '-' before the directory's '/' and '0' after it. */
+	cl_git_pass(git_index_write_tree(&tree_id, g_index));
+	cl_assert_equal_oidstr("ae01a91848e8a8c48a5d9f6239166cfc05c67b23", &tree_id);
+	cl_assert(git_index_caps(g_index) & GIT_INDEX_CAPABILITY_IGNORE_CASE);
+}
+
 void test_index_collision__add_blob_with_conflicting_file(void)
 {
 	git_index_entry entry;
