@@ -100,6 +100,8 @@ of libgit2.
   original commit's encoding. In particular, a new message given to
   `git_commit_amend` with a `NULL` encoding is expected to be UTF-8.
   `git_cherrypick` and `git_revert` write `MERGE_MSG` as UTF-8.
+  Commit summaries in reflogs, stashes and conflict markers are also
+  UTF-8.
 
 * Creating a commit now makes sure that its text is valid UTF-8, unless
   you specify another `message_encoding`. Like core git, any invalid

@@ -129,6 +129,12 @@ void git_commit_text_dispose(git_commit_text *text);
 /* Get the summary (the first paragraph, on a single line) of a message. */
 int git_commit__message_summary(git_str *out, const char *message);
 
+/*
+ * Append a commit's summary, converted to UTF-8, to use it in some other
+ * text. Like core git, this is the original text if it can't be converted.
+ */
+int git_commit__utf8_summary(git_str *out, const git_commit *commit);
+
 void git_commit__free(void *commit);
 
 #endif

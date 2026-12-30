@@ -2,8 +2,10 @@
 #include "git2/cherrypick.h"
 #include "git2/rebase.h"
 #include "git2/revert.h"
+#include "git2/stash.h"
 #include "git2/sys/commit.h"
 #include "commit.h"
+#include "futils.h"
 
 #define LATIN1_NAME    "Ren\xe9"
 #define LATIN1_MESSAGE "caf\xe9 summary\n\nbody \xe9\n"
@@ -43,10 +45,12 @@ void test_commit_encoding__cleanup(void)
 	cl_git_sandbox_cleanup();
 }
 
-/* Commit a new file, on top of the base commit */
+/* Commit a file, on top of the parent commit */
 static void create_commit(
 	git_commit **out,
+	const git_commit *parent,
 	const char *path,
+	const char *contents,
 	const char *name,
 	const char *encoding,
 	const char *message)
@@ -57,9 +61,9 @@ static void create_commit(
 	git_oid blob_id, tree_id, id;
 
 	cl_git_pass(git_signature_new(&signature, name, "rene@example.com", 987654321, 90));
-	cl_git_pass(git_blob_create_from_buffer(&blob_id, repo, path, strlen(path)));
+	cl_git_pass(git_blob_create_from_buffer(&blob_id, repo, contents, strlen(contents)));
 
-	cl_git_pass(git_commit_tree(&tree, base));
+	cl_git_pass(git_commit_tree(&tree, parent));
 	cl_git_pass(git_treebuilder_new(&builder, repo, tree));
 	cl_git_pass(git_treebuilder_insert(NULL, builder, path, &blob_id, GIT_FILEMODE_BLOB));
 	cl_git_pass(git_treebuilder_write(&tree_id, builder));
@@ -67,7 +71,7 @@ static void create_commit(
 
 	cl_git_pass(git_tree_lookup(&tree, repo, &tree_id));
 	cl_git_pass(git_commit_create(&id, repo, NULL, signature, signature,
-		encoding, message, tree, 1, (const git_commit **)&base));
+		encoding, message, tree, 1, &parent));
 	cl_git_pass(git_commit_lookup(out, repo, &id));
 
 	git_tree_free(tree);
@@ -77,7 +81,7 @@ static void create_commit(
 
 static void create_original(const char *name, const char *encoding, const char *message)
 {
-	create_commit(&original, "original.txt", name, encoding, message);
+	create_commit(&original, base, "original.txt", "original\n", name, encoding, message);
 }
 
 static void assert_commit(
@@ -129,7 +133,7 @@ static void rebase(const char *encoding, const char *message)
 
 	opts.inmemory = 1;
 
-	create_commit(&onto, "onto.txt", "Someone", NULL, "onto\n");
+	create_commit(&onto, base, "onto.txt", "onto\n", "Someone", NULL, "onto\n");
 
 	cl_git_pass(git_annotated_commit_lookup(&branch, repo, git_commit_id(original)));
 	cl_git_pass(git_annotated_commit_lookup(&upstream, repo, git_commit_id(onto)));
@@ -528,4 +532,235 @@ void test_commit_encoding__strict_amend(void)
 	amend(NULL, NULL, NULL);
 	assert_commit(result, UTF8_NAME, NULL, UTF8_MESSAGE);
 #endif
+}
+
+static void assert_reflog(const char *name, const char *expected)
+{
+	git_reflog *reflog;
+
+	cl_git_pass(git_reflog_read(&reflog, repo, name));
+	cl_assert_equal_s(expected, git_reflog_entry_message(git_reflog_entry_byindex(reflog, 0)));
+	git_reflog_free(reflog);
+}
+
+static void create_on_head(const char *encoding, const char *message)
+{
+	git_tree *tree;
+	git_oid id;
+
+	cl_git_pass(git_commit_tree(&tree, base));
+	cl_git_pass(git_commit_create(&id, repo, "HEAD", committer, committer,
+		encoding, message, tree, 1, (const git_commit **)&base));
+	git_tree_free(tree);
+}
+
+void test_commit_encoding__reflog(void)
+{
+#ifndef GIT_I18N
+	cl_skip();
+#else
+	create_on_head("ISO-8859-1", LATIN1_MESSAGE);
+	assert_reflog("HEAD", "commit: caf\xc3\xa9 summary");
+#endif
+}
+
+void test_commit_encoding__reflog_keeps_unknown_encoding(void)
+{
+	create_on_head("not-an-encoding", LATIN1_MESSAGE);
+	assert_reflog("HEAD", "commit: caf\xe9 summary");
+}
+
+static int stash(git_oid *id)
+{
+	cl_git_pass(git_reset(repo, (git_object *)original, GIT_RESET_HARD, NULL));
+	cl_git_rewritefile("testrepo2/original.txt", "changed\n");
+	return git_stash_save(id, repo, committer, NULL, 0);
+}
+
+static void assert_stash(const char *summary, const char *reflog_summary)
+{
+	git_str expected = GIT_STR_INIT;
+	git_commit *index_commit;
+	git_reference *head;
+	const char *branch;
+	char short_id[8];
+	git_oid id;
+
+	cl_git_pass(stash(&id));
+	cl_git_pass(git_commit_lookup(&result, repo, &id));
+	cl_git_pass(git_commit_parent(&index_commit, result, 1));
+
+	cl_git_pass(git_repository_head(&head, repo));
+	branch = git_reference_shorthand(head);
+	git_oid_tostr(short_id, sizeof(short_id), git_commit_id(original));
+
+	cl_git_pass(git_str_printf(&expected, "WIP on %s: %s %s", branch, short_id, summary));
+	cl_assert_equal_s(expected.ptr, git_commit_summary(result));
+
+	git_str_clear(&expected);
+	cl_git_pass(git_str_printf(&expected, "index on %s: %s %s", branch, short_id, summary));
+	cl_assert_equal_s(expected.ptr, git_commit_summary(index_commit));
+
+	git_str_clear(&expected);
+	cl_git_pass(git_str_printf(&expected, "WIP on %s: %s %s", branch, short_id, reflog_summary));
+	assert_reflog("refs/stash", expected.ptr);
+
+	git_str_dispose(&expected);
+	git_reference_free(head);
+	git_commit_free(index_commit);
+}
+
+void test_commit_encoding__stash(void)
+{
+#ifndef GIT_I18N
+	cl_skip();
+#else
+	create_original(LATIN1_NAME, "ISO-8859-1", LATIN1_MESSAGE);
+	assert_stash("caf\xc3\xa9 summary", "caf\xc3\xa9 summary");
+#endif
+}
+
+void test_commit_encoding__stash_unknown_encoding(void)
+{
+	/* The stash is a commit, so it's valid; the reflog has the original */
+	create_original(LATIN1_NAME, "not-an-encoding", LATIN1_MESSAGE);
+	assert_stash("caf\xc3\xa9 summary", "caf\xe9 summary");
+}
+
+void test_commit_encoding__strict_stash_unknown_encoding(void)
+{
+	git_oid id;
+
+	create_original(LATIN1_NAME, "not-an-encoding", LATIN1_MESSAGE);
+	enable_strict();
+
+	/* The changes are still in the working directory */
+	cl_git_fail_with(GIT_EINVALID, stash(&id));
+	cl_assert_equal_file("changed\n", 0, "testrepo2/original.txt");
+}
+
+static void assert_file_contains(const char *path, const char *expected)
+{
+	git_str contents = GIT_STR_INIT;
+
+	cl_git_pass(git_futils_readbuffer(&contents, path));
+	cl_assert(strstr(contents.ptr, expected) != NULL);
+	git_str_dispose(&contents);
+}
+
+static void rebase_with_conflict(void)
+{
+	git_annotated_commit *branch, *upstream;
+	git_rebase_operation *operation;
+	git_commit *onto;
+	git_rebase *rebase;
+
+	create_commit(&onto, base, "original.txt", "onto\n", "Someone", NULL, "onto\n");
+
+	cl_git_pass(git_reset(repo, (git_object *)base, GIT_RESET_HARD, NULL));
+	cl_git_pass(git_annotated_commit_lookup(&branch, repo, git_commit_id(original)));
+	cl_git_pass(git_annotated_commit_lookup(&upstream, repo, git_commit_id(onto)));
+	cl_git_pass(git_rebase_init(&rebase, repo, branch, upstream, NULL, NULL));
+	cl_git_pass(git_rebase_next(&operation, rebase));
+
+	git_rebase_free(rebase);
+	git_annotated_commit_free(upstream);
+	git_annotated_commit_free(branch);
+	git_commit_free(onto);
+}
+
+void test_commit_encoding__rebase_conflict(void)
+{
+#ifndef GIT_I18N
+	cl_skip();
+#else
+	create_original(LATIN1_NAME, "ISO-8859-1", LATIN1_MESSAGE);
+	rebase_with_conflict();
+	assert_file_contains("testrepo2/original.txt", ">>>>>>> caf\xc3\xa9 summary\n");
+#endif
+}
+
+void test_commit_encoding__rebase_conflict_keeps_unknown_encoding(void)
+{
+	create_original(LATIN1_NAME, "not-an-encoding", LATIN1_MESSAGE);
+	rebase_with_conflict();
+	assert_file_contains("testrepo2/original.txt", ">>>>>>> caf\xe9 summary\n");
+}
+
+void test_commit_encoding__merge_conflict(void)
+{
+#ifndef GIT_I18N
+	cl_skip();
+#else
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+	git_annotated_commit *head;
+	git_commit *ours, *theirs;
+
+	opts.checkout_strategy = GIT_CHECKOUT_CONFLICT_STYLE_DIFF3;
+
+	/* The commit is the merge base */
+	create_original(LATIN1_NAME, "ISO-8859-1", LATIN1_MESSAGE);
+	create_commit(&ours, original, "original.txt", "ours\n", "Someone", NULL, "ours\n");
+	create_commit(&theirs, original, "original.txt", "theirs\n", "Someone", NULL, "theirs\n");
+
+	cl_git_pass(git_reset(repo, (git_object *)ours, GIT_RESET_HARD, NULL));
+	cl_git_pass(git_annotated_commit_lookup(&head, repo, git_commit_id(theirs)));
+	cl_git_pass(git_merge(repo, (const git_annotated_commit **)&head, 1, NULL, &opts));
+
+	assert_file_contains("testrepo2/original.txt", "||||||| caf\xc3\xa9 summary\n");
+
+	git_annotated_commit_free(head);
+	git_commit_free(theirs);
+	git_commit_free(ours);
+#endif
+}
+
+static void assert_mailmap(
+	const char *expected_name,
+	const char *expected_email,
+	const char *contents)
+{
+	git_mailmap *mailmap = NULL;
+	git_signature *signature;
+
+	if (contents)
+		cl_git_pass(git_mailmap_from_buffer(&mailmap, contents, strlen(contents)));
+
+	cl_git_pass(git_commit_author_with_mailmap(&signature, original, mailmap));
+	cl_assert_equal_s(expected_name, signature->name);
+	cl_assert_equal_s(expected_email, signature->email);
+	git_signature_free(signature);
+
+	cl_git_pass(git_commit_committer_with_mailmap(&signature, original, mailmap));
+	cl_assert_equal_s(expected_name, signature->name);
+	cl_assert_equal_s(expected_email, signature->email);
+	git_signature_free(signature);
+
+	git_mailmap_free(mailmap);
+}
+
+#define UTF8_MAILMAP   "New <new@example.com> " UTF8_NAME " <rene@example.com>\n"
+#define LATIN1_MAILMAP "New <new@example.com> " LATIN1_NAME " <rene@example.com>\n"
+
+void test_commit_encoding__mailmap(void)
+{
+#ifndef GIT_I18N
+	cl_skip();
+#else
+	create_original(LATIN1_NAME, "ISO-8859-1", LATIN1_MESSAGE);
+
+	assert_mailmap("New", "new@example.com", UTF8_MAILMAP);
+
+	/* These don't match, but the name is still converted */
+	assert_mailmap(UTF8_NAME, "rene@example.com", LATIN1_MAILMAP);
+	assert_mailmap(UTF8_NAME, "rene@example.com", NULL);
+#endif
+}
+
+void test_commit_encoding__mailmap_unknown_encoding(void)
+{
+	create_original(LATIN1_NAME, "not-an-encoding", LATIN1_MESSAGE);
+
+	assert_mailmap(LATIN1_NAME, "rene@example.com", UTF8_MAILMAP);
+	assert_mailmap("New", "new@example.com", LATIN1_MAILMAP);
 }
