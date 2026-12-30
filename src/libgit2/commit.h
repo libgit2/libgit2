@@ -17,6 +17,9 @@
 
 #include <time.h>
 
+/* Reject invalid UTF-8 in new commits, instead of treating it as Latin-1 */
+extern bool git_commit__strict_encoding;
+
 struct git_commit {
 	git_object object;
 
@@ -113,7 +116,7 @@ int git_commit__text(
  * Get a commit's text to write it in a new commit, in the given encoding,
  * or in UTF-8 if that's NULL. This is like `git_commit__text`, but when the
  * text cannot be converted to UTF-8, its original encoding is forgotten:
- * creating a commit makes sure that UTF-8 text is valid.
+ * creating a commit fixes (or rejects) any text that is not valid UTF-8.
  */
 int git_commit__text_for_rewrite(
 	git_commit_text *out,

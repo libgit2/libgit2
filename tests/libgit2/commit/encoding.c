@@ -29,6 +29,8 @@ void test_commit_encoding__initialize(void)
 
 void test_commit_encoding__cleanup(void)
 {
+	cl_git_pass(git_libgit2_opts(GIT_OPT_ENABLE_STRICT_COMMIT_ENCODING, 0));
+
 	git_encoding_converter_dispose(&converter);
 	git_commit_free(result);
 	git_commit_free(original);
@@ -434,4 +436,96 @@ void test_commit_encoding__amend_does_not_add_headers(void)
 	create_original("Eve+AAo-gpgsig fake", "UTF-7", "hello\n");
 	amend(NULL, NULL, NULL);
 	assert_commit(result, "Eve+AAo-gpgsig fake", NULL, "hello\n");
+}
+
+static void enable_strict(void)
+{
+	cl_git_pass(git_libgit2_opts(GIT_OPT_ENABLE_STRICT_COMMIT_ENCODING, 1));
+}
+
+void test_commit_encoding__strict_create(void)
+{
+	git_signature *latin1;
+	git_tree *tree;
+	git_oid id;
+
+	enable_strict();
+
+	cl_git_pass(git_signature_new(&latin1, LATIN1_NAME, "rene@example.com", 987654321, 90));
+	cl_git_pass(git_commit_tree(&tree, base));
+
+	cl_git_fail_with(GIT_EINVALID, git_commit_create(&id, repo, "HEAD",
+		committer, committer, NULL, LATIN1_MESSAGE, tree, 1, (const git_commit **)&base));
+	cl_git_fail_with(GIT_EINVALID, git_commit_create(&id, repo, "HEAD",
+		committer, committer, "UTF-8", LATIN1_MESSAGE, tree, 1, (const git_commit **)&base));
+	cl_git_fail_with(GIT_EINVALID, git_commit_create(&id, repo, "HEAD",
+		latin1, committer, NULL, UTF8_MESSAGE, tree, 1, (const git_commit **)&base));
+
+	/* The branch was not updated */
+	cl_git_pass(git_reference_name_to_id(&id, repo, "HEAD"));
+	cl_assert_equal_oid(git_commit_id(base), &id);
+
+	git_tree_free(tree);
+	git_signature_free(latin1);
+}
+
+void test_commit_encoding__strict_create_valid_text(void)
+{
+	enable_strict();
+
+	create_original(UTF8_NAME, NULL, UTF8_MESSAGE);
+	assert_commit(original, UTF8_NAME, NULL, UTF8_MESSAGE);
+}
+
+void test_commit_encoding__strict_create_with_encoding(void)
+{
+	enable_strict();
+
+	create_original(LATIN1_NAME, "ISO-8859-1", LATIN1_MESSAGE);
+	assert_commit(original, LATIN1_NAME, "ISO-8859-1", LATIN1_MESSAGE);
+}
+
+void test_commit_encoding__strict_create_buffer(void)
+{
+	git_buf out = GIT_BUF_INIT;
+	git_tree *tree;
+
+	enable_strict();
+
+	cl_git_pass(git_commit_tree(&tree, base));
+	cl_git_fail_with(GIT_EINVALID, git_commit_create_buffer(&out, repo,
+		committer, committer, NULL, LATIN1_MESSAGE, tree, 1, (const git_commit **)&base));
+
+	git_buf_dispose(&out);
+	git_tree_free(tree);
+}
+
+void test_commit_encoding__strict_amend_unknown_encoding(void)
+{
+	git_oid id;
+
+	create_original(LATIN1_NAME, "not-an-encoding", LATIN1_MESSAGE);
+	enable_strict();
+
+	cl_git_fail_with(GIT_EINVALID, git_commit_amend(&id, original, NULL,
+		NULL, committer, NULL, NULL, NULL));
+	cl_git_fail_with(GIT_EINVALID, git_commit_amend(&id, original, NULL,
+		NULL, committer, NULL, NEW_MESSAGE, NULL));
+
+	/* This is fine when all of the invalid text is replaced */
+	amend(committer, NULL, NEW_MESSAGE);
+	assert_commit(result, committer->name, NULL, NEW_MESSAGE);
+}
+
+void test_commit_encoding__strict_amend(void)
+{
+#ifndef GIT_I18N
+	cl_skip();
+#else
+	create_original(LATIN1_NAME, "ISO-8859-1", LATIN1_MESSAGE);
+	enable_strict();
+
+	amend(NULL, NULL, NULL);
+	assert_commit(result, UTF8_NAME, NULL, UTF8_MESSAGE);
+#endif
 }

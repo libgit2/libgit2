@@ -11,6 +11,7 @@
 #include "alloc.h"
 #include "buf.h"
 #include "cache.h"
+#include "commit.h"
 #include "common.h"
 #include "filter.h"
 #include "grafts.h"
@@ -463,6 +464,10 @@ int git_libgit2_opts(int key, ...)
 				git_socket_stream__timeout = timeout;
 			}
 		}
+		break;
+
+	case GIT_OPT_ENABLE_STRICT_COMMIT_ENCODING:
+		git_commit__strict_encoding = (va_arg(ap, int) != 0);
 		break;
 
 	default:

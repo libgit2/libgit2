@@ -569,7 +569,8 @@ GIT_EXTERN(int) git_commit_create_ext(
  *  E.g. "UTF-8". If NULL, no encoding header is written and
  *  UTF-8 is assumed. When the encoding is UTF-8, any bytes in the
  *  commit's text that are not valid UTF-8 are treated as Latin-1,
- *  and converted.
+ *  and converted; use `GIT_OPT_ENABLE_STRICT_COMMIT_ENCODING` to
+ *  reject them, instead.
  *
  * @param message Full message for this commit
  *
