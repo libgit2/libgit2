@@ -32,6 +32,29 @@ void test_convert__unknown_encoding(void)
 	cl_assert_equal_sz(0, buf.size);
 }
 
+static void assert_ensures_utf8(const char *expected, const char *text)
+{
+	git_str_clear(&buf);
+	cl_git_pass(git_encoding_ensure_utf8(&buf, text, strlen(text)));
+	cl_assert_equal_s(expected, buf.ptr);
+}
+
+void test_convert__ensure_utf8(void)
+{
+	assert_ensures_utf8("", "");
+	assert_ensures_utf8("hello", "hello");
+	assert_ensures_utf8("caf\xc3\xa9 \xf0\x90\x8d\x88", "caf\xc3\xa9 \xf0\x90\x8d\x88");
+
+	/* Latin-1, also when it's mixed with UTF-8 */
+	assert_ensures_utf8("caf\xc3\xa9", "caf\xe9");
+	assert_ensures_utf8("\xc2\x80\xc3\xbf", "\x80\xff");
+	assert_ensures_utf8("\xc3\xa9 \xc3\xa9", "\xc3\xa9 \xe9");
+
+	/* A character that isn't finished, and one that's too long */
+	assert_ensures_utf8("\xc3\xa2\xc2\x82", "\xe2\x82");
+	assert_ensures_utf8("\xc3\x80\xc2\xaf", "\xc0\xaf");
+}
+
 #ifdef GIT_I18N
 
 static void assert_converts(

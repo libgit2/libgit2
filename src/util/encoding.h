@@ -58,6 +58,21 @@ extern int git_encoding_convert(
 	const char *to,
 	const char *from);
 
+/*
+ * Append text that should be UTF-8, and make sure that it is: any bytes
+ * that aren't valid UTF-8 are expected to be Latin-1, and are converted.
+ * This does not need support for encodings.
+ *
+ * @param out buffer to append the UTF-8 text to
+ * @param text the text
+ * @param text_len the length of the text, in bytes
+ * @return 0 if successful, -1 on error
+ */
+extern int git_encoding_ensure_utf8(
+	git_str *out,
+	const char *text,
+	size_t text_len);
+
 extern void git_encoding_converter_dispose(git_encoding_converter *converter);
 
 #endif
