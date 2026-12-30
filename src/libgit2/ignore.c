@@ -217,8 +217,14 @@ static int parse_ignore_file(
 			 * throw it away. As we cannot always verify whether a
 			 * rule containing wildcards negates another rule, we
 			 * do not optimize away these rules, though.
-			 * */
-			if (match->flags & GIT_ATTR_FNMATCH_NEGATIVE
+			 *
+			 * A pattern can also be empty here, when there was only
+			 * a trailing backslash or slash in it ("!\\" or "!//").
+			 * It matches nothing, so throw it away, too.
+			 */
+			if (match->length == 0)
+				valid_rule = 0;
+			else if (match->flags & GIT_ATTR_FNMATCH_NEGATIVE
 			    && !(match->flags & GIT_ATTR_FNMATCH_HASWILD))
 				error = does_negate_rule(&valid_rule, &attrs->rules, match);
 
