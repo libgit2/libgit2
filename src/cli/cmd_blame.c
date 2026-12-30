@@ -16,6 +16,7 @@
 #include "fs_path.h"
 #include "futils.h"
 #include "date.h"
+#include "encoding.h"
 #include "hashmap.h"
 #include "hashmap_oid.h"
 #include "array.h"
@@ -28,13 +29,16 @@
 
 static char **revisions;
 static char *filename;
-static char *contents_path, *abbrev_str;
+static char *contents_path, *abbrev_str, *encoding_arg;
 static int porcelain, line_porcelain;
 static int show_name, show_number, no_author;
 static int long_hash, raw_time, blank_boundary;
 static int ignore_whitespace, first_parent;
 static int show_root = -1, show_email = -1;
 static size_t id_hexsize;
+static git_buf config_encoding = GIT_BUF_INIT;
+static const char *output_encoding = "UTF-8"; /* NULL for raw text */
+static git_encoding_converter converter;
 static char *line_args[CLI_OPT_REPEATABLE_SIZE];
 static char *move_args[CLI_OPT_REPEATABLE_SIZE];
 static char *copy_args[CLI_OPT_REPEATABLE_SIZE];
@@ -78,6 +82,8 @@ static const cli_opt_spec opts[] = {
 	  CLI_OPT_USAGE_DEFAULT,   NULL,            "show the raw timestamp" },
 	{ CLI_OPT_TYPE_VALUE,     "abbrev",          0,  &abbrev_str, 0,
 	  CLI_OPT_USAGE_DEFAULT,  "n",              "abbreviate commit ids to n digits" },
+	{ CLI_OPT_TYPE_VALUE,     "encoding",        0,  &encoding_arg, 0,
+	  CLI_OPT_USAGE_VALUE_EMPTY, "encoding",       "show names and summaries in the given encoding ('none' to not convert them)" },
 	{ CLI_OPT_TYPE_ARGS,      "revisions",       0, &revisions, 0,
 	  CLI_OPT_USAGE_DEFAULT,  "revs",           "the revision range(s) to consider" },
 	{ CLI_OPT_TYPE_LITERAL },
@@ -382,6 +388,40 @@ done:
 	return ret;
 }
 
+static bool can_encode(const char *encoding)
+{
+	git_str encoded = GIT_STR_INIT;
+	int error;
+
+	if (git_encoding_equal(encoding, "UTF-8"))
+		return true;
+
+	error = git_encoding_convert(&encoded, &converter, "", 0, encoding, "UTF-8");
+
+	git_str_dispose(&encoded);
+	return error != GIT_ENOTSUPPORTED;
+}
+
+/*
+ * Convert a commit's text from UTF-8, using `buf` to hold it. Like core
+ * git, show text that can't be converted as it is.
+ */
+static const char *encode_text(git_str *buf, const char *text)
+{
+	if (!output_encoding || git_encoding_equal(output_encoding, "UTF-8"))
+		return text;
+
+	git_str_clear(buf);
+
+	if (git_encoding_convert_for_display(buf, &converter, text, strlen(text),
+			output_encoding, "UTF-8") < 0) {
+		git_error_clear();
+		return text;
+	}
+
+	return buf->ptr;
+}
+
 /* The columns that the author's name or email address takes. */
 static int author_width(const git_signature *author)
 {
@@ -551,7 +591,7 @@ static int print_standard(
 	const git_blame_line *line;
 	const char *name;
 	char hex[GIT_OID_MAX_HEXSIZE + 1];
-	git_str date = GIT_STR_INIT;
+	git_str date = GIT_STR_INIT, encoded = GIT_STR_INIT;
 	size_t id_len, padding, i, j;
 	int error;
 
@@ -563,7 +603,7 @@ static int print_standard(
 	for (i = 0; i < git_blame_hunkcount(blame); i++) {
 		hunk = git_blame_hunk_byindex(blame, i);
 		author = hunk->final_signature;
-		name = show_email ? author->email : author->name;
+		name = encode_text(&encoded, show_email ? author->email : author->name);
 		padding = widths.author - author_width(author);
 
 		git_str_clear(&date);
@@ -611,6 +651,7 @@ static int print_standard(
 	}
 
 done:
+	git_str_dispose(&encoded);
 	git_str_dispose(&date);
 	return error;
 }
@@ -631,16 +672,17 @@ static int print_path(const char *path)
 
 static int print_signature(const char *prefix, const git_signature *sig)
 {
-	git_str offset = GIT_STR_INIT;
+	git_str offset = GIT_STR_INIT, encoded = GIT_STR_INIT;
 
 	if (git_date_offset_fmt(&offset, sig->when.offset, sig->when.sign) < 0)
 		return cli_error_git();
 
-	printf("%s %s\n", prefix, sig->name);
-	printf("%s-mail <%s>\n", prefix, sig->email);
+	printf("%s %s\n", prefix, encode_text(&encoded, sig->name));
+	printf("%s-mail <%s>\n", prefix, encode_text(&encoded, sig->email));
 	printf("%s-time %" PRId64 "\n", prefix, (int64_t)sig->when.time);
 	printf("%s-tz %s\n", prefix, offset.ptr);
 
+	git_str_dispose(&encoded);
 	git_str_dispose(&offset);
 	return 0;
 }
@@ -650,6 +692,7 @@ static int print_porcelain_details(
 	bool details,
 	bool filename)
 {
+	git_str encoded = GIT_STR_INIT;
 	int error;
 
 	if (details) {
@@ -657,7 +700,8 @@ static int print_porcelain_details(
 		    (error = print_signature("committer", hunk->final_committer)) != 0)
 			return error;
 
-		printf("summary %s\n", hunk->summary);
+		printf("summary %s\n", encode_text(&encoded, hunk->summary));
+		git_str_dispose(&encoded);
 
 		if (hunk->boundary)
 			printf("boundary\n");
@@ -785,6 +829,17 @@ static int read_config_defaults(git_repository *repo)
 	    git_config_get_bool(&blank_boundary, config, "blame.blankboundary") < 0)
 		blank_boundary = 0;
 
+	if (encoding_arg)
+		output_encoding = encoding_arg;
+	else if (git_config_get_string_buf(&config_encoding, config, "i18n.logoutputencoding") == 0 ||
+	         git_config_get_string_buf(&config_encoding, config, "i18n.commitencoding") == 0)
+		output_encoding = config_encoding.ptr;
+
+	/* Like core git, don't convert to an encoding that isn't known. */
+	if (!*output_encoding || !strcmp(output_encoding, "none") ||
+	    !can_encode(output_encoding))
+		output_encoding = NULL;
+
 	git_error_clear();
 	git_config_free(config);
 	return 0;
@@ -834,6 +889,9 @@ int cmd_blame(int argc, char **argv)
 	if (show_root)
 		blame_opts.flags |= GIT_BLAME_ROOT_NOT_BOUNDARY;
 
+	if (!output_encoding)
+		blame_opts.flags |= GIT_BLAME_RAW_TEXT;
+
 	if ((ret = parse_revisions(&blame_opts, &revision_range, repo,
 			revisions, opt.args_len)) != 0)
 		goto done;
@@ -872,6 +930,8 @@ done:
 	git_blame_free(blame);
 	git_array_clear(ranges);
 	git_revision_range_dispose(&revision_range);
+	git_encoding_converter_dispose(&converter);
+	git_buf_dispose(&config_encoding);
 
 	git_str_dispose(&input);
 	git_str_dispose(&path);
