@@ -567,7 +567,9 @@ GIT_EXTERN(int) git_commit_create_ext(
  * @param message_encoding The encoding for the message in the
  *  commit, represented with a standard encoding name.
  *  E.g. "UTF-8". If NULL, no encoding header is written and
- *  UTF-8 is assumed.
+ *  UTF-8 is assumed. When the encoding is UTF-8, any bytes in the
+ *  commit's text that are not valid UTF-8 are treated as Latin-1,
+ *  and converted.
  *
  * @param message Full message for this commit
  *
@@ -721,8 +723,14 @@ GIT_EXTERN(int) git_commit_amend_from_tree(
  * update the rest of the commit chain and ref separately.
  *
  * Unlike `git_commit_create()`, the `author`, `committer`, `message`,
- * `message_encoding`, and `tree` parameters can be NULL in which case this
- * will use the values from the original `commit_to_amend`.
+ * and `tree` parameters can be NULL in which case this will use the values
+ * from the original `commit_to_amend`.
+ *
+ * Text from the original commit is converted to `message_encoding`, or to
+ * UTF-8 if that is NULL. If it cannot be converted to UTF-8, then any
+ * bytes that are not valid UTF-8 are treated as Latin-1. If it cannot be
+ * converted to another encoding, then it is used as it is; the original
+ * encoding is also kept, unless a `message` is given.
  *
  * All parameters have the same meanings as in `git_commit_create()`.
  *

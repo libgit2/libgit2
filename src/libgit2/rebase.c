@@ -1032,6 +1032,8 @@ static int rebase_commit__create(
 	git_rebase_operation *operation;
 	git_commit *current_commit = NULL, *commit = NULL;
 	git_tree *parent_tree = NULL, *tree = NULL;
+	git_encoding_converter converter = GIT_ENCODING_CONVERTER_INIT;
+	git_commit_text text = { NULL };
 	git_oid tree_id, commit_id;
 	int error;
 
@@ -1055,12 +1057,16 @@ static int rebase_commit__create(
 		goto done;
 	}
 
+	if ((error = git_commit__text_for_rewrite(&text, current_commit,
+			message_encoding, &converter)) < 0)
+		goto done;
+
 	if (!author)
-		author = git_commit_author(current_commit);
+		author = text.author;
 
 	if (!message) {
-		message_encoding = git_commit_message_encoding(current_commit);
-		message = git_commit_message(current_commit);
+		message = text.message;
+		message_encoding = text.encoding;
 	}
 
 	git_error_clear();
@@ -1100,6 +1106,8 @@ done:
 	if (error < 0)
 		git_commit_free(commit);
 
+	git_commit_text_dispose(&text);
+	git_encoding_converter_dispose(&converter);
 	git_commit_free(current_commit);
 	git_tree_free(parent_tree);
 	git_tree_free(tree);

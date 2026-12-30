@@ -350,10 +350,13 @@ GIT_EXTERN(int) git_rebase_inmemory_index(
  *        author from the original commit
  * @param committer The committer of the rebase
  * @param message_encoding The encoding for the message in the commit,
- *        represented with a standard encoding name.  If message is NULL,
- *        this should also be NULL, and the encoding from the original
- *        commit will be maintained.  If message is specified, this may be
- *        NULL to indicate that "UTF-8" is to be used.
+ *        represented with a standard encoding name, or NULL to indicate
+ *        that "UTF-8" is to be used.  The author and message from the
+ *        original commit are converted to this encoding.  If they cannot
+ *        be converted to UTF-8, then any bytes that are not valid UTF-8
+ *        are treated as Latin-1.  If they cannot be converted to another
+ *        encoding, then they are used as they are, and the original
+ *        encoding is also kept, unless a message is specified.
  * @param message The message for this commit, or NULL to use the message
  *        from the original commit.
  * @return Zero on success, GIT_EUNMERGED if there are unmerged changes in
