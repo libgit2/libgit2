@@ -926,6 +926,30 @@ done:
 	return error;
 }
 
+/*
+ * A virtual base has no conflicts; like git, use the ancestor's contents
+ * for a file (like a binary) that can't be merged with conflict markers.
+ */
+static int merge_conflict_accept_ancestor(
+	git_index_entry **out,
+	git_merge_diff_list *diff_list,
+	const git_merge_driver_source *src)
+{
+	git_index_entry *result;
+
+	result = git_pool_malloc(&diff_list->pool, sizeof(git_index_entry));
+	GIT_ERROR_CHECK_ALLOC(result);
+
+	memcpy(result, src->ancestor, sizeof(git_index_entry));
+	result->path = git_merge_file__best_path(
+		src->ancestor->path, src->ours->path, src->theirs->path);
+	result->mode = git_merge_file__best_mode(
+		src->ancestor->mode, src->ours->mode, src->theirs->mode);
+
+	*out = result;
+	return 0;
+}
+
 static int merge_conflict_resolve_contents(
 	int *resolved,
 	git_merge_diff_list *diff_list,
@@ -993,6 +1017,11 @@ static int merge_conflict_resolve_contents(
 		error = merge_conflict_invoke_driver(&merge_result, "text",
 			&git_merge_driver__text.base, diff_list, &source);
 	}
+
+	if (error == GIT_EMERGECONFLICT && source.ancestor &&
+	    (merge_opts->flags & GIT_MERGE_VIRTUAL_BASE))
+		error = merge_conflict_accept_ancestor(&merge_result,
+			diff_list, &source);
 
 	if (error < 0) {
 		if (error == GIT_EMERGECONFLICT)
