@@ -879,7 +879,7 @@ static bool merge_conflict_can_resolve_contents(
 
 	if ((conflict->our_status & GIT_DELTA_RENAMED) == GIT_DELTA_RENAMED &&
 		(conflict->their_status & GIT_DELTA_RENAMED) == GIT_DELTA_RENAMED &&
-		strcmp(conflict->ancestor_entry.path, conflict->their_entry.path) != 0)
+		strcmp(conflict->our_entry.path, conflict->their_entry.path) != 0)
 		return false;
 
 	return true;

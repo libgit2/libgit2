@@ -177,6 +177,8 @@ GIT_INLINE(const char *) git_merge_file__best_path(
 		return theirs;
 	else if(theirs && strcmp(ancestor, theirs) == 0)
 		return ours;
+	else if (ours && theirs && strcmp(ours, theirs) == 0)
+		return ours;
 
 	return NULL;
 }
