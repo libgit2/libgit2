@@ -187,3 +187,54 @@ void test_transport_ssh_exec__sshcommand_config_accepts_arguments(void)
 	cl_must_pass(p_unlink("fake-ssh.out"));
 #endif
 }
+
+void test_transport_ssh_exec__sshcommand_config_overrides_git_ssh(void)
+{
+#if !defined(GIT_SSH_EXEC) || defined(GIT_WIN32)
+	cl_skip();
+#else
+	git_remote *remote;
+	git_repository *repo;
+	git_transport *transport;
+	git_str actual = GIT_STR_INIT;
+	char *orig_ssh_command = cl_getenv("GIT_SSH_COMMAND");
+	char *orig_ssh = cl_getenv("GIT_SSH");
+	const char *url = "git@somehost:path";
+	git_remote_connect_options opts = GIT_REMOTE_CONNECT_OPTIONS_INIT;
+	int error;
+
+	cl_git_mkfile("ssh-config.sh", "echo config >fake-ssh.out\n");
+	cl_git_mkfile("ssh-env.sh", "#!/bin/sh\necho env >fake-ssh.out\n");
+	cl_must_pass(p_chmod("ssh-env.sh", 0755));
+
+	cl_git_pass(git_repository_init(&repo, "./transport-sshpriority", 0));
+	cl_repo_set_string(repo, "core.sshcommand", "sh ./ssh-config.sh");
+	cl_git_pass(git_remote_create(&remote, repo, "test",
+				      cl_fixture("testrepo.git")));
+	cl_git_pass(git_transport_new(&transport, remote, url));
+
+	cl_setenv("GIT_SSH_COMMAND", NULL);
+	cl_setenv("GIT_SSH", "./ssh-env.sh");
+
+	/* The fake commands exit without speaking the git protocol. */
+	error = transport->connect(transport, url,
+				   GIT_DIRECTION_FETCH, &opts);
+
+	cl_setenv("GIT_SSH_COMMAND", orig_ssh_command);
+	cl_setenv("GIT_SSH", orig_ssh);
+	git__free(orig_ssh_command);
+	git__free(orig_ssh);
+
+	cl_git_fail(error);
+	cl_git_pass(git_futils_readbuffer(&actual, "fake-ssh.out"));
+	cl_assert_equal_s("config\n", actual.ptr);
+
+	git_str_dispose(&actual);
+	transport->free(transport);
+	git_remote_free(remote);
+	git_repository_free(repo);
+	cl_must_pass(p_unlink("ssh-config.sh"));
+	cl_must_pass(p_unlink("ssh-env.sh"));
+	cl_must_pass(p_unlink("fake-ssh.out"));
+#endif
+}
