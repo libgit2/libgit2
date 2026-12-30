@@ -540,49 +540,86 @@ void test_merge_files__conflicts_in_zdiff3(void)
 	git_merge_file_result_free(&result);
 }
 
+static void assert_merged_contents(
+	const char *expected, const git_merge_file_result *result)
+{
+	cl_assert_equal_i(0, result->automergeable);
+	cl_assert_equal_sz(strlen(expected), result->len);
+	cl_assert_equal_strn(expected, result->ptr, result->len);
+}
+
 void test_merge_files__labels_empty_files(void)
 {
-	git_merge_file_input ancestor = GIT_MERGE_FILE_INPUT_INIT,
-		ours = GIT_MERGE_FILE_INPUT_INIT,
-		theirs = GIT_MERGE_FILE_INPUT_INIT;
+	git_merge_file_input base = GIT_MERGE_FILE_INPUT_INIT,
+		changed = GIT_MERGE_FILE_INPUT_INIT,
+		empty = GIT_MERGE_FILE_INPUT_INIT;
 	git_merge_file_options opts = GIT_MERGE_FILE_OPTIONS_INIT;
 	git_merge_file_result result = {0};
 
-	ancestor.ptr = "a\nb\n";
-	ancestor.size = 4;
-	ancestor.path = "file.txt";
+	base.ptr = "a\nb\n";
+	base.size = 4;
+	base.path = "file.txt";
 
-	ours.ptr = "";
-	ours.size = 0;
-	ours.path = "file.txt";
+	changed.ptr = "a\nc\n";
+	changed.size = 4;
+	changed.path = "file.txt";
 
-	theirs.ptr = "a\nc\n";
-	theirs.size = 4;
-	theirs.path = "file.txt";
+	empty.ptr = "";
+	empty.size = 0;
+	empty.path = "file.txt";
 
-	cl_git_pass(git_merge_file(&result, &ancestor, &ours, &theirs, NULL));
-	cl_assert_equal_i(0, result.automergeable);
-	cl_assert_equal_strn("<<<<<<< file.txt\n"
+	/* our side is empty; the paths are the default labels */
+	cl_git_pass(git_merge_file(&result, &base, &empty, &changed, NULL));
+	assert_merged_contents("<<<<<<< file.txt\n"
 		"=======\na\nc\n"
-		">>>>>>> file.txt\n", result.ptr, result.len);
+		">>>>>>> file.txt\n", &result);
 	git_merge_file_result_free(&result);
 
+	/* their side is empty */
 	opts.our_label = "HEAD";
 	opts.their_label = "branch";
-	cl_git_pass(git_merge_file(&result, &ancestor, &theirs, &ours, &opts));
-	cl_assert_equal_i(0, result.automergeable);
-	cl_assert_equal_strn("<<<<<<< HEAD\na\nc\n"
+	cl_git_pass(git_merge_file(&result, &base, &changed, &empty, &opts));
+	assert_merged_contents("<<<<<<< HEAD\na\nc\n"
 		"=======\n"
-		">>>>>>> branch\n", result.ptr, result.len);
+		">>>>>>> branch\n", &result);
 	git_merge_file_result_free(&result);
 
+	/* the ancestor is empty */
 	opts.ancestor_label = "base";
 	opts.flags |= GIT_MERGE_FILE_STYLE_DIFF3;
-	cl_git_pass(git_merge_file(&result, &ours, &ancestor, &theirs, &opts));
-	cl_assert_equal_i(0, result.automergeable);
-	cl_assert_equal_strn("<<<<<<< HEAD\na\nb\n"
+	cl_git_pass(git_merge_file(&result, &empty, &base, &changed, &opts));
+	assert_merged_contents("<<<<<<< HEAD\na\nb\n"
 		"||||||| base\n"
 		"=======\na\nc\n"
-		">>>>>>> branch\n", result.ptr, result.len);
+		">>>>>>> branch\n", &result);
+	git_merge_file_result_free(&result);
+}
+
+void test_merge_files__labels_missing_ancestor_from_index(void)
+{
+	git_index_entry ours = {{0}}, theirs = {{0}};
+	git_merge_file_options opts = GIT_MERGE_FILE_OPTIONS_INIT;
+	git_merge_file_result result = {0};
+
+	cl_git_pass(git_blob_create_from_buffer(&ours.id, repo, "a\nb\n", 4));
+	ours.path = "file.txt";
+	ours.mode = GIT_FILEMODE_BLOB;
+
+	cl_git_pass(git_blob_create_from_buffer(&theirs.id, repo, "a\nc\n", 4));
+	theirs.path = "file.txt";
+	theirs.mode = GIT_FILEMODE_BLOB;
+
+	opts.ancestor_label = "base";
+	opts.our_label = "HEAD";
+	opts.their_label = "branch";
+	opts.flags |= GIT_MERGE_FILE_STYLE_DIFF3;
+
+	/* both sides added the file */
+	cl_git_pass(git_merge_file_from_index(&result, repo,
+		NULL, &ours, &theirs, &opts));
+	assert_merged_contents("<<<<<<< HEAD\na\nb\n"
+		"||||||| base\n"
+		"=======\na\nc\n"
+		">>>>>>> branch\n", &result);
 	git_merge_file_result_free(&result);
 }
