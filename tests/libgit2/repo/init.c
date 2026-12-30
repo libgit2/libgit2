@@ -328,7 +328,7 @@ void test_repo_init__symlinks_posix_detected(void)
 
 void test_repo_init__detect_precompose_unicode_required(void)
 {
-#ifdef GIT_I18N_ICONV
+#if defined(GIT_I18N_ICONV) && defined(__APPLE__)
 	char *composed = "ḱṷṓn", *decomposed = "ḱṷṓn";
 	struct stat st;
 	bool found_with_nfd;

@@ -100,7 +100,7 @@ int git_libgit2_features(void)
 #endif
 		| GIT_FEATURE_HTTP_PARSER
 		| GIT_FEATURE_REGEX
-#ifdef GIT_I18N_ICONV
+#ifdef GIT_I18N
 		| GIT_FEATURE_I18N
 #endif
 #if defined(GIT_AUTH_NTLM)
@@ -205,6 +205,8 @@ const char *git_libgit2_feature_backend(git_feature_t feature)
 	case GIT_FEATURE_I18N:
 #if defined(GIT_I18N_ICONV)
 		return "iconv";
+#elif defined(GIT_I18N_WIN32)
+		return "win32";
 #elif defined(GIT_I18N)
 		GIT_ASSERT_WITH_RETVAL(!"Unknown internationalization backend", NULL);
 #endif

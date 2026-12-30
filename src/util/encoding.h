@@ -1,0 +1,63 @@
+/*
+ * Copyright (C) the libgit2 contributors. All rights reserved.
+ *
+ * This file is part of libgit2, distributed under the GNU GPL v2 with
+ * a Linking Exception. For full terms see the included COPYING file.
+ */
+#ifndef INCLUDE_encoding_h__
+#define INCLUDE_encoding_h__
+
+#include "git2_util.h"
+#include "str.h"
+
+#ifdef GIT_I18N_ICONV
+# include <iconv.h>
+#endif
+
+/*
+ * Converts text between encodings. This keeps the most recent conversion
+ * open, since preparing one can take longer than converting some text.
+ */
+typedef struct {
+	char *to;
+	char *from;
+#ifdef GIT_I18N_ICONV
+	iconv_t conv;
+#endif
+} git_encoding_converter;
+
+#define GIT_ENCODING_CONVERTER_INIT { NULL }
+
+/*
+ * Whether two names are for the same encoding: this ignores case, and
+ * that UTF encodings can be spelled without a dash, like "utf8".
+ */
+extern bool git_encoding_equal(const char *a, const char *b);
+
+/*
+ * Convert text to another encoding, and append it. Nothing is appended on
+ * failure.
+ *
+ * @param out buffer to append the converted text to
+ * @param converter the converter
+ * @param text the text to convert
+ * @param text_len the length of the text, in bytes
+ * @param to the name of the encoding to convert to
+ * @param from the name of the encoding that the text is in
+ * @return 0 if successful; GIT_ENOTSUPPORTED if an encoding is unknown, or
+ *         libgit2 was built without support for encodings; GIT_EINVALID if
+ *         the text is not valid, or has characters that do not exist in the
+ *         other encoding (but some versions of iconv replace those
+ *         characters, instead of failing); -1 on other errors
+ */
+extern int git_encoding_convert(
+	git_str *out,
+	git_encoding_converter *converter,
+	const char *text,
+	size_t text_len,
+	const char *to,
+	const char *from);
+
+extern void git_encoding_converter_dispose(git_encoding_converter *converter);
+
+#endif
