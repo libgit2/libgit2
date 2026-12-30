@@ -47,7 +47,8 @@ extern bool git_encoding_equal(const char *a, const char *b);
  * @return 0 if successful; GIT_ENOTSUPPORTED if an encoding is unknown, or
  *         libgit2 was built without support for encodings; GIT_EINVALID if
  *         the text is not valid, or has characters that do not exist in the
- *         other encoding; -1 on other errors
+ *         other encoding (but some versions of iconv replace those
+ *         characters, instead of failing); -1 on other errors
  */
 extern int git_encoding_convert(
 	git_str *out,

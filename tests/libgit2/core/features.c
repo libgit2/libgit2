@@ -35,7 +35,7 @@ void test_core_features__basic(void)
 	cl_assert((caps & GIT_FEATURE_HTTP_PARSER) != 0);
 	cl_assert((caps & GIT_FEATURE_REGEX) != 0);
 
-#if defined(GIT_I18N_ICONV)
+#if defined(GIT_I18N)
 	cl_assert((caps & GIT_FEATURE_I18N) != 0);
 #endif
 
@@ -170,6 +170,8 @@ void test_core_features__backends(void)
 
 #if defined(GIT_I18N_ICONV)
 	cl_assert_equal_s("iconv", i18n);
+#elif defined(GIT_I18N_WIN32)
+	cl_assert_equal_s("win32", i18n);
 #elif defined(GIT_I18N)
 	cl_assert(0);
 #else

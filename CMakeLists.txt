@@ -38,9 +38,8 @@ option(BUILD_FUZZERS           "Build the fuzz targets"                         
    set(USE_COMPRESSION         "" CACHE STRING "Selects compression backend. Either builtin or zlib.")
    set(USE_NSEC                "" CACHE STRING "Enable nanosecond precision timestamps. One of ON, OFF, or a specific provider: mtimespec, mtim, mtime, or win32. (Defaults to ON).")
 
-if(APPLE)
-	# Currently only available on macOS for `precomposeUnicode` support
-	set(USE_I18N            "" CACHE STRING "Enables internationalization support.")
+if(APPLE OR WIN32)
+	set(USE_I18N            "" CACHE STRING "Enables internationalization support. One of ON, OFF, or a specific provider: iconv or win32. (Defaults to ON.)")
 endif()
 
 # Debugging options

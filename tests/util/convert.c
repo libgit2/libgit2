@@ -32,7 +32,7 @@ void test_convert__unknown_encoding(void)
 	cl_assert_equal_sz(0, buf.size);
 }
 
-#ifdef GIT_I18N_ICONV
+#ifdef GIT_I18N
 
 static void assert_converts(
 	const char *expected,
@@ -64,7 +64,7 @@ static void assert_invalid(
 
 void test_convert__to_utf8(void)
 {
-#ifdef GIT_I18N_ICONV
+#ifdef GIT_I18N
 	assert_converts("caf\xc3\xa9", "caf\xe9", "UTF-8", "ISO-8859-1");
 	assert_converts("caf\xc3\xa9", "caf\xe9", "UTF-8", "ISO-8859-1");
 	assert_converts("caf\xc3\xa9", "caf\xe9", "utf8", "latin-1");
@@ -78,7 +78,7 @@ void test_convert__to_utf8(void)
 
 void test_convert__from_utf8(void)
 {
-#ifdef GIT_I18N_ICONV
+#ifdef GIT_I18N
 	assert_converts("caf\xe9", "caf\xc3\xa9", "ISO-8859-1", "UTF-8");
 
 	/* This ends by returning to ASCII */
@@ -90,7 +90,7 @@ void test_convert__from_utf8(void)
 
 void test_convert__appends(void)
 {
-#ifdef GIT_I18N_ICONV
+#ifdef GIT_I18N
 	cl_git_pass(git_str_puts(&buf, "one "));
 	cl_git_pass(git_encoding_convert(&buf, &converter,
 		"\xe9", 1, "UTF-8", "ISO-8859-1"));
@@ -103,7 +103,7 @@ void test_convert__appends(void)
 /* The converted text is much longer, so it doesn't fit at first */
 void test_convert__grows(void)
 {
-#ifdef GIT_I18N_ICONV
+#ifdef GIT_I18N
 	char text[5000];
 	size_t i;
 
@@ -121,7 +121,7 @@ void test_convert__grows(void)
 
 void test_convert__invalid_text(void)
 {
-#ifdef GIT_I18N_ICONV
+#ifdef GIT_I18N
 	assert_invalid("two \xff\xff", "UTF-8", "EUC-JP");
 
 	/* This ends in the middle of a character */
@@ -129,8 +129,50 @@ void test_convert__invalid_text(void)
 
 	/* The converter still works after a failure */
 	assert_converts("\xe6\xbc\xa2", "\x8a\xbf", "UTF-8", "Shift_JIS");
+
+	/* Windows cannot check this encoding for invalid text */
+# ifndef GIT_I18N_WIN32
 	assert_invalid("\x1b$B4", "UTF-8", "ISO-2022-JP");
+# endif
 	assert_converts("4A", "4A", "UTF-8", "ISO-2022-JP");
+#else
+	cl_skip();
+#endif
+}
+
+/* Some versions of iconv replace these with a "?" */
+void test_convert__missing_characters(void)
+{
+#ifdef GIT_I18N_WIN32
+	assert_invalid("caf\xc3\xa9", "US-ASCII", "UTF-8");
+	assert_invalid("\xe2\x82\xac", "ISO-8859-1", "UTF-8");
+
+	/* These aren't converted to a character that only looks similar */
+	assert_invalid("\xef\xbd\x81", "ISO-8859-1", "UTF-8");
+	assert_invalid("caf\xe9", "UTF-8", "US-ASCII");
+#else
+	cl_skip();
+#endif
+}
+
+void test_convert__code_pages(void)
+{
+#ifdef GIT_I18N_WIN32
+	assert_converts("\xe2\x82\xac", "\x80", "UTF-8", "windows-1252");
+	assert_converts("\xe2\x82\xac", "\x80", "UTF-8", "CP1252");
+	assert_converts("\xc3\xa9", "\x82", "UTF-8", "IBM437");
+	assert_converts("caf\xc3\xa9", "caf\xe9", "UTF-8", "ISO8859-1");
+	assert_converts("\xe6\xb1\x89", "\xba\xba", "UTF-8", "GBK");
+	assert_converts("\xe6\xb1\x89", "\xba\xba", "UTF-8", "GB18030");
+	assert_converts("\xe6\xbc\xa2", "\xb4\xc1", "UTF-8", "EUC-JP");
+	assert_converts("\xb4\xc1", "\xe6\xbc\xa2", "EUC-JP", "UTF-8");
+
+	cl_git_fail_with(GIT_ENOTSUPPORTED, git_encoding_convert(&buf,
+		&converter, "a", 1, "UTF-8", "cp"));
+	cl_git_fail_with(GIT_ENOTSUPPORTED, git_encoding_convert(&buf,
+		&converter, "a", 1, "UTF-8", "cp1252x"));
+	cl_git_fail_with(GIT_ENOTSUPPORTED, git_encoding_convert(&buf,
+		&converter, "a", 1, "UTF-8", "ISO-8859-99"));
 #else
 	cl_skip();
 #endif

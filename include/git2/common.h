@@ -164,7 +164,7 @@ typedef enum {
 	/** Regular expression support; always available */
 	GIT_FEATURE_REGEX          = (1 << 5),
 
-	/** Internationalization support for filename translation */
+	/** Internationalization support for filenames and text encodings */
 	GIT_FEATURE_I18N           = (1 << 6),
 
 	/** NTLM support over HTTPS */

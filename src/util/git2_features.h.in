@@ -41,6 +41,7 @@
 
 #cmakedefine GIT_I18N 1
 #cmakedefine GIT_I18N_ICONV 1
+#cmakedefine GIT_I18N_WIN32 1
 
 #cmakedefine GIT_REGEX_REGCOMP_L 1
 #cmakedefine GIT_REGEX_REGCOMP 1
