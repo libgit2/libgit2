@@ -129,6 +129,22 @@ worktree status tests:
 
     libgit2_tests -sstatus::worktree
 
+When adding a test, check that its name matches its file.  For example,
+Clar discovers the following function in
+[`tests/libgit2/status/worktree.c`](../tests/libgit2/status/worktree.c)
+as `status::worktree::long_filenames`:
+
+    void test_status_worktree__long_filenames(void)
+
+The [suite generator](../deps/clar/generate.py) builds the prefix
+`test_status_worktree` from the path relative to `tests/libgit2`.  Two
+underscores separate the prefix from the test name.  With just one, the
+function can compile but the generator silently skips it.  After rebuilding,
+run the specific test with `-s` as above and check that it ran.
+
+The suffixes `__initialize` and `__cleanup` designate setup and teardown
+functions that Clar runs before and after each test in the suite.
+
 The default test run is fairly exhaustive, but it will exclude some
 unit tests by default: in particular, those that talk to network
 servers and the tests that manipulate the filesystem in onerous
