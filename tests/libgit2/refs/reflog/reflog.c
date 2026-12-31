@@ -335,9 +335,6 @@ void test_refs_reflog_reflog__write_when_explicitly_active(void)
 	git_reference *ref;
 	git_oid id;
 
-	if (!cl_repo_has_ref_format(g_repo, "files"))
-		cl_skip();
-
 	git_oid_from_string(&id, current_master_tip, GIT_OID_SHA1);
 
 	cl_git_pass(git_reference_ensure_log(g_repo, "refs/tags/foo"));
@@ -487,4 +484,235 @@ void test_refs_reflog_reflog__logallrefupdates_nonbare_set_false(void)
 	git_config_free(config);
 
 	assert_no_reflog_update();
+}
+
+static int count_stashes_cb(
+	size_t index,
+	const char *message,
+	const git_oid *id,
+	void *payload)
+{
+	size_t *count = payload;
+
+	GIT_UNUSED(message);
+	GIT_UNUSED(id);
+
+	cl_assert_equal_sz(*count, index);
+	(*count)++;
+	return 0;
+}
+
+static void assert_stash_count(size_t expected)
+{
+	size_t count = 0;
+
+	cl_git_pass(git_stash_foreach(g_repo, count_stashes_cb, &count));
+	cl_assert_equal_sz(expected, count);
+}
+
+/* The stash is only in a reflog that isn't written unless it exists */
+void test_refs_reflog_reflog__ensure_log_for_stash(void)
+{
+	git_signature *who;
+	git_reflog *reflog;
+	git_oid first, second;
+
+	cl_git_sandbox_cleanup();
+	g_repo = cl_git_sandbox_init("testrepo2");
+
+	cl_assert_equal_i(0, git_reference_has_log(g_repo, "refs/stash"));
+	cl_git_pass(git_reference_ensure_log(g_repo, "refs/stash"));
+	cl_assert_equal_i(1, git_reference_has_log(g_repo, "refs/stash"));
+	cl_git_pass(git_reference_ensure_log(g_repo, "refs/stash"));
+
+	cl_git_pass(git_reflog_read(&reflog, g_repo, "refs/stash"));
+	cl_assert_equal_i(0, git_reflog_entrycount(reflog));
+	git_reflog_free(reflog);
+
+	cl_git_pass(git_signature_new(&who, "foo", "foo@bar", 987654321, 0));
+
+	cl_git_rewritefile("testrepo2/README", "first\n");
+	cl_git_pass(git_stash_save(&first, g_repo, who, "first", 0));
+	assert_stash_count(1);
+
+	cl_git_rewritefile("testrepo2/README", "second\n");
+	cl_git_pass(git_stash_save(&second, g_repo, who, "second", 0));
+	assert_stash_count(2);
+
+	cl_git_pass(git_reflog_read(&reflog, g_repo, "refs/stash"));
+	cl_assert_equal_oid(&second,
+		git_reflog_entry_id_new(git_reflog_entry_byindex(reflog, 0)));
+	cl_assert_equal_oid(&first,
+		git_reflog_entry_id_new(git_reflog_entry_byindex(reflog, 1)));
+	cl_assert_equal_s("On master: second",
+		git_reflog_entry_message(git_reflog_entry_byindex(reflog, 0)));
+	git_reflog_free(reflog);
+
+	git_signature_free(who);
+}
+
+/* Rewriting an old reflog must not affect the order of later updates */
+void test_refs_reflog_reflog__rewrite_keeps_order_of_other_logs(void)
+{
+	const char *messages[] = { "one", "two", "three", "four", "five", "six" };
+	git_reference *ref, *old;
+	git_reflog *reflog;
+	git_oid ids[2];
+	size_t i;
+
+	git_oid_from_string(&ids[0], current_master_tip, GIT_OID_SHA1);
+	git_oid_from_string(&ids[1], "be3563ae3f795b2b4353bcce3a527ad0a4f7f644", GIT_OID_SHA1);
+
+	cl_git_pass(git_reference_create(&old, g_repo, "refs/heads/old", &ids[0], 0, "old"));
+
+	for (i = 0; i < ARRAY_SIZE(messages); i++) {
+		if (i == ARRAY_SIZE(messages) - 1) {
+			cl_git_pass(git_reflog_read(&reflog, g_repo, "refs/heads/old"));
+			cl_git_pass(git_reflog_write(reflog));
+			git_reflog_free(reflog);
+		}
+
+		cl_git_pass(git_reference_create(&ref, g_repo, "refs/heads/new", &ids[i % 2], 1, messages[i]));
+		git_reference_free(ref);
+	}
+
+	cl_git_pass(git_reflog_read(&reflog, g_repo, "refs/heads/new"));
+	cl_assert_equal_sz(ARRAY_SIZE(messages), git_reflog_entrycount(reflog));
+
+	for (i = 0; i < ARRAY_SIZE(messages); i++)
+		cl_assert_equal_s(messages[ARRAY_SIZE(messages) - 1 - i],
+			git_reflog_entry_message(git_reflog_entry_byindex(reflog, i)));
+
+	git_reflog_free(reflog);
+	git_reference_free(old);
+}
+
+void test_refs_reflog_reflog__delete(void)
+{
+	const char *name = "refs/heads/new";
+	git_reference *ref;
+	git_reflog *reflog;
+	git_oid first, second;
+
+	git_oid_from_string(&first, current_master_tip, GIT_OID_SHA1);
+	git_oid_from_string(&second, "be3563ae3f795b2b4353bcce3a527ad0a4f7f644", GIT_OID_SHA1);
+
+	cl_git_pass(git_reference_create(&ref, g_repo, name, &first, 0, "one"));
+	git_reference_free(ref);
+	cl_git_pass(git_reference_create(&ref, g_repo, name, &second, 1, "two"));
+	git_reference_free(ref);
+	cl_assert_equal_i(1, git_reference_has_log(g_repo, name));
+
+	cl_git_pass(git_reflog_delete(g_repo, name));
+	cl_assert_equal_i(0, git_reference_has_log(g_repo, name));
+
+	/* the reference and other reflogs are unaffected */
+	cl_git_pass(git_reference_lookup(&ref, g_repo, name));
+	cl_assert_equal_oid(&second, git_reference_target(ref));
+	git_reference_free(ref);
+	cl_assert_equal_i(1, git_reference_has_log(g_repo, "HEAD"));
+
+	/* the reflog starts over with the next update */
+	cl_git_pass(git_reference_create(&ref, g_repo, name, &first, 1, "three"));
+	git_reference_free(ref);
+	cl_git_pass(git_reflog_read(&reflog, g_repo, name));
+	cl_assert_equal_sz(1, git_reflog_entrycount(reflog));
+	cl_assert_equal_s("three", git_reflog_entry_message(git_reflog_entry_byindex(reflog, 0)));
+	git_reflog_free(reflog);
+}
+
+void test_refs_reflog_reflog__delete_nonexistent(void)
+{
+	cl_assert_equal_i(0, git_reference_has_log(g_repo, "refs/heads/nonexistent"));
+	cl_git_pass(git_reflog_delete(g_repo, "refs/heads/nonexistent"));
+}
+
+static void create_with_log(const char *name, const char *first, const char *second)
+{
+	git_reference *ref;
+	git_oid id;
+
+	git_oid_from_string(&id, current_master_tip, GIT_OID_SHA1);
+	cl_git_pass(git_reference_create(&ref, g_repo, name, &id, 0, first));
+	git_reference_free(ref);
+
+	git_oid_from_string(&id, "be3563ae3f795b2b4353bcce3a527ad0a4f7f644", GIT_OID_SHA1);
+	cl_git_pass(git_reference_create(&ref, g_repo, name, &id, 1, second));
+	git_reference_free(ref);
+}
+
+static void assert_log_messages(const char *name, const char *first, const char *second)
+{
+	git_reflog *reflog;
+
+	cl_git_pass(git_reflog_read(&reflog, g_repo, name));
+	cl_assert_equal_sz(2, git_reflog_entrycount(reflog));
+	cl_assert_equal_s(second, git_reflog_entry_message(git_reflog_entry_byindex(reflog, 0)));
+	cl_assert_equal_s(first, git_reflog_entry_message(git_reflog_entry_byindex(reflog, 1)));
+	git_reflog_free(reflog);
+}
+
+void test_refs_reflog_reflog__rename(void)
+{
+	create_with_log("refs/heads/one", "one", "two");
+
+	cl_git_pass(git_reflog_rename(g_repo, "refs/heads/one", "refs/heads/renamed"));
+	cl_assert_equal_i(0, git_reference_has_log(g_repo, "refs/heads/one"));
+	assert_log_messages("refs/heads/renamed", "one", "two");
+
+	/* renaming to the same name changes nothing */
+	cl_git_pass(git_reflog_rename(g_repo, "refs/heads/renamed", "refs/heads/renamed"));
+	assert_log_messages("refs/heads/renamed", "one", "two");
+
+	/* other references can still be updated */
+	create_with_log("refs/heads/other", "three", "four");
+	assert_log_messages("refs/heads/other", "three", "four");
+}
+
+void test_refs_reflog_reflog__rename_replaces_existing(void)
+{
+	create_with_log("refs/heads/one", "one", "two");
+	create_with_log("refs/heads/two", "three", "four");
+
+	cl_git_pass(git_reflog_rename(g_repo, "refs/heads/one", "refs/heads/two"));
+	cl_assert_equal_i(0, git_reference_has_log(g_repo, "refs/heads/one"));
+	assert_log_messages("refs/heads/two", "one", "two");
+}
+
+/* Updating the current branch logs to HEAD at the same time */
+void test_refs_reflog_reflog__rename_replaces_simultaneous_entries(void)
+{
+	git_reference *head, *ref;
+	git_reflog *reflog;
+	git_oid id;
+
+	cl_git_pass(git_reference_symbolic_create(&head, g_repo, "HEAD", "refs/heads/current", 1, NULL));
+	git_reference_free(head);
+
+	create_with_log("refs/heads/current", "one", "two");
+	cl_git_pass(git_reflog_rename(g_repo, "HEAD", "refs/heads/backup"));
+
+	git_oid_from_string(&id, current_master_tip, GIT_OID_SHA1);
+	cl_git_pass(git_reference_create(&ref, g_repo, "refs/heads/current", &id, 1, "three"));
+	git_reference_free(ref);
+
+	/* HEAD only has "three", which has the same index as the branch's */
+	cl_git_pass(git_reflog_rename(g_repo, "refs/heads/current", "HEAD"));
+	cl_assert_equal_i(0, git_reference_has_log(g_repo, "refs/heads/current"));
+
+	cl_git_pass(git_reflog_read(&reflog, g_repo, "HEAD"));
+	cl_assert_equal_sz(3, git_reflog_entrycount(reflog));
+	cl_assert_equal_s("three", git_reflog_entry_message(git_reflog_entry_byindex(reflog, 0)));
+	cl_assert_equal_s("one", git_reflog_entry_message(git_reflog_entry_byindex(reflog, 2)));
+	git_reflog_free(reflog);
+}
+
+void test_refs_reflog_reflog__rename_nonexistent(void)
+{
+	cl_git_fail_with(GIT_ENOTFOUND,
+		git_reflog_rename(g_repo, "refs/heads/nonexistent", "refs/heads/renamed"));
+	cl_assert_equal_i(0, git_reference_has_log(g_repo, "refs/heads/renamed"));
+
+	/* the repository is not left locked */
+	create_with_log("refs/heads/one", "one", "two");
 }
