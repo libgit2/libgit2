@@ -384,8 +384,9 @@ typedef struct {
 	git_oid_t oid_type;
 
 	/**
-	 * Type of the reference database to use for this repository, or 0 for
-	 * default (currently "files").
+	 * Type of the reference database to use. When creating a repository,
+	 * 0 uses the default (currently "files"). When reinitializing one,
+	 * 0 preserves the existing format; an explicit type must match it.
 	 */
 	git_refdb_t refdb_type;
 } git_repository_init_options;

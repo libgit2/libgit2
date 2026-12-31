@@ -142,6 +142,53 @@ void test_repo_init__reinit_bare_repo(void)
 	cl_git_pass(git_repository_init(&g_repo, "reinit.git", 1));
 }
 
+static void check_reinit_refdb(git_refdb_t initial, git_refdb_t other)
+{
+	git_repository_init_options opts = GIT_REPOSITORY_INIT_OPTIONS_INIT;
+	git_oid before, after;
+
+	cl_set_cleanup(&cleanup_repository, "reinit");
+
+	opts.flags = GIT_REPOSITORY_INIT_MKPATH;
+	opts.refdb_type = initial;
+	opts.initial_head = "main";
+	cl_git_pass(git_repository_init_ext(&g_repo, "reinit", &opts));
+	cl_repo_commit_from_index(&before, g_repo, NULL, 0, "initial");
+	cl_repo_set_bool(g_repo, "core.logallrefupdates", false);
+	git_repository_free(g_repo);
+	g_repo = NULL;
+
+	/* Reinitialization must not migrate or hide existing references. */
+	opts.initial_head = NULL;
+	opts.refdb_type = other;
+	cl_git_fail_with(GIT_EINVALID, git_repository_init_ext(&g_repo, "reinit", &opts));
+	cl_git_pass(git_repository_open(&g_repo, "reinit"));
+	cl_assert_equal_i(false, cl_repo_get_bool(g_repo, "core.logallrefupdates"));
+	cl_git_pass(git_reference_name_to_id(&after, g_repo, "refs/heads/main"));
+	cl_assert_equal_oid(&before, &after);
+	git_repository_free(g_repo);
+	g_repo = NULL;
+
+	/* Requesting the same format, or no format, keeps the branch intact. */
+	opts.refdb_type = initial;
+	cl_git_pass(git_repository_init_ext(&g_repo, "reinit", &opts));
+	git_repository_free(g_repo);
+	g_repo = NULL;
+	cl_git_pass(git_repository_init(&g_repo, "reinit", false));
+	cl_git_pass(git_reference_name_to_id(&after, g_repo, "refs/heads/main"));
+	cl_assert_equal_oid(&before, &after);
+}
+
+void test_repo_init__reinit_preserves_files_refdb(void)
+{
+	check_reinit_refdb(GIT_REFDB_FILES, GIT_REFDB_REFTABLE);
+}
+
+void test_repo_init__reinit_preserves_reftable_refdb(void)
+{
+	check_reinit_refdb(GIT_REFDB_REFTABLE, GIT_REFDB_FILES);
+}
+
 void test_repo_init__reinit_nondefault_version(void)
 {
 	git_config *config;
