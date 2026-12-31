@@ -95,6 +95,36 @@ void test_config_include__depth(void)
 	cl_git_pass(p_unlink("b"));
 }
 
+void test_config_include__allows_ten_levels(void)
+{
+	git_config_entry *entry;
+	char path[32], contents[64];
+	int i;
+
+	for (i = 0; i < 10; i++) {
+		p_snprintf(path, sizeof(path), "level-%d", i);
+		p_snprintf(contents, sizeof(contents), "[include]\npath = level-%d\n", i + 1);
+		cl_git_mkfile(path, contents);
+	}
+	cl_git_mkfile("level-10", "[foo]\nbar = deepest\n");
+	cl_git_pass(git_config_open_ondisk(&cfg, "level-0"));
+	cl_git_pass(git_config_get_entry(&entry, cfg, "foo.bar"));
+	cl_assert_equal_s("deepest", entry->value);
+	cl_assert_equal_i(10, entry->include_depth);
+	git_config_entry_free(entry);
+	git_config_free(cfg);
+	cfg = NULL;
+
+	cl_git_mkfile("too-deep", "[include]\npath = level-0\n");
+	cl_git_fail(git_config_open_ondisk(&cfg, "too-deep"));
+
+	cl_git_pass(p_unlink("too-deep"));
+	for (i = 0; i <= 10; i++) {
+		p_snprintf(path, sizeof(path), "level-%d", i);
+		cl_git_pass(p_unlink(path));
+	}
+}
+
 void test_config_include__empty_path_sanely_handled(void)
 {
 	cl_git_mkfile("a", "[include]\npath");
