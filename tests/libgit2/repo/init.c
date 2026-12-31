@@ -728,15 +728,17 @@ void test_repo_init__defaultbranch_config_empty(void)
 void test_repo_init__longpath(void)
 {
 #ifdef GIT_WIN32
-	size_t padding = CONST_STRLEN("objects/pack/pack-.pack.lock") + GIT_OID_MAX_HEXSIZE;
+	size_t padding = CONST_STRLEN("objects/pack/pack-.pack.lock");
 	size_t max, i;
 	git_str path = GIT_STR_INIT;
+	git_buf discovered = GIT_BUF_INIT;
 	git_repository *one = NULL, *two = NULL;
+	git_repository_init_options opts = GIT_REPOSITORY_INIT_OPTIONS_INIT;
 
-	/*
-	 * Files within repositories need to fit within MAX_PATH;
-	 * that means a repo path must be at most (MAX_PATH - 18).
-	 */
+	/* The repository and its pack lock path must fit within MAX_PATH. */
+	opts.flags = GIT_REPOSITORY_INIT_BARE | GIT_REPOSITORY_INIT_MKPATH;
+	opts.oid_type = GIT_OID_SHA1;
+	padding += GIT_OID_SHA1_HEXSIZE;
 	cl_git_pass(git_str_puts(&path, clar_sandbox_path()));
 	cl_git_pass(git_str_putc(&path, '/'));
 
@@ -745,14 +747,36 @@ void test_repo_init__longpath(void)
 	for (i = 0; i < max - 1; i++)
 		cl_git_pass(git_str_putc(&path, 'a'));
 
-	cl_git_pass(git_repository_init(&one, path.ptr, 1));
+	cl_git_pass(git_repository_init_ext(&one, path.ptr, &opts));
+	cl_git_pass(git_repository_open_bare(&two, path.ptr));
+	git_repository_free(two);
+	two = NULL;
 
-	/* Paths longer than this are rejected */
+	cl_git_pass(git_repository_open(&two, path.ptr));
+	cl_git_pass(git_repository_discover(&discovered, path.ptr, 0, NULL));
+	cl_assert_equal_s(git_repository_path(one), discovered.ptr);
+	git_repository_free(two);
+	two = NULL;
+
+	/* The same length cannot accommodate a SHA-256 pack lock. */
+	opts.oid_type = GIT_OID_SHA256;
+	cl_git_fail(git_repository_init_ext(&two, path.ptr, &opts));
+	cl_git_pass(git_repository_open_bare(&two, path.ptr));
+	cl_assert_equal_i(GIT_OID_SHA1, git_repository_oid_type(two));
+	git_repository_free(two);
+	two = NULL;
+
+	path.ptr[path.size - 1] = 'b';
+	cl_git_fail(git_repository_init_ext(&two, path.ptr, &opts));
+
+	/* Paths longer than this cannot accommodate SHA-1 either. */
 	cl_git_pass(git_str_putc(&path, 'z'));
-	cl_git_fail(git_repository_init(&two, path.ptr, 1));
+	opts.oid_type = GIT_OID_SHA1;
+	cl_git_fail(git_repository_init_ext(&two, path.ptr, &opts));
 
 	git_repository_free(one);
 	git_repository_free(two);
+	git_buf_dispose(&discovered);
 	git_str_dispose(&path);
 #endif
 }
