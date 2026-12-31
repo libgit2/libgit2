@@ -335,9 +335,6 @@ void test_refs_reflog_reflog__write_when_explicitly_active(void)
 	git_reference *ref;
 	git_oid id;
 
-	if (!cl_repo_has_ref_format(g_repo, "files"))
-		cl_skip();
-
 	git_oid_from_string(&id, current_master_tip, GIT_OID_SHA1);
 
 	cl_git_pass(git_reference_ensure_log(g_repo, "refs/tags/foo"));
@@ -487,4 +484,69 @@ void test_refs_reflog_reflog__logallrefupdates_nonbare_set_false(void)
 	git_config_free(config);
 
 	assert_no_reflog_update();
+}
+
+static int count_stashes_cb(
+	size_t index,
+	const char *message,
+	const git_oid *id,
+	void *payload)
+{
+	size_t *count = payload;
+
+	GIT_UNUSED(message);
+	GIT_UNUSED(id);
+
+	cl_assert_equal_sz(*count, index);
+	(*count)++;
+	return 0;
+}
+
+static void assert_stash_count(size_t expected)
+{
+	size_t count = 0;
+
+	cl_git_pass(git_stash_foreach(g_repo, count_stashes_cb, &count));
+	cl_assert_equal_sz(expected, count);
+}
+
+/* The stash is only in a reflog that isn't written unless it exists */
+void test_refs_reflog_reflog__ensure_log_for_stash(void)
+{
+	git_signature *who;
+	git_reflog *reflog;
+	git_oid first, second;
+
+	cl_git_sandbox_cleanup();
+	g_repo = cl_git_sandbox_init("testrepo2");
+
+	cl_assert_equal_i(0, git_reference_has_log(g_repo, "refs/stash"));
+	cl_git_pass(git_reference_ensure_log(g_repo, "refs/stash"));
+	cl_assert_equal_i(1, git_reference_has_log(g_repo, "refs/stash"));
+	cl_git_pass(git_reference_ensure_log(g_repo, "refs/stash"));
+
+	cl_git_pass(git_reflog_read(&reflog, g_repo, "refs/stash"));
+	cl_assert_equal_i(0, git_reflog_entrycount(reflog));
+	git_reflog_free(reflog);
+
+	cl_git_pass(git_signature_new(&who, "foo", "foo@bar", 987654321, 0));
+
+	cl_git_rewritefile("testrepo2/README", "first\n");
+	cl_git_pass(git_stash_save(&first, g_repo, who, "first", 0));
+	assert_stash_count(1);
+
+	cl_git_rewritefile("testrepo2/README", "second\n");
+	cl_git_pass(git_stash_save(&second, g_repo, who, "second", 0));
+	assert_stash_count(2);
+
+	cl_git_pass(git_reflog_read(&reflog, g_repo, "refs/stash"));
+	cl_assert_equal_oid(&second,
+		git_reflog_entry_id_new(git_reflog_entry_byindex(reflog, 0)));
+	cl_assert_equal_oid(&first,
+		git_reflog_entry_id_new(git_reflog_entry_byindex(reflog, 1)));
+	cl_assert_equal_s("On master: second",
+		git_reflog_entry_message(git_reflog_entry_byindex(reflog, 0)));
+	git_reflog_free(reflog);
+
+	git_signature_free(who);
 }

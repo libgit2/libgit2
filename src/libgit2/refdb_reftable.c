@@ -1408,9 +1408,9 @@ static int refdb_reftable_write_log_existence_table(struct reftable_writer *writ
 	if ((error = reftable_stack_read_log(data->stack->stack, data->name, &log)) < 0) {
 		data->error = refdb_reftable_error(error, "failed reading log record");
 		goto out;
-	} else if (error > 0) {
+	} else if (error == 0) {
 		/* The log exists already, there's no need to write a new marker. */
-		error = 0;
+		reftable_log_record_release(&log);
 		goto out;
 	}
 
