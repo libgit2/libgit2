@@ -741,6 +741,13 @@ int git_patch_generated_from_diff(
 	if ((error = patch_generated_alloc_from_diff(&patch, diff, idx)) < 0)
 		return error;
 
+	/* Only update metadata when no patch was requested. */
+	if (!patch_ptr) {
+		error = patch_generated_load(patch, NULL);
+		git_patch_free(&patch->base);
+		return error;
+	}
+
 	memset(&xo, 0, sizeof(xo));
 	diff_output_to_patch(&xo.output, patch);
 	git_xdiff_init(&xo, &diff->opts);
@@ -755,7 +762,7 @@ int git_patch_generated_from_diff(
 		/* TODO: and unload the file content */
 	}
 
-	if (error || !patch_ptr)
+	if (error)
 		git_patch_free(&patch->base);
 	else
 		*patch_ptr = &patch->base;
