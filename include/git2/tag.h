@@ -330,7 +330,10 @@ GIT_EXTERN(int) git_tag_list_match(
 typedef int GIT_CALLBACK(git_tag_foreach_cb)(const char *name, git_oid *oid, void *payload);
 
 /**
- * Call callback `cb' for each tag in the repository
+ * Call callback `cb' for each tag in the repository.
+ *
+ * Tags that are deleted concurrently, or symbolic tags whose target does
+ * not exist, are skipped.
  *
  * @param repo Repository
  * @param callback Callback function

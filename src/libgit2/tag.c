@@ -485,10 +485,17 @@ static int tags_cb(const char *ref, void *data)
 	if (git__prefixcmp(ref, GIT_REFS_TAGS_DIR) != 0)
 		return 0; /* no tag */
 
-	if (!(error = git_reference_name_to_id(&oid, d->repo, ref))) {
-		if ((error = d->cb(ref, &oid, d->cb_data)) != 0)
-			git_error_set_after_callback_function(error, "git_tag_foreach");
+	if ((error = git_reference_name_to_id(&oid, d->repo, ref)) == GIT_ENOTFOUND) {
+		/* Tag was deleted concurrently or is a dangling symref; skip it. */
+		git_error_clear();
+		return 0;
 	}
+
+	if (error < 0)
+		return error;
+
+	if ((error = d->cb(ref, &oid, d->cb_data)) != 0)
+		git_error_set_after_callback_function(error, "git_tag_foreach");
 
 	return error;
 }
