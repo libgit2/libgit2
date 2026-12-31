@@ -538,11 +538,15 @@ static int buffer_hunk_cb(
 	void *payload)
 {
 	git_blame *blame = (git_blame*)payload;
-	uint32_t wedge_line;
+	size_t wedge_line;
 
 	GIT_UNUSED(delta);
 
-	wedge_line = (hunk->new_start >= hunk->old_start || hunk->old_lines==0) ? hunk->new_start : hunk->old_start;
+	/*
+	 * Previous edits have already shifted the blame hunks into the new
+	 * file's coordinates. A zero-length range starts after new_start.
+	 */
+	wedge_line = (size_t)hunk->new_start + (hunk->new_lines == 0);
 	blame->current_diff_line = wedge_line;
 	blame->current_hunk = (git_blame_hunk*)git_blame_hunk_byline(blame, wedge_line);
 	if (!blame->current_hunk) {

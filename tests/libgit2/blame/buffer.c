@@ -324,6 +324,35 @@ CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC
 	check_blame_hunk_index(g_repo, g_bufferblame, 4, 10, 5, 0, "aa06ecca", "b.txt");
 }
 
+static void blame_c_buffer(const char *buffer)
+{
+	git_blame_free(g_fileblame);
+	g_fileblame = NULL;
+	cl_git_pass(git_blame_file(&g_fileblame, g_repo, "c.txt", NULL));
+	cl_git_pass(git_blame_buffer(&g_bufferblame, g_fileblame, buffer, strlen(buffer)));
+}
+
+void test_blame_buffer__separate_deletions(void)
+{
+	/* Delete the signature and the return statement, keeping both braces. */
+	blame_c_buffer("{\n}\n");
+
+	cl_assert_equal_i(2, git_blame_hunkcount(g_bufferblame));
+	check_blame_hunk_index(g_repo, g_bufferblame, 0, 1, 1, 0, "702c7aa5", "c.txt");
+	check_blame_hunk_index(g_repo, g_bufferblame, 1, 2, 1, 0, "702c7aa5", "c.txt");
+}
+
+void test_blame_buffer__deletion_after_growing_file(void)
+{
+	/* Replace the signature with two lines, then delete the return statement. */
+	blame_c_buffer("int main\n(void)\n{\n}\n");
+
+	cl_assert_equal_i(3, git_blame_hunkcount(g_bufferblame));
+	check_blame_hunk_index(g_repo, g_bufferblame, 0, 1, 2, 0, "00000000", "c.txt");
+	check_blame_hunk_index(g_repo, g_bufferblame, 1, 3, 1, 0, "702c7aa5", "c.txt");
+	check_blame_hunk_index(g_repo, g_bufferblame, 2, 4, 1, 0, "702c7aa5", "c.txt");
+}
+
 void test_blame_buffer__add_splits_hunk(void)
 {
 	const char *buffer = "\
