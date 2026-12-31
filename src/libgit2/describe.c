@@ -166,6 +166,7 @@ struct git_describe_result {
 	int dirty;
 	int exact_match;
 	int fallback_to_id;
+	int all;
 	git_oid commit_id;
 	git_repository *repo;
 	struct commit_name *name;
@@ -325,10 +326,13 @@ static unsigned long finish_depth_computation(
 	return seen_commits;
 }
 
-static int display_name(git_str *buf, git_repository *repo, struct commit_name *n)
+static int display_name(
+	git_str *buf,
+	const git_describe_result *result,
+	struct commit_name *n)
 {
 	if (n->prio == 2 && !n->tag) {
-		if (git_tag_lookup(&n->tag, repo, &n->sha1) < 0) {
+		if (git_tag_lookup(&n->tag, result->repo, &n->sha1) < 0) {
 			git_error_set(GIT_ERROR_TAG, "annotated tag '%s' not available", n->path);
 			return -1;
 		}
@@ -348,10 +352,10 @@ static int display_name(git_str *buf, git_repository *repo, struct commit_name *
 		n->name_checked = 1;
 	}
 
-	if (n->tag)
-		git_str_printf(buf, "%s", git_tag_name(n->tag));
-	else
-		git_str_printf(buf, "%s", n->path);
+	if (n->tag && result->all)
+		git_str_puts(buf, "tags/");
+
+	git_str_puts(buf, n->tag ? git_tag_name(n->tag) : n->path);
 
 	return 0;
 }
@@ -451,6 +455,7 @@ static int describe(
 	all = data->opts->describe_strategy == GIT_DESCRIBE_ALL;
 	tags = data->opts->describe_strategy == GIT_DESCRIBE_TAGS;
 
+	data->result->all = all;
 	git_oid_cpy(&data->result->commit_id, git_commit_id(commit));
 
 	n = find_commit_name(&data->names, git_commit_id(commit));
@@ -810,7 +815,7 @@ static int git_describe__format(
 	/* If we did find an exact match, then it's the easier method */
 	if (result->exact_match) {
 		name = result->name;
-		if ((error = display_name(out, repo, name)) < 0)
+		if ((error = display_name(out, result, name)) < 0)
 			return error;
 
 		if (opts.always_use_long_format) {
@@ -846,7 +851,7 @@ static int git_describe__format(
 	/* Lastly, if we found a matching tag, we show that */
 	name = result->tag->name;
 
-	if ((error = display_name(out, repo, name)) < 0)
+	if ((error = display_name(out, result, name)) < 0)
 		return error;
 
 	if (opts.abbreviated_size) {
