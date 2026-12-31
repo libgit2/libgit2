@@ -1578,7 +1578,7 @@ static int refdb_reftable_write_reflog_table(struct reftable_writer *writer, voi
 	refdb_reftable_write_reflog_data *data = cb_data;
 	struct reftable_log_record *updates = NULL;
 	size_t reflog_entries, updates_nr = 0, i;
-	uint64_t min_update_index, update_index;
+	uint64_t first_index, last_index;
 	int error;
 
 	/*
@@ -1594,22 +1594,17 @@ static int refdb_reftable_write_reflog_table(struct reftable_writer *writer, voi
 		goto out;
 	}
 
-	if (updates_nr) {
-		update_index = 0;
-		min_update_index = UINT64_MAX;
-
-		for (i = 0; i < updates_nr; i++) {
-			if (updates[i].update_index > update_index)
-				update_index = updates[i].update_index;
-		}
-
-		update_index++;
-	} else {
-		update_index = reftable_stack_next_update_index(data->stack->stack);
-		min_update_index = reftable_stack_next_update_index(data->stack->stack);
-	}
-
 	reflog_entries = git_reflog_entrycount(data->reflog);
+
+	/*
+	 * The new entries must come after everything else in the stack, and
+	 * not only after the old entries of this reflog. The indices of later
+	 * updates are based on the last index in this table, so they would
+	 * otherwise go backwards.
+	 */
+	first_index = reftable_stack_next_update_index(data->stack->stack);
+	last_index = first_index + max(reflog_entries, 1) - 1;
+
 	updates = git__reallocarray(updates, updates_nr + reflog_entries, sizeof(*updates));
 
 	for (i = 0; i < reflog_entries; i++) {
@@ -1623,13 +1618,13 @@ static int refdb_reftable_write_reflog_table(struct reftable_writer *writer, voi
 		if ((error = refdb_reftable_log_fill(&updates[updates_nr++],
 						     entry->committer, &entry->oid_old,
 						     &entry->oid_cur, data->reflog->ref_name,
-						     entry->msg, update_index++)) < 0) {
+						     entry->msg, first_index + i)) < 0) {
 			data->error = error;
 			goto out;
 		}
 	}
 
-	if ((error = reftable_writer_set_limits(writer, min_update_index, update_index)) < 0 ||
+	if ((error = reftable_writer_set_limits(writer, first_index, last_index)) < 0 ||
 	    (error = reftable_writer_add_logs(writer, updates, updates_nr)) < 0) {
 		data->error = refdb_reftable_error(error, "failed writing reflog records");
 		goto out;

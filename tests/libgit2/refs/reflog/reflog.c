@@ -550,3 +550,39 @@ void test_refs_reflog_reflog__ensure_log_for_stash(void)
 
 	git_signature_free(who);
 }
+
+/* Rewriting an old reflog must not affect the order of later updates */
+void test_refs_reflog_reflog__rewrite_keeps_order_of_other_logs(void)
+{
+	const char *messages[] = { "one", "two", "three", "four", "five", "six" };
+	git_reference *ref, *old;
+	git_reflog *reflog;
+	git_oid ids[2];
+	size_t i;
+
+	git_oid_from_string(&ids[0], current_master_tip, GIT_OID_SHA1);
+	git_oid_from_string(&ids[1], "be3563ae3f795b2b4353bcce3a527ad0a4f7f644", GIT_OID_SHA1);
+
+	cl_git_pass(git_reference_create(&old, g_repo, "refs/heads/old", &ids[0], 0, "old"));
+
+	for (i = 0; i < ARRAY_SIZE(messages); i++) {
+		if (i == ARRAY_SIZE(messages) - 1) {
+			cl_git_pass(git_reflog_read(&reflog, g_repo, "refs/heads/old"));
+			cl_git_pass(git_reflog_write(reflog));
+			git_reflog_free(reflog);
+		}
+
+		cl_git_pass(git_reference_create(&ref, g_repo, "refs/heads/new", &ids[i % 2], 1, messages[i]));
+		git_reference_free(ref);
+	}
+
+	cl_git_pass(git_reflog_read(&reflog, g_repo, "refs/heads/new"));
+	cl_assert_equal_sz(ARRAY_SIZE(messages), git_reflog_entrycount(reflog));
+
+	for (i = 0; i < ARRAY_SIZE(messages); i++)
+		cl_assert_equal_s(messages[ARRAY_SIZE(messages) - 1 - i],
+			git_reflog_entry_message(git_reflog_entry_byindex(reflog, i)));
+
+	git_reflog_free(reflog);
+	git_reference_free(old);
+}
