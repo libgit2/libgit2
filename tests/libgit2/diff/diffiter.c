@@ -93,6 +93,97 @@ void test_diff_diffiter__iterate_files_progress(void)
 	git_diff_free(diff);
 }
 
+static git_tree *create_iteration_tree(git_repository *repo)
+{
+	git_treebuilder *builder;
+	git_oid id, tree_id;
+	git_tree *tree;
+
+	cl_git_pass(git_treebuilder_new(&builder, repo, NULL));
+	cl_git_pass(git_blob_create_from_buffer(&id, repo, "\0bin", 4));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, "binary", &id,
+		GIT_FILEMODE_BLOB));
+	cl_git_pass(git_blob_create_from_buffer(&id, repo, "one\ntwo\n", 8));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, "text", &id,
+		GIT_FILEMODE_BLOB));
+	cl_git_pass(git_treebuilder_write(&tree_id, builder));
+	git_treebuilder_free(builder);
+	cl_git_pass(git_tree_lookup(&tree, repo, &tree_id));
+
+	return tree;
+}
+
+static int file_only_cb(
+	const git_diff_delta *delta,
+	float progress,
+	void *payload)
+{
+	diff_expects *expect = payload;
+
+	cl_assert(progress == (float)expect->files / 2);
+	cl_assert_equal_i(GIT_DELTA_ADDED, delta->status);
+	cl_assert(!(delta->flags & (GIT_DIFF_FLAG_BINARY |
+		GIT_DIFF_FLAG_NOT_BINARY)));
+
+	return diff_file_cb(delta, progress, payload);
+}
+
+static int stop_file_cb(
+	const git_diff_delta *delta,
+	float progress,
+	void *payload)
+{
+	int *count = payload;
+
+	GIT_UNUSED(delta);
+	GIT_UNUSED(progress);
+	(*count)++;
+	return 42;
+}
+
+void test_diff_diffiter__skip_binary_check(void)
+{
+	git_repository *repo = cl_git_sandbox_init("empty_standard_repo");
+	git_tree *tree = create_iteration_tree(repo);
+	git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
+	git_diff *diff;
+	diff_expects expect = {0};
+	int count = 0;
+
+	opts.flags = GIT_DIFF_SKIP_BINARY_CHECK;
+	cl_git_pass(git_diff_tree_to_tree(&diff, repo, NULL, tree, &opts));
+	cl_assert_equal_sz(2, git_diff_num_deltas(diff));
+
+	cl_git_pass(git_diff_foreach(diff, file_only_cb, NULL, NULL, NULL,
+		&expect));
+	cl_assert_equal_i(2, expect.files);
+	cl_assert_equal_i(42, git_diff_foreach(diff, stop_file_cb,
+		NULL, NULL, NULL, &count));
+	cl_assert_equal_i(1, count);
+
+	/* Requesting contents must still classify binary files and provide
+	 * hunks, even with GIT_DIFF_SKIP_BINARY_CHECK set. */
+	memset(&expect, 0, sizeof(expect));
+	cl_git_pass(git_diff_foreach(diff, diff_file_cb, diff_binary_cb,
+		diff_hunk_cb, diff_line_cb, &expect));
+	cl_assert_equal_i(2, expect.files);
+	cl_assert_equal_i(1, expect.files_binary);
+	cl_assert_equal_i(1, expect.hunks);
+	cl_assert_equal_i(2, expect.line_adds);
+	git_diff_free(diff);
+
+	/* Without the flag, file-only iteration still classifies binaries. */
+	memset(&expect, 0, sizeof(expect));
+	opts.flags = 0;
+	cl_git_pass(git_diff_tree_to_tree(&diff, repo, NULL, tree, &opts));
+	cl_git_pass(git_diff_foreach(diff, diff_file_cb, NULL, NULL, NULL,
+		&expect));
+	cl_assert_equal_i(2, expect.files);
+	cl_assert_equal_i(1, expect.files_binary);
+	git_diff_free(diff);
+	git_tree_free(tree);
+}
+
 void test_diff_diffiter__iterate_files_and_hunks(void)
 {
 	git_repository *repo = cl_git_sandbox_init("status");
