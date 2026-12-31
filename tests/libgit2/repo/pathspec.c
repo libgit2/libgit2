@@ -413,3 +413,21 @@ void test_repo_pathspec__starstar(void)
 
 	git_pathspec_free(ps);
 }
+
+void test_repo_pathspec__empty_pattern_matches_nothing(void)
+{
+	char *patterns[] = { "\\", "\\/", "//" };
+	git_strarray s;
+	git_pathspec *ps;
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(patterns); i++) {
+		s.strings = &patterns[i];
+		s.count = 1;
+
+		cl_git_pass(git_pathspec_new(&ps, &s));
+		cl_assert_equal_i(0,
+			git_pathspec_matches_path(ps, 0, "current_file"));
+		git_pathspec_free(ps);
+	}
+}
