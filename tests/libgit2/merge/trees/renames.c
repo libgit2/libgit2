@@ -496,3 +496,99 @@ void test_merge_trees_renames__indentation_changed(void)
 		NULL,
 		0);
 }
+
+/*
+ * Merge two sides that both rename a file, each as ours and as theirs.
+ * The result is `merged`, in `path_one`; if that is NULL, then the file
+ * must be in conflict.
+ */
+static void check_both_renamed(
+	const char *original,
+	const char *path_one,
+	const char *one,
+	const char *path_two,
+	const char *two,
+	const char *merged)
+{
+	git_tree *ancestor_tree, *one_tree, *two_tree;
+	git_index *index;
+	int one_stage;
+
+	create_tree(&ancestor_tree, "original.txt", original);
+	create_tree(&one_tree, path_one, one);
+	create_tree(&two_tree, path_two, two);
+
+	for (one_stage = 2; one_stage <= 3; one_stage++) {
+		cl_git_pass(git_merge_trees(&index, repo, ancestor_tree,
+			one_stage == 2 ? one_tree : two_tree,
+			one_stage == 2 ? two_tree : one_tree,
+			NULL));
+
+		if (merged) {
+			cl_assert_equal_i(1, git_index_entrycount(index));
+			assert_entry(index, path_one, 0, merged);
+		} else {
+			cl_assert_equal_i(3, git_index_entrycount(index));
+			assert_entry(index, "original.txt", 1, original);
+			assert_entry(index, path_one, one_stage, one);
+			assert_entry(index, path_two, 5 - one_stage, two);
+		}
+
+		git_index_free(index);
+	}
+
+	git_tree_free(ancestor_tree);
+	git_tree_free(one_tree);
+	git_tree_free(two_tree);
+}
+
+void test_merge_trees_renames__both_renamed_and_edited(void)
+{
+	check_both_renamed(
+		"first\n" SHORT_LINES "last\n",
+		"renamed.txt", "first, edited\n" SHORT_LINES "last\n",
+		"renamed.txt", "first\n" SHORT_LINES "last, edited\n",
+		"first, edited\n" SHORT_LINES "last, edited\n");
+}
+
+void test_merge_trees_renames__both_renamed_with_conflicting_edits(void)
+{
+	check_both_renamed(
+		"first\n" SHORT_LINES "last\n",
+		"renamed.txt", "first\n" SHORT_LINES "last, edited\n",
+		"renamed.txt", "first\n" SHORT_LINES "last, changed\n",
+		NULL);
+}
+
+void test_merge_trees_renames__renamed_to_different_paths_and_edited(void)
+{
+	check_both_renamed(
+		"first\n" SHORT_LINES "last\n",
+		"one.txt", "first, edited\n" SHORT_LINES "last\n",
+		"two.txt", "first\n" SHORT_LINES "last, edited\n",
+		NULL);
+}
+
+void test_merge_trees_renames__both_renamed_favor(void)
+{
+	git_merge_options opts = GIT_MERGE_OPTIONS_INIT;
+	git_tree *ancestor_tree, *our_tree, *their_tree;
+	git_index *index;
+
+	opts.file_favor = GIT_MERGE_FILE_FAVOR_THEIRS;
+
+	create_tree(&ancestor_tree, "original.txt", SHORT_LINES "last\n");
+	create_tree(&our_tree, "renamed.txt", SHORT_LINES "last, edited\n");
+	create_tree(&their_tree, "renamed.txt", SHORT_LINES "last, changed\n");
+
+	cl_git_pass(git_merge_trees(&index, repo,
+		ancestor_tree, our_tree, their_tree, &opts));
+
+	cl_assert_equal_i(1, git_index_entrycount(index));
+	assert_entry(index, "renamed.txt", 0, SHORT_LINES "last, changed\n");
+
+	git_index_free(index);
+	git_tree_free(ancestor_tree);
+	git_tree_free(our_tree);
+	git_tree_free(their_tree);
+}

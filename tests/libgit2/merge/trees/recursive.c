@@ -456,3 +456,111 @@ void test_merge_trees_recursive__merge_base_for_virtual_commit_2(void)
 
 	git_index_free(index);
 }
+
+static void create_commit(
+	git_commit **out,
+	const char *path,
+	const char *content,
+	size_t content_len,
+	size_t parents_len,
+	const git_commit *parent_one,
+	const git_commit *parent_two)
+{
+	git_oid blob_id, tree_id, commit_id;
+	const git_commit *parents[2];
+	git_treebuilder *builder;
+	git_signature *signature;
+	git_tree *tree;
+
+	parents[0] = parent_one;
+	parents[1] = parent_two;
+
+	cl_git_pass(git_blob_create_from_buffer(&blob_id, repo,
+		content, content_len));
+	cl_git_pass(git_treebuilder_new(&builder, repo, NULL));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, path,
+		&blob_id, GIT_FILEMODE_BLOB));
+	cl_git_pass(git_treebuilder_write(&tree_id, builder));
+	cl_git_pass(git_tree_lookup(&tree, repo, &tree_id));
+	cl_git_pass(git_signature_new(&signature,
+		"Merger", "merger@example.org", 1405694510, 0));
+	cl_git_pass(git_commit_create(&commit_id, repo, NULL,
+		signature, signature, NULL, "commit", tree,
+		parents_len, parents));
+	cl_git_pass(git_commit_lookup(out, repo, &commit_id));
+
+	git_signature_free(signature);
+	git_tree_free(tree);
+	git_treebuilder_free(builder);
+}
+
+#define BINARY(last) "\0one\ntwo\nthree\nfour\nfive\nsix\nseven\n" last
+
+/*
+ * The two merge bases have conflicting changes to a binary file, which
+ * they both have at `path`.  Like git, use the contents from their common
+ * ancestor in the virtual base.  If it was empty, then a side that
+ * truncates the file would look like it is unchanged.
+ */
+static void check_binary_merge_base(const char *path)
+{
+	git_commit *root, *base_one, *base_two, *ours, *theirs;
+	const git_index_entry *ancestor_entry;
+	git_index *index;
+	git_oid root_blob;
+
+	create_commit(&root, "file.bin", BINARY("0"), sizeof(BINARY("0")) - 1, 0, NULL, NULL);
+	create_commit(&base_one, path, BINARY("1"), sizeof(BINARY("1")) - 1, 1, root, NULL);
+	create_commit(&base_two, path, BINARY("2"), sizeof(BINARY("2")) - 1, 1, root, NULL);
+	create_commit(&ours, path, "", 0, 2, base_one, base_two);
+	create_commit(&theirs, path, BINARY("3"), sizeof(BINARY("3")) - 1, 2, base_two, base_one);
+
+	cl_git_pass(git_merge_commits(&index, repo, ours, theirs, NULL));
+
+	cl_git_pass(git_blob_create_from_buffer(&root_blob, repo,
+		BINARY("0"), sizeof(BINARY("0")) - 1));
+	cl_assert((ancestor_entry = git_index_get_bypath(index, path, 1)));
+	cl_assert_equal_oid(&root_blob, &ancestor_entry->id);
+	cl_assert(git_index_get_bypath(index, path, 2));
+	cl_assert(git_index_get_bypath(index, path, 3));
+
+	git_index_free(index);
+	git_commit_free(root);
+	git_commit_free(base_one);
+	git_commit_free(base_two);
+	git_commit_free(ours);
+	git_commit_free(theirs);
+}
+
+void test_merge_trees_recursive__conflicting_binary_merge_base(void)
+{
+	check_binary_merge_base("file.bin");
+}
+
+void test_merge_trees_recursive__conflicting_renamed_binary_merge_base(void)
+{
+	check_binary_merge_base("renamed.bin");
+}
+
+void test_merge_trees_recursive__accept_conflicts_binary(void)
+{
+	git_merge_options opts = GIT_MERGE_OPTIONS_INIT;
+	git_commit *root, *ours, *theirs;
+	git_index *index;
+
+	create_commit(&root, "file.bin", BINARY("0"), sizeof(BINARY("0")) - 1, 0, NULL, NULL);
+	create_commit(&ours, "file.bin", BINARY("1"), sizeof(BINARY("1")) - 1, 1, root, NULL);
+	create_commit(&theirs, "file.bin", BINARY("2"), sizeof(BINARY("2")) - 1, 1, root, NULL);
+
+	/* There are no conflict markers to accept: this is still a conflict. */
+	opts.file_flags = GIT_MERGE_FILE_ACCEPT_CONFLICTS;
+	cl_git_pass(git_merge_commits(&index, repo, ours, theirs, &opts));
+
+	cl_assert_equal_i(3, git_index_entrycount(index));
+	cl_assert(git_index_has_conflicts(index));
+
+	git_index_free(index);
+	git_commit_free(root);
+	git_commit_free(ours);
+	git_commit_free(theirs);
+}

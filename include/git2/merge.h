@@ -182,6 +182,8 @@ typedef enum {
 	 * Do not produce file conflicts when common regions have
 	 * changed; keep the conflict markers in the file and accept
 	 * that as the merge result.
+	 * Binary files have no conflict markers, and are still in
+	 * conflict.
 	 */
 	GIT_MERGE_FILE_ACCEPT_CONFLICTS = (1 << 9)
 } git_merge_file_flag_t;

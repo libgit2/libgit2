@@ -92,8 +92,13 @@ int git_merge_driver__builtin_apply(
 		src->ancestor, src->ours, src->theirs, &file_opts)) < 0)
 		goto done;
 
+	/*
+	 * A binary file has no contents with conflict markers to accept.
+	 * (If it has no ancestor, accept an empty file, like git does.)
+	 */
 	if (!result.automergeable &&
-		!(file_opts.flags & GIT_MERGE_FILE_ACCEPT_CONFLICTS)) {
+		(!(file_opts.flags & GIT_MERGE_FILE_ACCEPT_CONFLICTS) ||
+		 (!result.ptr && src->ancestor))) {
 		error = GIT_EMERGECONFLICT;
 		goto done;
 	}
