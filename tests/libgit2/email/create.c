@@ -336,6 +336,106 @@ void test_email_create__custom_summary_and_body(void)
 	git_buf_dispose(&buf);
 }
 
+static int (*create_patch_fn)(git_patch **, git_diff *, size_t);
+static size_t patch_calls, fail_patch_index;
+
+static int count_patch_calls(git_patch **out, git_diff *diff, size_t idx)
+{
+	patch_calls++;
+	if (idx == fail_patch_index) {
+		git_error_set(GIT_ERROR_PATCH, "test patch failure");
+		return -1;
+	}
+
+	return create_patch_fn(out, diff, idx);
+}
+
+void test_email_create__generate_each_patch_once(void)
+{
+	git_oid oid;
+	git_commit *commit;
+	git_diff *diff;
+	git_buf expected = GIT_BUF_INIT, actual = GIT_BUF_INIT;
+	git_email_create_options opts = GIT_EMAIL_CREATE_OPTIONS_INIT;
+	size_t deltas;
+
+	opts.flags |= GIT_EMAIL_CREATE_NO_RENAMES;
+	cl_git_pass(git_oid_from_string(&oid,
+		"cd471f0d8770371e1bc78bcbb38db4c7e4106bd2", GIT_OID_SHA1));
+	cl_git_pass(git_commit_lookup(&commit, repo, &oid));
+	cl_git_pass(git_email_create_from_commit(&expected, commit, &opts));
+	cl_git_pass(git_diff__commit(&diff, repo, commit, &opts.diff_opts));
+	deltas = git_diff_num_deltas(diff);
+	cl_assert_equal_sz(2, deltas);
+
+	/* Count patch requests to the supplied diff, independent of timing. */
+	create_patch_fn = diff->patch_fn;
+	diff->patch_fn = count_patch_calls;
+	fail_patch_index = SIZE_MAX;
+	patch_calls = 0;
+	cl_git_pass(git_email_create_from_diff(&actual, diff, 1, 1, &oid,
+		git_commit_summary(commit), git_commit_body(commit),
+		git_commit_author(commit), &opts));
+	cl_assert_equal_s(expected.ptr, actual.ptr);
+	cl_assert_equal_sz(deltas, patch_calls);
+	git_buf_dispose(&actual);
+
+	/* A failed second patch must not publish a partial email. */
+	fail_patch_index = 1;
+	cl_git_fail(git_email_create_from_diff(&actual, diff, 1, 1, &oid,
+		git_commit_summary(commit), git_commit_body(commit),
+		git_commit_author(commit), &opts));
+	cl_assert_equal_sz(0, actual.size);
+	git_buf_dispose(&actual);
+
+	fail_patch_index = SIZE_MAX;
+	patch_calls = 0;
+	cl_git_pass(git_email_create_from_diff(&actual, diff, 1, 1, &oid,
+		git_commit_summary(commit), git_commit_body(commit),
+		git_commit_author(commit), &opts));
+	cl_assert_equal_s(expected.ptr, actual.ptr);
+	cl_assert_equal_sz(deltas, patch_calls);
+
+	git_buf_dispose(&actual);
+	git_buf_dispose(&expected);
+	git_diff_free(diff);
+	git_commit_free(commit);
+}
+
+void test_email_create__empty_diff(void)
+{
+	const char *expected =
+		"From 9264b96c6d104d0e07ae33d3007b6a48246c6f92 "
+		"Mon Sep 17 00:00:00 2001\n"
+		"From: Jacques Germishuys <jacquesg@striata.com>\n"
+		"Date: Wed, 9 Apr 2014 20:57:01 +0200\n"
+		"Subject: [PATCH] Modify some content\n"
+		"\n---\n"
+		" 0 files changed, 0 insertions(+), 0 deletions(-)\n"
+		"\n--\nlibgit2 " LIBGIT2_VERSION "\n\n";
+	git_oid oid;
+	git_commit *commit;
+	git_tree *tree;
+	git_diff *diff;
+	git_buf buf = GIT_BUF_INIT;
+
+	cl_git_pass(git_oid_from_string(&oid,
+		"9264b96c6d104d0e07ae33d3007b6a48246c6f92", GIT_OID_SHA1));
+	cl_git_pass(git_commit_lookup(&commit, repo, &oid));
+	cl_git_pass(git_commit_tree(&tree, commit));
+	cl_git_pass(git_diff_tree_to_tree(&diff, repo, tree, tree, NULL));
+	cl_assert_equal_sz(0, git_diff_num_deltas(diff));
+	cl_git_pass(git_email_create_from_diff(&buf, diff, 1, 1, &oid,
+		git_commit_summary(commit), git_commit_body(commit),
+		git_commit_author(commit), NULL));
+	cl_assert_equal_s(expected, buf.ptr);
+
+	git_buf_dispose(&buf);
+	git_diff_free(diff);
+	git_tree_free(tree);
+	git_commit_free(commit);
+}
+
 void test_email_create__commit_subjects(void)
 {
 	git_email_create_options opts = GIT_EMAIL_CREATE_OPTIONS_INIT;
