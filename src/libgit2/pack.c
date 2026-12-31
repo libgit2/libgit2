@@ -1270,27 +1270,47 @@ int git_packfile_alloc(
 
 static off64_t nth_packed_object_offset_locked(struct git_pack_file *p, uint32_t n)
 {
-	const unsigned char *index, *end;
+	const unsigned char *index = p->index_map.data;
+	size_t index_len = p->index_map.len;
+	uint64_t entry, off_table;
 	uint32_t off32;
 
-	index = p->index_map.data;
-	end = index + p->index_map.len;
-	index += 4 * 256;
-	if (p->index_version == 1)
-		return ntohl(*((uint32_t *)(index + (p->oid_size + 4) * (size_t) n)));
-
-	index += 8 + (size_t) p->num_objects * (p->oid_size + 4);
-	off32 = ntohl(*((uint32_t *)(index + 4 * n)));
-	if (!(off32 & 0x80000000))
-		return off32;
-	index += (size_t) p->num_objects * 4 + (off32 & 0x7fffffff) * 8;
-
-	/* Make sure we're not being sent out of bounds */
-	if (index >= end - 8)
+	/*
+	 * All index arithmetic is done on file offsets in a 64 bit type
+	 * and validated against the mapping length before any read. Doing
+	 * the arithmetic on pointers both wraps for large values of `n`
+	 * and, for the large-offset table index, wraps the 31 bit index
+	 * multiplied by eight on 32 bit platforms.
+	 */
+	if (n >= p->num_objects)
 		return -1;
 
-	return (((uint64_t)ntohl(*((uint32_t *)(index + 0)))) << 32) |
-	       ntohl(*((uint32_t *)(index + 4)));
+	if (p->index_version == 1) {
+		entry = 4 * 256 + (uint64_t)(p->oid_size + 4) * n;
+		if (entry > index_len || index_len - (size_t)entry < (size_t)(p->oid_size + 4))
+			return -1;
+
+		return ntohl(*((uint32_t *)(index + entry)));
+	}
+
+	off_table = 4 * 256 + 8 + (uint64_t)p->num_objects * (p->oid_size + 4);
+	if (off_table > index_len ||
+	    index_len - (size_t)off_table < (uint64_t)p->num_objects * 4)
+		return -1;
+
+	off32 = ntohl(*((uint32_t *)(index + off_table + 4 * (uint64_t)n)));
+	if (!(off32 & 0x80000000))
+		return off32;
+
+	entry = off_table + (uint64_t)p->num_objects * 4 +
+	        (uint64_t)(off32 & 0x7fffffff) * 8;
+
+	/* Make sure the large-offset table entry is inside the index */
+	if (entry > index_len || index_len - (size_t)entry < 8)
+		return -1;
+
+	return (((uint64_t)ntohl(*((uint32_t *)(index + entry)))) << 32) |
+	       ntohl(*((uint32_t *)(index + entry + 4)));
 }
 
 static int git__memcmp4(const void *a, const void *b) {

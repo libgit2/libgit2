@@ -189,9 +189,21 @@ int git_mwindow_free_all(git_mwindow_file *mwf)
  */
 int git_mwindow_contains(git_mwindow *win, off64_t offset, off64_t extra)
 {
-	off64_t win_off = win->offset;
-	return win_off <= offset
-		&& (offset + extra) <= (off64_t)(win_off + win->window_map.len);
+	off64_t win_off = win->offset, win_end;
+
+	if (offset < win_off || extra < 0)
+		return 0;
+
+	/* Refuse offsets whose end would wrap around */
+	if (offset > INT64_MAX - extra)
+		return 0;
+
+	if ((uint64_t)win->window_map.len > (uint64_t)(INT64_MAX - win_off))
+		return 0;
+
+	win_end = win_off + (off64_t)win->window_map.len;
+
+	return offset + extra <= win_end;
 }
 
 #define GIT_MWINDOW__LRU -1
@@ -397,6 +409,11 @@ unsigned char *git_mwindow_open(
 {
 	git_mwindow_ctl *ctl = &git_mwindow__mem_ctl;
 	git_mwindow *w = *cursor;
+
+	if (offset < 0 || offset > mwf->size) {
+		git_error_set(GIT_ERROR_OS, "offset out of bounds");
+		return NULL;
+	}
 
 	if (git_mutex_lock(&git_mwindow__mutex)) {
 		git_error_set(GIT_ERROR_THREAD, "unable to lock mwindow mutex");
