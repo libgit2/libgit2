@@ -312,6 +312,9 @@ static int update_target(git_refdb *db, transaction_node *node)
 	}
 
 	GIT_ERROR_CHECK_ALLOC(ref);
+	GIT_REFCOUNT_INC(db);
+	ref->db = db;
+
 	update_reflog = node->reflog == NULL;
 
 	if (node->remove) {

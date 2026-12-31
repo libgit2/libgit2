@@ -32,9 +32,35 @@ typedef enum {
 	REFDB_REFTABLE_STACK_WORKTREE,
 } refdb_reftable_stack_t;
 
-typedef struct {
+struct refdb_reftable_stack;
+
+/* A reference that has been locked, this is the payload for `unlock`. */
+typedef struct refdb_reftable_lock {
+	struct refdb_reftable_lock *next;
+	struct refdb_reftable_stack *stack;
+	char *refname;
+
+	/* The queued reflog entries for this reference, if there are any. */
+	uint64_t log_first_index;
+	uint64_t log_entries;
+} refdb_reftable_lock;
+
+typedef struct refdb_reftable_stack {
 	struct reftable_stack *stack;
 	refdb_reftable_stack_t which;
+
+	/*
+	 * Reftables cannot lock a single reference, only the whole stack.
+	 * All references that are locked at the same time share a single
+	 * addition, which holds the lock on the stack. Changes to the locked
+	 * references are queued in the addition, and are written once the
+	 * last one has been unlocked. These are unset when nothing is locked.
+	 */
+	struct reftable_addition *addition;
+	refdb_reftable_lock *locks;
+	size_t locks_held;
+	uint64_t next_update_index;
+	bool lock_failed;
 } refdb_reftable_stack;
 
 typedef struct {
@@ -42,6 +68,11 @@ typedef struct {
 	git_repository *repo;
 	refdb_reftable_stack *stack;
 	refdb_reftable_stack *worktree_stack;
+
+	/* The stacks with locked references, protected by the mutex. */
+	git_mutex lock_mutex;
+	refdb_reftable_stack *locked_stacks[2];
+
 	struct reftable_write_options write_opts;
 } refdb_reftable;
 
@@ -196,14 +227,42 @@ out:
 	return error;
 }
 
+static refdb_reftable_stack_t refdb_reftable_stack_type(refdb_reftable *backend,
+							const char *refname)
+{
+	if (git_repository_is_worktree(backend->repo) &&
+	    git_reference__is_per_worktree_ref(refname))
+		return REFDB_REFTABLE_STACK_WORKTREE;
+
+	return REFDB_REFTABLE_STACK_MAIN;
+}
+
 static int refdb_reftable_stack_for_refname(refdb_reftable_stack **out,
 					    refdb_reftable *backend,
 					    const char *refname)
 {
-	refdb_reftable_stack_t type = REFDB_REFTABLE_STACK_MAIN;
-	if (git_reference__is_per_worktree_ref(refname))
-		type = REFDB_REFTABLE_STACK_WORKTREE;
-	return refdb_reftable_stack_for(out, backend, type);
+	return refdb_reftable_stack_for(out, backend,
+					refdb_reftable_stack_type(backend, refname));
+}
+
+/*
+ * Reserve update indices for a new table, and return the first. Tables that
+ * are queued while references are locked are not visible in the stack yet, so
+ * we need to skip the indices that they use.
+ */
+static uint64_t refdb_reftable_reserve_update_indices(refdb_reftable_stack *stack,
+						      uint64_t count)
+{
+	uint64_t update_index = reftable_stack_next_update_index(stack->stack);
+
+	if (stack->addition) {
+		if (stack->next_update_index > update_index)
+			update_index = stack->next_update_index;
+
+		stack->next_update_index = update_index + count;
+	}
+
+	return update_index;
 }
 
 static int refdb_reftable_reference_from_record(git_reference **out,
@@ -819,6 +878,7 @@ typedef struct {
 	refdb_reftable_stack *stack;
 	const git_reference *ref;
 	int force;
+	int update_reflog;
 	const git_signature *who;
 	const char *message;
 	const git_oid *expected_oid;
@@ -833,7 +893,7 @@ static int refdb_reftable_write_table(struct reftable_writer *writer, void *cb_d
 	struct reftable_ref_record ref_record = { 0 };
 	const char *new_target = NULL;
 	const git_oid *new_id = NULL;
-	int error, write_reflog;
+	int error, write_reflog = 0;
 	uint64_t update_index;
 	size_t logs_nr = 0, i;
 	git_refdb *refdb;
@@ -895,7 +955,7 @@ static int refdb_reftable_write_table(struct reftable_writer *writer, void *cb_d
 		goto out;
 	}
 
-	update_index = reftable_stack_next_update_index(data->stack->stack);
+	update_index = refdb_reftable_reserve_update_indices(data->stack, 1);
 
 	ref_record.refname = (char *) data->ref->name;
 	ref_record.update_index = update_index;
@@ -925,8 +985,9 @@ static int refdb_reftable_write_table(struct reftable_writer *writer, void *cb_d
 		goto out;
 	}
 
-	if ((error = git_repository_refdb__weakptr(&refdb, data->backend->repo)) < 0 ||
-	    (error = git_refdb_should_write_reflog(&write_reflog, refdb, data->ref)) < 0) {
+	if (data->update_reflog &&
+	    ((error = git_repository_refdb__weakptr(&refdb, data->backend->repo)) < 0 ||
+	     (error = git_refdb_should_write_reflog(&write_reflog, refdb, data->ref)) < 0)) {
 		data->error = error;
 		goto out;
 	}
@@ -1011,6 +1072,7 @@ static int refdb_reftable_write(git_refdb_backend *_backend,
 	data.backend = backend;
 	data.ref = ref;
 	data.force = force;
+	data.update_reflog = 1;
 	data.who = who;
 	data.message = message;
 	data.expected_oid = expected_oid;
@@ -1044,7 +1106,9 @@ static int refdb_reftable_updates_for_reflog_delete_or_rename(refdb_reftable_sta
 	struct reftable_log_record old_log = { 0 };
 	struct reftable_iterator iter = { 0 };
 	struct reftable_merged_table *table;
+	const refdb_reftable_lock *lock;
 	size_t updates_nr = 0;
+	uint64_t i;
 	int error;
 
 	if (new_name) {
@@ -1100,6 +1164,28 @@ static int refdb_reftable_updates_for_reflog_delete_or_rename(refdb_reftable_sta
 		}
 	}
 
+	/*
+	 * The reflog may have been written since the reference was locked.
+	 * Those entries are not visible in the stack yet, but they need to be
+	 * deleted, too.
+	 */
+	for (lock = stack->locks; lock; lock = lock->next) {
+		if (!lock->log_entries || git__strcmp(lock->refname, old_name))
+			continue;
+
+		updates = git__reallocarray(updates, updates_nr + (size_t)lock->log_entries, sizeof(*updates));
+		GIT_ERROR_CHECK_ALLOC(updates);
+
+		for (i = 0; i < lock->log_entries; i++) {
+			struct reftable_log_record deletion = { 0 };
+
+			deletion.refname = git__strdup(old_name);
+			deletion.value_type = REFTABLE_LOG_DELETION;
+			deletion.update_index = lock->log_first_index + i;
+			updates[updates_nr++] = deletion;
+		}
+	}
+
 	*out = updates;
 	*out_nr = updates_nr;
 	updates = NULL;
@@ -1135,7 +1221,7 @@ static int refdb_reftable_write_delete_table(struct reftable_writer *writer, voi
 	}
 
 	ref.refname = (char *) data->refname;
-	ref.update_index = reftable_stack_next_update_index(data->stack->stack);
+	ref.update_index = refdb_reftable_reserve_update_indices(data->stack, 1);
 	ref.value_type = REFTABLE_REF_DELETION;
 
 	if ((error = refdb_reftable_updates_for_reflog_delete_or_rename(data->stack, data->refname, NULL,
@@ -1384,6 +1470,7 @@ static void refdb_reftable_free(git_refdb_backend *_backend)
 	refdb_reftable *backend = GIT_CONTAINER_OF(_backend, refdb_reftable, parent);
 	refdb_reftable_stack_free(backend->worktree_stack);
 	refdb_reftable_stack_free(backend->stack);
+	git_mutex_free(&backend->lock_mutex);
 	git__free(backend);
 }
 
@@ -1586,6 +1673,7 @@ out:
 
 typedef struct {
 	refdb_reftable_stack *stack;
+	refdb_reftable_lock *lock;
 	git_reflog *reflog;
 	int error;
 } refdb_reftable_write_reflog_data;
@@ -1619,7 +1707,7 @@ static int refdb_reftable_write_reflog_table(struct reftable_writer *writer, voi
 	 * updates are based on the last index in this table, so they would
 	 * otherwise go backwards.
 	 */
-	first_index = reftable_stack_next_update_index(data->stack->stack);
+	first_index = refdb_reftable_reserve_update_indices(data->stack, max(reflog_entries, 1));
 	last_index = first_index + max(reflog_entries, 1) - 1;
 
 	updates = git__reallocarray(updates, updates_nr + reflog_entries, sizeof(*updates));
@@ -1647,6 +1735,11 @@ static int refdb_reftable_write_reflog_table(struct reftable_writer *writer, voi
 		goto out;
 	}
 
+	if (data->lock) {
+		data->lock->log_first_index = first_index;
+		data->lock->log_entries = reflog_entries;
+	}
+
 out:
 	for (i = 0; i < updates_nr; i++)
 		reftable_log_record_release(&updates[i]);
@@ -1654,14 +1747,54 @@ out:
 	return error;
 }
 
+static refdb_reftable_lock *refdb_reftable_find_lock(refdb_reftable *backend,
+						     const char *refname)
+{
+	refdb_reftable_stack *stack;
+	refdb_reftable_lock *lock;
+
+	stack = backend->locked_stacks[refdb_reftable_stack_type(backend, refname)];
+
+	for (lock = stack ? stack->locks : NULL; lock; lock = lock->next) {
+		if (!git__strcmp(lock->refname, refname))
+			return lock;
+	}
+
+	return NULL;
+}
+
 static int refdb_reftable_reflog_write(git_refdb_backend *_backend, git_reflog *reflog)
 {
 	refdb_reftable *backend = GIT_CONTAINER_OF(_backend, refdb_reftable, parent);
-	refdb_reftable_write_reflog_data data;
+	refdb_reftable_write_reflog_data data = { 0 };
 	int error;
 
 	data.reflog = reflog;
-	data.error = 0;
+
+	if (git_mutex_lock(&backend->lock_mutex) < 0) {
+		git_error_set(GIT_ERROR_OS, "unable to acquire reftable lock mutex");
+		return -1;
+	}
+
+	/*
+	 * When the reference is locked then we hold the lock on the stack
+	 * ourselves. Queue the reflog, it's written on unlock.
+	 */
+	if ((data.lock = refdb_reftable_find_lock(backend, reflog->ref_name)) != NULL) {
+		data.stack = data.lock->stack;
+
+		if ((error = reftable_addition_add(data.stack->addition,
+						   refdb_reftable_write_reflog_table, &data)) < 0) {
+			data.stack->lock_failed = true;
+			error = data.error ? data.error :
+				refdb_reftable_error(error, "failed queueing reflog");
+		}
+
+		git_mutex_unlock(&backend->lock_mutex);
+		return error;
+	}
+
+	git_mutex_unlock(&backend->lock_mutex);
 
 	if ((error = refdb_reftable_stack_for_refname(&data.stack, backend, reflog->ref_name)) < 0)
 		goto out;
@@ -1834,6 +1967,182 @@ out:
 	return error;
 }
 
+static int refdb_reftable_check_lock_available(refdb_reftable_stack *stack,
+					       const char *refname)
+{
+	const refdb_reftable_lock *lock;
+
+	for (lock = stack->locks; lock; lock = lock->next) {
+		size_t len = min(strlen(lock->refname), strlen(refname));
+
+		if (!git__strcmp(lock->refname, refname)) {
+			git_error_set(GIT_ERROR_REFERENCE,
+				      "failed to lock reference '%s': it is already locked", refname);
+			return GIT_ELOCKED;
+		}
+
+		/*
+		 * Queued updates are not visible to the usual checks for
+		 * conflicting names, so refuse to lock names that conflict.
+		 */
+		if (!git__strncmp(lock->refname, refname, len) &&
+		    (lock->refname[len] == '/' || refname[len] == '/')) {
+			git_error_set(GIT_ERROR_REFERENCE,
+				      "failed to lock reference '%s': it conflicts with locked reference '%s'",
+				      refname, lock->refname);
+			return GIT_EDIRECTORY;
+		}
+	}
+
+	return 0;
+}
+
+/* Release the lock on the stack, discarding changes that aren't committed. */
+static void refdb_reftable_release_locked_stack(refdb_reftable *backend,
+						refdb_reftable_stack *stack)
+{
+	refdb_reftable_lock *lock;
+
+	reftable_addition_destroy(stack->addition);
+	stack->addition = NULL;
+
+	while ((lock = stack->locks) != NULL) {
+		stack->locks = lock->next;
+		git__free(lock->refname);
+		git__free(lock);
+	}
+
+	stack->locks_held = 0;
+	stack->next_update_index = 0;
+	stack->lock_failed = false;
+
+	backend->locked_stacks[stack->which] = NULL;
+	refdb_reftable_return_stack(backend, stack);
+}
+
+static int refdb_reftable_lock_ref(void **out,
+				   git_refdb_backend *_backend,
+				   const char *refname)
+{
+	refdb_reftable *backend = GIT_CONTAINER_OF(_backend, refdb_reftable, parent);
+	refdb_reftable_stack_t which = refdb_reftable_stack_type(backend, refname);
+	refdb_reftable_stack *stack;
+	refdb_reftable_lock *lock = NULL;
+	int error = 0;
+
+	if (git_mutex_lock(&backend->lock_mutex) < 0) {
+		git_error_set(GIT_ERROR_OS, "unable to acquire reftable lock mutex");
+		return -1;
+	}
+
+	if ((stack = backend->locked_stacks[which]) != NULL &&
+	    (error = refdb_reftable_check_lock_available(stack, refname)) < 0)
+		goto out;
+
+	if ((lock = git__calloc(1, sizeof(*lock))) == NULL ||
+	    (lock->refname = git__strdup(refname)) == NULL) {
+		error = -1;
+		goto out;
+	}
+
+	if (!stack) {
+		if ((error = refdb_reftable_stack_for(&stack, backend, which)) < 0)
+			goto out;
+
+		if ((error = reftable_stack_addition_new(&stack->addition, stack->stack,
+							 &backend->write_opts)) < 0) {
+			error = refdb_reftable_error(error, "failed locking stack");
+			refdb_reftable_return_stack(backend, stack);
+			goto out;
+		}
+
+		backend->locked_stacks[which] = stack;
+	}
+
+	lock->stack = stack;
+	lock->next = stack->locks;
+	stack->locks = lock;
+	stack->locks_held++;
+
+	*out = lock;
+	lock = NULL;
+
+out:
+	git_mutex_unlock(&backend->lock_mutex);
+	if (lock)
+		git__free(lock->refname);
+	git__free(lock);
+	return error;
+}
+
+static int refdb_reftable_unlock_ref(git_refdb_backend *_backend,
+				     void *payload,
+				     int success,
+				     int update_reflog,
+				     const git_reference *ref,
+				     const git_signature *who,
+				     const char *message)
+{
+	refdb_reftable *backend = GIT_CONTAINER_OF(_backend, refdb_reftable, parent);
+	refdb_reftable_lock *lock = payload;
+	refdb_reftable_stack *stack = lock->stack;
+	refdb_reftable_delete_data delete_data = { 0 };
+	refdb_reftable_write_table_data write_data = { 0 };
+	int error = 0;
+
+	if (git_mutex_lock(&backend->lock_mutex) < 0) {
+		git_error_set(GIT_ERROR_OS, "unable to acquire reftable lock mutex");
+		return -1;
+	}
+
+	if (success && stack->lock_failed) {
+		git_error_set(GIT_ERROR_REFERENCE,
+			      "failed to update reference '%s': an earlier update failed", lock->refname);
+		error = -1;
+	} else if (success == 2) {
+		delete_data.stack = stack;
+		delete_data.refname = lock->refname;
+
+		if ((error = reftable_addition_add(stack->addition, refdb_reftable_write_delete_table,
+						   &delete_data)) < 0)
+			error = delete_data.error ? delete_data.error :
+				refdb_reftable_error(error, "failed queueing reference deletion");
+	} else if (success) {
+		write_data.backend = backend;
+		write_data.stack = stack;
+		write_data.ref = ref;
+		write_data.force = 1;
+		write_data.update_reflog = update_reflog;
+		write_data.who = who;
+		write_data.message = message;
+
+		if ((error = reftable_addition_add(stack->addition, refdb_reftable_write_table,
+						   &write_data)) < 0)
+			error = write_data.error ? write_data.error :
+				refdb_reftable_error(error, "failed queueing reference update");
+	}
+
+	if (error < 0)
+		stack->lock_failed = true;
+
+	/*
+	 * The lock stays in the list until the stack is released, so that a
+	 * reference with queued changes cannot be locked again.
+	 */
+	if (--stack->locks_held == 0) {
+		int commit_error;
+
+		if (!stack->lock_failed &&
+		    (commit_error = reftable_addition_commit(stack->addition)) < 0)
+			error = refdb_reftable_error(commit_error, "failed committing locked references");
+
+		refdb_reftable_release_locked_stack(backend, stack);
+	}
+
+	git_mutex_unlock(&backend->lock_mutex);
+	return error;
+}
+
 int git_refdb_backend_reftable(git_refdb_backend **out,
 			       git_repository *repository)
 {
@@ -1859,6 +2168,12 @@ int git_refdb_backend_reftable(git_refdb_backend **out,
 		goto out;
 	}
 
+	if (git_mutex_init(&backend->lock_mutex) < 0) {
+		git_error_set(GIT_ERROR_OS, "failed to initialize reftable lock mutex");
+		error = -1;
+		goto out;
+	}
+
 	backend->repo = repository;
 	backend->parent.init = refdb_reftable_init;
 	backend->parent.exists = refdb_reftable_exists;
@@ -1875,7 +2190,8 @@ int git_refdb_backend_reftable(git_refdb_backend **out,
 	backend->parent.reflog_rename = refdb_reftable_reflog_rename;
 	backend->parent.reflog_delete = refdb_reftable_reflog_delete;
 	backend->parent.compress = refdb_reftable_compress;
-	/* TODO: transaction API */
+	backend->parent.lock = refdb_reftable_lock_ref;
+	backend->parent.unlock = refdb_reftable_unlock_ref;
 
 	backend->write_opts.lock_timeout_ms = 100;
 

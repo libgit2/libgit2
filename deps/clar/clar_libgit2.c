@@ -243,8 +243,22 @@ git_repository *cl_git_sandbox_init(const char *sandbox)
 
 git_repository *cl_git_sandbox_init_new(const char *sandbox)
 {
-	cl_git_pass(git_repository_init(&_cl_repo, sandbox, false));
+	git_repository_init_options opts = GIT_REPOSITORY_INIT_OPTIONS_INIT;
+	char *ref_format;
+
+	opts.flags = GIT_REPOSITORY_INIT_MKPATH;
+
+	ref_format = cl_getenv("CLAR_REF_FORMAT");
+	if (!ref_format || !strcmp(ref_format, "files"))
+		opts.refdb_type = GIT_REFDB_FILES;
+	else if (!strcmp(ref_format, "reftable"))
+		opts.refdb_type = GIT_REFDB_REFTABLE;
+	else
+		cl_fail("Unexpected ref format");
+	git__free(ref_format);
+
 	_cl_sandbox = sandbox;
+	cl_git_pass(git_repository_init_ext(&_cl_repo, sandbox, &opts));
 
 	return _cl_repo;
 }

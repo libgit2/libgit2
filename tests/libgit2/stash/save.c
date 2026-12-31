@@ -17,7 +17,7 @@ static git_oid stash_tip_oid;
 
 void test_stash_save__initialize(void)
 {
-	cl_git_pass(git_repository_init(&repo, "stash", 0));
+	repo = cl_git_sandbox_init_new("stash");
 	cl_git_pass(git_signature_new(&signature, "nulltoken", "emeric.fermas@gmail.com", 1323847743, 60)); /* Wed Dec 14 08:29:03 2011 +0100 */
 
 	setup_stash(repo, signature);
@@ -28,10 +28,8 @@ void test_stash_save__cleanup(void)
 	git_signature_free(signature);
 	signature = NULL;
 
-	git_repository_free(repo);
+	cl_git_sandbox_cleanup();
 	repo = NULL;
-
-	cl_git_pass(git_futils_rmdir_r("stash", NULL, GIT_RMDIR_REMOVE_FILES));
 	cl_fixture_cleanup("sorry-it-is-a-non-bare-only-party");
 }
 

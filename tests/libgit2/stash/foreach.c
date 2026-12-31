@@ -31,10 +31,8 @@ void test_stash_foreach__cleanup(void)
 	git_signature_free(signature);
 	signature = NULL;
 
-	git_repository_free(repo);
+	cl_git_sandbox_cleanup();
 	repo = NULL;
-
-	cl_git_pass(git_futils_rmdir_r(REPO_NAME, NULL, GIT_RMDIR_REMOVE_FILES));
 }
 
 static int callback_cb(
@@ -59,7 +57,7 @@ void test_stash_foreach__enumerating_a_empty_repository_doesnt_fail(void)
 
 	data.oids = oids;
 
-	cl_git_pass(git_repository_init(&repo, REPO_NAME, 0));
+	repo = cl_git_sandbox_init_new(REPO_NAME);
 
 	cl_git_pass(git_stash_foreach(repo, callback_cb, &data));
 
@@ -80,7 +78,7 @@ void test_stash_foreach__can_enumerate_a_repository(void)
 		"7f89a8b15c878809c5c54d1ff8f8c9674154017b",
 		"493568b7a2681187aaac8a58d3f1eab1527cba84", NULL };
 
-	cl_git_pass(git_repository_init(&repo, REPO_NAME, 0));
+	repo = cl_git_sandbox_init_new(REPO_NAME);
 
 	setup_stash(repo, signature);
 
