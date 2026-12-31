@@ -436,7 +436,24 @@ static int refdb_reftable_log_fill(struct reftable_log_record *out,
 		memcpy(out->value.update.old_hash, old_id->id, GIT_OID_MAX_SIZE);
 	if (new_id)
 		memcpy(out->value.update.new_hash, new_id->id, GIT_OID_MAX_SIZE);
-	out->value.update.message = message ? git__strdup(message) : NULL;
+
+	if (message) {
+		size_t len = strlen(message);
+		char *c;
+
+		while (len && message[len - 1] == '\n')
+			len--;
+
+		out->value.update.message = git__strndup(message, len);
+		GIT_ERROR_CHECK_ALLOC(out->value.update.message);
+
+		/* Reflog messages are a single line. */
+		for (c = out->value.update.message; *c; c++) {
+			if (*c == '\n')
+				*c = ' ';
+		}
+	}
+
 	return 0;
 }
 
