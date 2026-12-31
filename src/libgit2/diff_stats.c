@@ -191,10 +191,14 @@ int git_diff_get_stats(
 
 	deltas = git_diff_num_deltas(diff);
 
-	stats->filestats = git__calloc(deltas, sizeof(diff_file_stats));
-	if (!stats->filestats) {
-		git__free(stats);
-		return -1;
+	/* There's nothing to allocate when the diff is empty */
+	if (deltas) {
+		stats->filestats = git__calloc(deltas, sizeof(diff_file_stats));
+
+		if (!stats->filestats) {
+			git__free(stats);
+			return -1;
+		}
 	}
 
 	stats->diff = diff;
