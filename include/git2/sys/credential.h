@@ -85,6 +85,24 @@ struct git_credential_ssh_custom {
 	void *payload;         /**< Payload passed to prompt_callback */
 };
 
+/**
+ * A FIDO/U2F security key backed ssh key
+ */
+struct git_credential_ssh_sk {
+	git_credential parent; /**< The parent credential */
+	char *username;        /**< The username to authenticate as */
+	char *publickey;       /**< The contents of the public key file */
+	char *privatekey;      /**< The contents of the private key file */
+	char *passphrase;      /**< Passphrase to decrypt the private key */
+
+	/**
+	 * Callback used to sign the data with the authenticator.
+	 */
+	git_credential_ssh_sk_sign_cb sign_callback;
+
+	void *payload;         /**< Payload passed to sign_callback */
+};
+
 /** @} */
 GIT_END_DECL
 
