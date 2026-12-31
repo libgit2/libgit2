@@ -37,11 +37,10 @@ struct git_diff_stats {
 static int digits_for_value(size_t val)
 {
 	int count = 1;
-	size_t placevalue = 10;
 
-	while (val >= placevalue) {
+	while (val >= 10) {
 		++count;
-		placevalue *= 10;
+		val /= 10;
 	}
 
 	return count;
@@ -98,7 +97,8 @@ static int diff_file_stats_full_to_buf(
 
 	if (delta->flags & GIT_DIFF_FLAG_BINARY) {
 		if (git_str_printf(out,
-				"Bin %" PRId64 " -> %" PRId64 " bytes", old_size, new_size) < 0)
+				"%*s %" PRId64 " -> %" PRId64 " bytes",
+				stats->max_digits, "Bin", old_size, new_size) < 0)
 			goto on_error;
 	}
 	else {
@@ -213,6 +213,9 @@ int git_diff_get_stats(
 		 * what will be printed, taking into account renames and common prefixes.
 		 */
 		delta = patch->delta;
+		if (delta->flags & GIT_DIFF_FLAG_BINARY)
+			stats->max_digits = 3; /* width of "Bin" */
+
 		namelen = strlen(delta->new_file.path);
 		if (delta->old_file.path &&
 		    strcmp(delta->old_file.path, delta->new_file.path) != 0) {
@@ -247,7 +250,8 @@ int git_diff_get_stats(
 	stats->files_changed = deltas;
 	stats->insertions = total_insertions;
 	stats->deletions = total_deletions;
-	stats->max_digits = digits_for_value(stats->max_filestat + 1);
+	stats->max_digits = max(stats->max_digits,
+		digits_for_value(stats->max_filestat));
 
 	if (error < 0) {
 		git_diff_stats_free(stats);
