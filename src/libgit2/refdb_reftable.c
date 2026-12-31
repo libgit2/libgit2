@@ -1300,7 +1300,8 @@ static int refdb_reftable_write_rename_table(struct reftable_writer *writer, voi
 		data->error = refdb_reftable_error(error, "failed reading reference to be renamed");
 		goto out;
 	} else if (error > 0) {
-		data->error = GIT_ENOTFOUND;
+		git_error_set(GIT_ERROR_REFERENCE, "reference '%s' not found", data->old_name);
+		data->error = error = GIT_ENOTFOUND;
 		goto out;
 	}
 
@@ -1396,7 +1397,7 @@ static int refdb_reftable_rename(git_reference **out,
 				 const char *message)
 {
 	refdb_reftable *backend = GIT_CONTAINER_OF(_backend, refdb_reftable, parent);
-	refdb_reftable_rename_data data;
+	refdb_reftable_rename_data data = { 0 };
 	int error;
 
 	data.backend = backend;
@@ -1406,7 +1407,6 @@ static int refdb_reftable_rename(git_reference **out,
 	data.who = who;
 	data.message = message;
 	data.out = out;
-	data.error = 0;
 
 	/*
 	 * Are we in a worktree, but the references aren't both per-worktree

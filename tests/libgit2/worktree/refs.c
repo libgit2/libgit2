@@ -257,3 +257,27 @@ void test_worktree_refs__creating_refs_uses_commondir(void)
 	   git_commit_free(commit);
 	   git_str_dispose(&refpath);
 }
+
+void test_worktree_refs__cannot_rename_to_per_worktree_ref(void)
+{
+	git_reference *head, *branch, *renamed, *lookup;
+
+	/* the files backend does not reject this */
+	if (!cl_repo_has_ref_format(fixture.worktree, "reftable"))
+		cl_skip();
+
+	cl_git_pass(git_repository_head(&head, fixture.worktree));
+	cl_git_pass(git_reference_create(&branch, fixture.worktree, "refs/heads/shared",
+		git_reference_target(head), 0, NULL));
+
+	cl_git_fail_with(GIT_EINVALID,
+		git_reference_rename(&renamed, branch, "refs/bisect/shared", 0, NULL));
+	cl_git_fail_with(GIT_EINVALID,
+		git_reflog_rename(fixture.worktree, "refs/heads/shared", "refs/bisect/shared"));
+
+	cl_git_pass(git_reference_lookup(&lookup, fixture.worktree, "refs/heads/shared"));
+
+	git_reference_free(lookup);
+	git_reference_free(branch);
+	git_reference_free(head);
+}

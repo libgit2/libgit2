@@ -384,3 +384,18 @@ void test_refs_rename__propagate_eexists(void)
 
 	git_reference_free(ref);
 }
+
+void test_refs_rename__deleted_reference(void)
+{
+	git_reference *ref, *deleted, *new_ref = NULL;
+
+	cl_git_pass(git_reference_lookup(&ref, g_repo, packed_head_name));
+	cl_git_pass(git_reference_lookup(&deleted, g_repo, packed_head_name));
+	cl_git_pass(git_reference_delete(deleted));
+	git_reference_free(deleted);
+
+	cl_git_fail_with(GIT_ENOTFOUND, git_reference_rename(&new_ref, ref, "refs/heads/renamed", 0, NULL));
+	cl_assert_equal_p(NULL, new_ref);
+
+	git_reference_free(ref);
+}
