@@ -97,6 +97,49 @@ void test_network_remote_rename__renaming_a_remote_notifies_of_non_default_fetch
 	git_strarray_dispose(&problems);
 }
 
+void test_network_remote_rename__renaming_a_remote_with_multiple_fetchrefspecs(void)
+{
+	git_config *config;
+	git_remote *remote;
+	git_strarray problems = {0}, refspecs = {0};
+
+	cl_git_pass(git_repository_config__weakptr(&config, _repo));
+	cl_git_pass(git_config_set_multivar(config, "remote.test.fetch", "^$", "+refs/tags/*:refs/tags/*"));
+
+	cl_git_pass(git_remote_rename(&problems, _repo, _remote_name, "just/renamed"));
+	cl_assert_equal_i(1, problems.count);
+	cl_assert_equal_s("+refs/tags/*:refs/tags/*", problems.strings[0]);
+	git_strarray_dispose(&problems);
+
+	cl_git_pass(git_remote_lookup(&remote, _repo, "just/renamed"));
+	cl_git_pass(git_remote_get_fetch_refspecs(&refspecs, remote));
+	cl_assert_equal_i(2, refspecs.count);
+	cl_assert_equal_s("+refs/heads/*:refs/remotes/just/renamed/*", refspecs.strings[0]);
+	cl_assert_equal_s("+refs/tags/*:refs/tags/*", refspecs.strings[1]);
+
+	git_strarray_dispose(&refspecs);
+	git_remote_free(remote);
+}
+
+void test_network_remote_rename__renaming_a_remote_keeps_escaped_values(void)
+{
+	git_config *config;
+	git_remote *remote;
+	git_strarray problems = {0};
+	const char *url = "C:\\repos\\\"quoted\" repo";
+
+	cl_git_pass(git_repository_config__weakptr(&config, _repo));
+	cl_git_pass(git_config_set_string(config, "remote.test.url", url));
+
+	cl_git_pass(git_remote_rename(&problems, _repo, _remote_name, "just/renamed"));
+	git_strarray_dispose(&problems);
+
+	cl_git_pass(git_remote_lookup(&remote, _repo, "just/renamed"));
+	cl_assert_equal_s(url, git_remote_url(remote));
+
+	git_remote_free(remote);
+}
+
 void test_network_remote_rename__new_name_can_contain_dots(void)
 {
 	git_strarray problems = {0};

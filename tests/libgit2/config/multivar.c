@@ -173,6 +173,25 @@ void test_config_multivar__add_new(void)
 	git_config_free(cfg);
 }
 
+void test_config_multivar__add_escapes_value(void)
+{
+	const char *var = "a.brand.new";
+	const char *value = "C:\\path \"quoted\"\tand\nnewline";
+	git_config *cfg;
+	git_config_entry *entry;
+
+	cl_git_pass(git_config_open_ondisk(&cfg, "config/config11"));
+	cl_git_pass(git_config_set_multivar(cfg, var, "^$", value));
+	git_config_free(cfg);
+
+	cl_git_pass(git_config_open_ondisk(&cfg, "config/config11"));
+	cl_git_pass(git_config_get_entry(&entry, cfg, var));
+	cl_assert_equal_s(value, entry->value);
+
+	git_config_entry_free(entry);
+	git_config_free(cfg);
+}
+
 void test_config_multivar__replace(void)
 {
 	git_config *cfg;
