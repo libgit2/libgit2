@@ -18,9 +18,14 @@ typedef struct {
 
 typedef struct git_grafts git_grafts;
 
+typedef enum {
+	GIT_GRAFTS_FILE_INFO,
+	GIT_GRAFTS_FILE_SHALLOW
+} git_grafts_file_t;
+
 int git_grafts_new(git_grafts **out, git_oid_t oid_type);
-int git_grafts_open(git_grafts **out, const char *path, git_oid_t oid_type);
-int git_grafts_open_or_refresh(git_grafts **out, const char *path, git_oid_t oid_type);
+int git_grafts_open(git_grafts **out, const char *path, git_oid_t oid_type, git_grafts_file_t file_type);
+int git_grafts_open_or_refresh(git_grafts **out, const char *path, git_oid_t oid_type, git_grafts_file_t file_type);
 void git_grafts_free(git_grafts *grafts);
 void git_grafts_clear(git_grafts *grafts);
 
