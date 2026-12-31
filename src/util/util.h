@@ -47,7 +47,7 @@
 #define CONST_STRLEN(x) ((sizeof(x)/sizeof(x[0])) - 1)
 
 #define STRCMP_CASESELECT(IGNORE_CASE, STR1, STR2) \
-	((IGNORE_CASE) ? strcasecmp((STR1), (STR2)) : strcmp((STR1), (STR2)))
+	((IGNORE_CASE) ? git__strcasecmp((STR1), (STR2)) : strcmp((STR1), (STR2)))
 
 #define CASESELECT(IGNORE_CASE, ICASE, CASE) \
 	((IGNORE_CASE) ? (ICASE) : (CASE))

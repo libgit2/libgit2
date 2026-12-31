@@ -523,7 +523,7 @@ bool git_attr_fnmatch__match(
 
 		/* fail match if this is a file with same name as ignored folder */
 		samename = (match->flags & GIT_ATTR_FNMATCH_ICASE) ?
-			!strcasecmp(match->pattern, relpath) :
+			!git__strcasecmp(match->pattern, relpath) :
 			!strcmp(match->pattern, relpath);
 
 		if (samename)

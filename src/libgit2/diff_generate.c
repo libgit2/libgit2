@@ -352,7 +352,7 @@ static int diff_delta_i2w_cmp(const void *a, const void *b)
 static int diff_delta_i2w_casecmp(const void *a, const void *b)
 {
 	const git_diff_delta *da = a, *db = b;
-	int val = strcasecmp(diff_delta__i2w_path(da), diff_delta__i2w_path(db));
+	int val = git__strcasecmp(diff_delta__i2w_path(da), diff_delta__i2w_path(db));
 	return val ? val : ((int)da->status - (int)db->status);
 }
 
@@ -998,7 +998,7 @@ static int iterator_advance(
 			break;
 
 		cmp = (iterator->flags & GIT_ITERATOR_IGNORE_CASE) ?
-			strcasecmp(prev_entry->path, (*entry)->path) :
+			git__strcasecmp(prev_entry->path, (*entry)->path) :
 			strcmp(prev_entry->path, (*entry)->path);
 
 		if (cmp)
