@@ -1824,7 +1824,9 @@ static int refdb_reftable_reflog_write_rename_table(struct reftable_writer *writ
 {
 	refdb_reftable_reflog_rename_data *data = cb_data;
 	struct reftable_log_record *updates = NULL;
-	size_t updates_nr = 0, i;
+	struct reftable_log_record *replaced = NULL;
+	size_t updates_nr = 0, renamed_nr, replaced_nr = 0, i, j;
+	uint64_t update_index;
 	int error;
 
 	if ((error = refdb_reftable_updates_for_reflog_delete_or_rename(data->stack, data->old_name,
@@ -1833,7 +1835,48 @@ static int refdb_reftable_reflog_write_rename_table(struct reftable_writer *writ
 		goto out;
 	}
 
-	if ((error = reftable_writer_set_limits(writer, updates[0].update_index, updates[0].update_index)) < 0 ||
+	if (!updates_nr) {
+		git_error_set(GIT_ERROR_REFERENCE, "reflog for '%s' not found", data->old_name);
+		data->error = error = GIT_ENOTFOUND;
+		goto out;
+	}
+
+	/* The reflog already has the desired name. */
+	if (!git__strcmp(data->old_name, data->new_name))
+		goto out;
+
+	/* An existing reflog with the new name is replaced. */
+	if ((error = refdb_reftable_updates_for_reflog_delete_or_rename(data->stack, data->new_name, NULL,
+									&replaced, &replaced_nr)) < 0) {
+		data->error = error;
+		goto out;
+	}
+
+	renamed_nr = updates_nr;
+	updates = git__reallocarray(updates, updates_nr + replaced_nr, sizeof(*updates));
+	GIT_ERROR_CHECK_ALLOC(updates);
+
+	/*
+	 * Renamed entries keep their update index. When both reflogs have an
+	 * entry with the same index then the renamed entry overwrites the
+	 * existing one, and we must not delete it. The renamed entries follow
+	 * the deletion of the old entry, and both reflogs are sorted by
+	 * descending index.
+	 */
+	for (i = 0, j = 1; i < replaced_nr; i++) {
+		while (j < renamed_nr && updates[j].update_index > replaced[i].update_index)
+			j += 2;
+
+		if (j < renamed_nr && updates[j].update_index == replaced[i].update_index)
+			continue;
+
+		updates[updates_nr++] = replaced[i];
+		memset(&replaced[i], 0, sizeof(replaced[i]));
+	}
+
+	update_index = refdb_reftable_reserve_update_indices(data->stack, 1);
+
+	if ((error = reftable_writer_set_limits(writer, update_index, update_index)) < 0 ||
 	    (error = reftable_writer_add_logs(writer, updates, updates_nr)) < 0) {
 		data->error = refdb_reftable_error(error, "writing rename log records");
 		goto out;
@@ -1843,13 +1886,16 @@ out:
 	for (i = 0; i < updates_nr; i++)
 		reftable_log_record_release(&updates[i]);
 	git__free(updates);
+	for (i = 0; i < replaced_nr; i++)
+		reftable_log_record_release(&replaced[i]);
+	git__free(replaced);
 	return error;
 }
 
 static int refdb_reftable_reflog_rename(git_refdb_backend *_backend, const char *old_name, const char *new_name)
 {
 	refdb_reftable *backend = GIT_CONTAINER_OF(_backend, refdb_reftable, parent);
-	refdb_reftable_reflog_rename_data data;
+	refdb_reftable_reflog_rename_data data = { 0 };
 	int error;
 
 	/* We do not (yet?) support renames across different worktree stacks. */
@@ -1861,7 +1907,6 @@ static int refdb_reftable_reflog_rename(git_refdb_backend *_backend, const char 
 
 	data.old_name = old_name;
 	data.new_name = new_name;
-	data.error = 0;
 
 	if ((error = refdb_reftable_stack_for_refname(&data.stack, backend, old_name)) < 0)
 		goto out;
