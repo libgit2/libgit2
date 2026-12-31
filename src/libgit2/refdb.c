@@ -359,6 +359,13 @@ int git_refdb_should_write_reflog(int *out, git_refdb *db, const git_reference *
 	return 0;
 }
 
+bool git_refdb_should_log_symbolic(const git_reference *ref)
+{
+	return !strcmp(ref->name, GIT_HEAD_REF) ||
+		(git_reference_is_remote(ref) &&
+		 !git__suffixcmp(ref->name + strlen(GIT_REFS_REMOTES_DIR), "/" GIT_HEAD_REF));
+}
+
 int git_refdb_should_write_head_reflog(int *out, git_refdb *db, const git_reference *ref)
 {
 	git_reference *head = NULL, *resolved = NULL;

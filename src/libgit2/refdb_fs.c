@@ -2384,13 +2384,8 @@ static int reflog_append(
 
 	is_symbolic = ref->type == GIT_REFERENCE_SYMBOLIC;
 
-	/* "normal" symbolic updates do not write */
-	if (is_symbolic &&
-	    strcmp(ref->name, GIT_HEAD_REF) &&
-	    !(old && new))
+	if (is_symbolic && !(old && new) && !git_refdb_should_log_symbolic(ref))
 		return 0;
-
-	/* From here on is_symbolic also means that it's HEAD */
 
 	git_oid_clear(&old_id, backend->oid_type);
 	git_oid_clear(&new_id, backend->oid_type);
@@ -2412,7 +2407,7 @@ static int reflog_append(
 			error = git_reference_name_to_id(&new_id, repo, git_reference_symbolic_target(ref));
 			if (error < 0 && error != GIT_ENOTFOUND)
 				return error;
-			/* detaching HEAD does not create an entry */
+			/* An unborn target does not create a reflog entry. */
 			if (error == GIT_ENOTFOUND)
 				return 0;
 

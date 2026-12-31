@@ -3074,7 +3074,7 @@ int git_remote_set_head(git_remote *remote, const char *branch)
 		goto done;
 	}
 
-	error = git_remote__set_head(remote, target.ptr, NULL);
+	error = git_remote__set_head(remote, target.ptr, "remote set-head");
 
 done:
 	git_str_dispose(&target);

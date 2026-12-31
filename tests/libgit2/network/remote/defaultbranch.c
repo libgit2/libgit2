@@ -7,8 +7,13 @@ static git_repository *g_repo_a, *g_repo_b;
 
 void test_network_remote_defaultbranch__initialize(void)
 {
+	git_repository_init_options opts = GIT_REPOSITORY_INIT_OPTIONS_INIT;
+
 	g_repo_a = cl_git_sandbox_init("testrepo.git");
-	cl_git_pass(git_repository_init(&g_repo_b, "repo-b.git", true));
+	opts.flags = GIT_REPOSITORY_INIT_MKPATH | GIT_REPOSITORY_INIT_BARE;
+	if (cl_repo_has_ref_format(g_repo_a, "reftable"))
+		opts.refdb_type = GIT_REFDB_REFTABLE;
+	cl_git_pass(git_repository_init_ext(&g_repo_b, "repo-b.git", &opts));
 	cl_git_pass(git_remote_create(&g_remote, g_repo_b, "origin", git_repository_path(g_repo_a)));
 }
 
@@ -44,6 +49,37 @@ void test_network_remote_defaultbranch__set_head_after_fetch(void)
 	cl_git_pass(git_remote_set_head(g_remote, NULL));
 	assert_remote_head("refs/remotes/origin/HEAD", "refs/remotes/origin/not-good");
 	cl_assert(git_repository_head_unborn(g_repo_b));
+	cl_assert_equal_i(0, git_reference_has_log(g_repo_b, "refs/remotes/origin/HEAD"));
+}
+
+void test_network_remote_defaultbranch__set_head_writes_reflog(void)
+{
+	git_reflog *log;
+	const git_reflog_entry *entry;
+	git_oid master, br2;
+
+	cl_repo_set_bool(g_repo_b, "core.logallrefupdates", true);
+	cl_git_pass(git_remote_fetch(g_remote, NULL, NULL, NULL));
+	cl_git_pass(git_reference_name_to_id(&master, g_repo_b, "refs/remotes/origin/master"));
+	cl_git_pass(git_reference_name_to_id(&br2, g_repo_b, "refs/remotes/origin/br2"));
+
+	cl_git_pass(git_remote_set_head(g_remote, NULL));
+	cl_git_pass(git_remote_set_head(g_remote, "br2"));
+	cl_git_fail_with(GIT_ENOTFOUND, git_remote_set_head(g_remote, "missing"));
+
+	cl_git_pass(git_reflog_read(&log, g_repo_b, "refs/remotes/origin/HEAD"));
+	cl_assert_equal_i(2, git_reflog_entrycount(log));
+
+	entry = git_reflog_entry_byindex(log, 1);
+	cl_assert_equal_s("remote set-head", git_reflog_entry_message(entry));
+	cl_assert(git_oid_is_zero(git_reflog_entry_id_old(entry)));
+	cl_assert_equal_oid(&master, git_reflog_entry_id_new(entry));
+
+	entry = git_reflog_entry_byindex(log, 0);
+	cl_assert_equal_s("remote set-head", git_reflog_entry_message(entry));
+	cl_assert_equal_oid(&master, git_reflog_entry_id_old(entry));
+	cl_assert_equal_oid(&br2, git_reflog_entry_id_new(entry));
+	git_reflog_free(log);
 }
 
 void test_network_remote_defaultbranch__set_head_offline(void)

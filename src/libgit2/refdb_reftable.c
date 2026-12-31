@@ -935,11 +935,7 @@ static int refdb_reftable_write_table(struct reftable_writer *writer, void *cb_d
 				goto out;
 			}
 
-			/* Detaching HEAD does not create an entry. */
-			if (!strcmp(data->ref->name, GIT_HEAD_REF) && error == GIT_ENOTFOUND)
-				write_reflog = 0;
-			/* Symbolic refs other than HEAD do not create an entry, either. */
-			else if (strcmp(data->ref->name, GIT_HEAD_REF))
+			if (error == GIT_ENOTFOUND || !git_refdb_should_log_symbolic(data->ref))
 				write_reflog = 0;
 		} else {
 			git_oid_cpy(&new_id, git_reference_target(data->ref));
