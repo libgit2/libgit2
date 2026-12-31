@@ -61,6 +61,88 @@ void test_diff_stats__stat(void)
 	git_buf_dispose(&buf);
 }
 
+static void add_scaled_stat_file(
+	git_treebuilder *builder,
+	const char *path,
+	const char *line,
+	size_t count)
+{
+	git_str contents = GIT_STR_INIT;
+	git_oid id;
+	size_t i;
+
+	if (!count)
+		return;
+
+	for (i = 0; i < count; i++)
+		cl_git_pass(git_str_puts(&contents, line));
+
+	cl_git_pass(git_blob_create_from_buffer(&id, _repo,
+		contents.ptr, contents.size));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, path, &id,
+		GIT_FILEMODE_BLOB));
+	git_str_dispose(&contents);
+}
+
+void test_diff_stats__scaled_graphs(void)
+{
+	static const struct {
+		const char *path;
+		size_t added, deleted;
+	} files[] = {
+		{ "added", 20, 0 },
+		{ "deleted", 0, 20 },
+		{ "mixed", 1, 19 },
+		{ "tiny-add", 1, 0 },
+		{ "tiny-del", 0, 1 },
+		{ "tiny-mix", 1, 1 }
+	};
+	const char *expected =
+		" added    | 20 +++++++\n"
+		" deleted  | 20 -------\n"
+		" mixed    | 20 +------\n"
+		" tiny-add |  1 +\n"
+		" tiny-del |  1 -\n"
+		" tiny-mix |  2 +-\n"
+		" 6 files changed, 23 insertions(+), 41 deletions(-)\n";
+	git_treebuilder *old_builder, *new_builder;
+	git_tree *old_tree, *new_tree;
+	git_oid old_id, new_id;
+	git_diff *diff;
+	git_buf buf = GIT_BUF_INIT;
+	size_t i;
+
+	cl_git_pass(git_treebuilder_new(&old_builder, _repo, NULL));
+	cl_git_pass(git_treebuilder_new(&new_builder, _repo, NULL));
+
+	for (i = 0; i < ARRAY_SIZE(files); i++) {
+		add_scaled_stat_file(old_builder, files[i].path,
+			"old\n", files[i].deleted);
+		add_scaled_stat_file(new_builder, files[i].path,
+			"new\n", files[i].added);
+	}
+
+	cl_git_pass(git_treebuilder_write(&old_id, old_builder));
+	cl_git_pass(git_treebuilder_write(&new_id, new_builder));
+	git_treebuilder_free(old_builder);
+	git_treebuilder_free(new_builder);
+
+	cl_git_pass(git_tree_lookup(&old_tree, _repo, &old_id));
+	cl_git_pass(git_tree_lookup(&new_tree, _repo, &new_id));
+	cl_git_pass(git_diff_tree_to_tree(&diff, _repo,
+		old_tree, new_tree, NULL));
+	cl_git_pass(git_diff_get_stats(&_stats, diff));
+	git_diff_free(diff);
+	git_tree_free(old_tree);
+	git_tree_free(new_tree);
+
+	/* Eight columns for the path, two for the count and seven for
+	 * the scaled graph, plus five columns of separators and spaces. */
+	cl_git_pass(git_diff_stats_to_buf(&buf, _stats, GIT_DIFF_STATS_FULL, 22));
+	cl_assert_equal_s(expected, buf.ptr);
+	git_buf_dispose(&buf);
+}
+
 void test_diff_stats__multiple_hunks(void)
 {
 	git_buf buf = GIT_BUF_INIT;
