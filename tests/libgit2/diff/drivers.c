@@ -140,6 +140,53 @@ void test_diff_drivers__patterns(void)
 	git_tree_free(one);
 }
 
+static void assert_patch_binary(git_diff *diff, size_t idx, bool binary)
+{
+	git_patch *patch;
+
+	cl_git_pass(git_patch_from_diff(&patch, diff, idx));
+	cl_assert_equal_i(binary, !!(git_patch_get_delta(patch)->flags & GIT_DIFF_FLAG_BINARY));
+	cl_assert_equal_sz(binary ? 0 : 1, git_patch_num_hunks(patch));
+	git_patch_free(patch);
+}
+
+void test_diff_drivers__attributes_only_apply_to_regular_files(void)
+{
+	git_treebuilder *builder;
+	git_tree *tree;
+	git_diff *diff;
+	git_oid blob, binary_blob, submodule, tree_id;
+	int reverse;
+
+	g_repo = cl_git_sandbox_init("empty_standard_repo");
+	cl_git_rewritefile("empty_standard_repo/.gitattributes", "* -diff\nbinlink diff\n");
+	cl_git_pass(git_blob_create_from_buffer(&blob, g_repo, "target", 6));
+	cl_git_pass(git_blob_create_from_buffer(&binary_blob, g_repo, "a\0b", 3));
+	cl_git_pass(git_oid_from_string(&submodule,
+		"1111111111111111111111111111111111111111", GIT_OID_SHA1));
+	cl_git_pass(git_treebuilder_new(&builder, g_repo, NULL));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, "binlink", &binary_blob, GIT_FILEMODE_LINK));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, "file", &blob, GIT_FILEMODE_BLOB));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, "link", &blob, GIT_FILEMODE_LINK));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, "submodule", &submodule, GIT_FILEMODE_COMMIT));
+	cl_git_pass(git_treebuilder_write(&tree_id, builder));
+	cl_git_pass(git_tree_lookup(&tree, g_repo, &tree_id));
+
+	for (reverse = 0; reverse <= 1; reverse++) {
+		cl_git_pass(git_diff_tree_to_tree(&diff, g_repo,
+			reverse ? tree : NULL, reverse ? NULL : tree, NULL));
+		cl_assert_equal_sz(4, git_diff_num_deltas(diff));
+		assert_patch_binary(diff, 0, true);  /* binlink */
+		assert_patch_binary(diff, 1, true);  /* file */
+		assert_patch_binary(diff, 2, false); /* link */
+		assert_patch_binary(diff, 3, false); /* submodule */
+		git_diff_free(diff);
+	}
+
+	git_tree_free(tree);
+	git_treebuilder_free(builder);
+}
+
 void test_diff_drivers__long_lines(void)
 {
 	const char *base = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed non nisi ligula. Ut viverra enim sed lobortis suscipit.\nPhasellus eget erat odio. Praesent at est iaculis, ultricies augue vel, dignissim risus. Suspendisse at nisi quis turpis fringilla rutrum id sit amet nulla.\nNam eget dolor fermentum, aliquet nisl at, convallis tellus. Pellentesque rhoncus erat enim, id porttitor elit euismod quis.\nMauris sollicitudin magna odio, non egestas libero vehicula ut. Etiam et quam velit. Fusce eget libero rhoncus, ultricies felis sit amet, egestas purus.\nAliquam in semper tellus. Pellentesque adipiscing rutrum velit, quis malesuada lacus consequat eget.\n";
