@@ -485,6 +485,12 @@ static long diff_context_find(
 
 	if (out_size > (long)ctxt->line.size)
 		out_size = (long)ctxt->line.size;
+
+	/* Clipping the context to the caller's buffer can expose whitespace
+	 * that was not trailing in the original match. */
+	while (out_size > 0 && git__isspace(ctxt->line.ptr[out_size - 1]))
+		out_size--;
+
 	memcpy(out, ctxt->line.ptr, (size_t)out_size);
 
 	return out_size;

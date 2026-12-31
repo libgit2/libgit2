@@ -277,3 +277,53 @@ void test_diff_drivers__invalid_pattern(void)
 	git_patch_free(patch);
 	git_diff_free(diff);
 }
+
+static void assert_clipped_context(const char *path)
+{
+	git_str label = GIT_STR_INIT, old = GIT_STR_INIT, new = GIT_STR_INIT;
+	git_str expected = GIT_STR_INIT;
+	git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
+	git_oid oid;
+	git_blob *blob;
+	git_patch *patch;
+	const git_diff_hunk *hunk;
+
+	cl_git_pass(git_str_puts(&label, "function "));
+	cl_git_pass(git_str_putcn(&label, 'a', 70));
+	cl_git_pass(git_str_printf(&old, "%s suffix\n  unchanged\n  old\n", label.ptr));
+	cl_git_pass(git_str_printf(&new, "%s suffix\n  unchanged\n  new\n", label.ptr));
+	cl_git_pass(git_str_printf(&expected, "@@ -3 +3 @@ %s\n", label.ptr));
+
+	cl_git_pass(git_blob_create_from_buffer(&oid, g_repo, old.ptr, old.size));
+	cl_git_pass(git_blob_lookup(&blob, g_repo, &oid));
+	opts.context_lines = 0;
+	cl_git_pass(git_patch_from_blob_and_buffer(&patch, blob, path, new.ptr, new.size, path, &opts));
+	cl_assert_equal_sz(1, git_patch_num_hunks(patch));
+	cl_git_pass(git_patch_get_hunk(&hunk, NULL, patch, 0));
+	cl_assert_equal_s(expected.ptr, hunk->header);
+	cl_assert_equal_sz(expected.size, hunk->header_len);
+
+	git_patch_free(patch);
+	git_blob_free(blob);
+	git_str_dispose(&label);
+	git_str_dispose(&old);
+	git_str_dispose(&new);
+	git_str_dispose(&expected);
+}
+
+void test_diff_drivers__clipped_context_default(void)
+{
+	g_repo = cl_git_sandbox_init("userdiff");
+	assert_clipped_context("plain.context");
+}
+
+void test_diff_drivers__clipped_context_pattern(void)
+{
+	git_config *cfg;
+
+	g_repo = cl_git_sandbox_init("userdiff");
+	cl_git_mkfile("userdiff/.gitattributes", "*.clip diff=clip\n");
+	cl_git_pass(git_repository_config__weakptr(&cfg, g_repo));
+	cl_git_pass(git_config_set_string(cfg, "diff.clip.xfuncname", "^function .*$"));
+	assert_clipped_context("pattern.clip");
+}
