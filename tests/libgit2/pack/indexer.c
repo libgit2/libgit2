@@ -92,6 +92,36 @@ unsigned char incomplete_pack[] = {
 };
 unsigned int incomplete_pack_len = 115;
 
+/*
+ * Packfile with two objects: a blob, and a REF_DELTA against that blob
+ * whose result is the same blob again.
+ */
+static const unsigned char duplicate_delta_pack[] = {
+  0x50, 0x41, 0x43, 0x4b, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02,
+  0x36, 0x78, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0xe7, 0x02, 0x00, 0x08,
+  0x4b, 0x02, 0x1f, 0x74, 0xce, 0x01, 0x36, 0x25, 0x03, 0x0b, 0xa8, 0xdb,
+  0xa9, 0x06, 0xf7, 0x56, 0x96, 0x7f, 0x9e, 0x9c, 0xa3, 0x94, 0x46, 0x4a,
+  0x78, 0x9c, 0x63, 0x63, 0x9b, 0xc0, 0x06, 0x00, 0x01, 0x54, 0x00, 0xa3,
+  0x9d, 0x0a, 0x6e, 0x14, 0x39, 0xc5, 0x6a, 0xe4, 0x26, 0x6e, 0x76, 0x0e,
+  0xf9, 0x2f, 0x46, 0x7a, 0xb4, 0x1c, 0xe0, 0x06
+};
+static const unsigned int duplicate_delta_pack_len = 80;
+
+/*
+ * Packfile with two objects: the empty tree, and a REF_DELTA against it
+ * whose result is not a valid tree.
+ */
+static const unsigned char invalid_delta_pack[] = {
+  0x50, 0x41, 0x43, 0x4b, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02,
+  0x20, 0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01, 0x74, 0x4b, 0x82,
+  0x5d, 0xc6, 0x42, 0xcb, 0x6e, 0xb9, 0xa0, 0x60, 0xe5, 0x4b, 0xf8, 0xd6,
+  0x92, 0x88, 0xfb, 0xee, 0x49, 0x04, 0x78, 0x9c, 0x63, 0x60, 0x64, 0xac,
+  0x00, 0x00, 0x00, 0x81, 0x00, 0x7b, 0x5a, 0x92, 0x65, 0x84, 0x74, 0xef,
+  0xc7, 0xa2, 0x19, 0x10, 0xed, 0xb4, 0x78, 0xd5, 0xf4, 0xa0, 0x13, 0x8f,
+  0x20, 0x38
+};
+static const unsigned int invalid_delta_pack_len = 74;
+
 static const unsigned char base_obj[] = { 07, 076 };
 static const unsigned int base_obj_len = 2;
 
@@ -243,6 +273,58 @@ void test_pack_indexer__corrupt_length(void)
 
 	cl_assert(git_error_last() != NULL);
 	cl_assert_equal_i(git_error_last()->klass, GIT_ERROR_ZLIB);
+
+	git_indexer_free(idx);
+	git_odb_free(odb);
+	git_repository_free(repo);
+}
+
+void test_pack_indexer__duplicate_delta_result(void)
+{
+	git_indexer *idx = NULL;
+	git_indexer_progress stats = { 0 };
+	git_repository *repo;
+	git_odb *odb;
+	git_indexer_options opts = GIT_INDEXER_OPTIONS_INIT;
+
+	cl_git_pass(git_repository_init(&repo, "duplicate.git", true));
+	cl_git_pass(git_repository_odb(&odb, repo));
+
+	opts.odb = odb;
+	cl_git_pass(git_indexer_new(&idx, ".", &opts));
+
+	cl_git_pass(git_indexer_append(
+		idx, duplicate_delta_pack, duplicate_delta_pack_len, &stats));
+	cl_git_fail(git_indexer_commit(idx, &stats));
+
+	cl_assert(git_error_last() != NULL);
+	cl_assert_equal_i(git_error_last()->klass, GIT_ERROR_INDEXER);
+	cl_assert_equal_s("duplicate object ce013625030ba8dba906f756967f9e9ca394464a found in pack",
+		git_error_last()->message);
+
+	git_indexer_free(idx);
+	git_odb_free(odb);
+	git_repository_free(repo);
+}
+
+void test_pack_indexer__invalid_delta_result_with_connectivity_checks(void)
+{
+	git_indexer *idx = NULL;
+	git_indexer_progress stats = { 0 };
+	git_repository *repo;
+	git_odb *odb;
+	git_indexer_options opts = GIT_INDEXER_OPTIONS_INIT;
+
+	cl_git_pass(git_repository_init(&repo, "invalid.git", true));
+	cl_git_pass(git_repository_odb(&odb, repo));
+
+	opts.odb = odb;
+	opts.verify = 1;
+	cl_git_pass(git_indexer_new(&idx, ".", &opts));
+
+	cl_git_pass(git_indexer_append(
+		idx, invalid_delta_pack, invalid_delta_pack_len, &stats));
+	cl_git_fail(git_indexer_commit(idx, &stats));
 
 	git_indexer_free(idx);
 	git_odb_free(odb);
