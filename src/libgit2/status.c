@@ -368,6 +368,13 @@ size_t git_status_list_entrycount(git_status_list *status)
 	return git_status_entrycount(status);
 }
 
+const git_status_entry *git_status_list_byindex(
+	git_status_list *status,
+	size_t i)
+{
+	return git_status_byindex(status, i);
+}
+
 void git_status_list_free(git_status_list *status)
 {
 	git_status_free(status);

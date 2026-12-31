@@ -130,3 +130,52 @@ void test_status_deprecated__options_are_unchanged(void)
 	git_str_dispose(&before);
 	git_str_dispose(&after);
 }
+
+void test_status_deprecated__no_refresh_flag_does_not_update_index(void)
+{
+	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
+	git_status *status;
+	git_str before = GIT_STR_INIT, after = GIT_STR_INIT;
+
+	opts.flags = GIT_STATUS_DEPRECATED_DEFAULTS |
+	             GIT_STATUS_OPT_NO_REFRESH;
+
+	cl_git_pass(git_futils_readbuffer(&before, "status/.git/index"));
+	cl_git_pass(git_status__list_new(&status, g_repo, &opts));
+	cl_assert_equal_sz(5, oid_calculations(status));
+	git_status_free(status);
+	cl_git_pass(git_futils_readbuffer(&after, "status/.git/index"));
+
+	cl_assert(git_str_cmp(&before, &after) == 0);
+
+	git_str_dispose(&before);
+	git_str_dispose(&after);
+}
+
+void test_status_deprecated__list_functions(void)
+{
+#ifdef GIT_TEST_DEPRECATED_API
+	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
+	git_status_list *list;
+	const git_status_entry *entry;
+	size_t i, count;
+
+	opts.flags = GIT_STATUS_OPT_DEFAULTS;
+
+	cl_git_pass(git_status_list_new(&list, g_repo, &opts));
+
+	count = git_status_list_entrycount(list);
+	cl_assert(count > 0);
+
+	for (i = 0; i < count; i++) {
+		cl_assert((entry = git_status_list_byindex(list, i)) != NULL);
+		cl_assert_equal_p(git_status_byindex(list, i), entry);
+	}
+
+	cl_assert_equal_p(NULL, git_status_list_byindex(list, count));
+
+	git_status_list_free(list);
+#else
+	cl_skip();
+#endif
+}
