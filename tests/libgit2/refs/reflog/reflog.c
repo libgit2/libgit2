@@ -586,3 +586,43 @@ void test_refs_reflog_reflog__rewrite_keeps_order_of_other_logs(void)
 	git_reflog_free(reflog);
 	git_reference_free(old);
 }
+
+void test_refs_reflog_reflog__delete(void)
+{
+	const char *name = "refs/heads/new";
+	git_reference *ref;
+	git_reflog *reflog;
+	git_oid first, second;
+
+	git_oid_from_string(&first, current_master_tip, GIT_OID_SHA1);
+	git_oid_from_string(&second, "be3563ae3f795b2b4353bcce3a527ad0a4f7f644", GIT_OID_SHA1);
+
+	cl_git_pass(git_reference_create(&ref, g_repo, name, &first, 0, "one"));
+	git_reference_free(ref);
+	cl_git_pass(git_reference_create(&ref, g_repo, name, &second, 1, "two"));
+	git_reference_free(ref);
+	cl_assert_equal_i(1, git_reference_has_log(g_repo, name));
+
+	cl_git_pass(git_reflog_delete(g_repo, name));
+	cl_assert_equal_i(0, git_reference_has_log(g_repo, name));
+
+	/* the reference and other reflogs are unaffected */
+	cl_git_pass(git_reference_lookup(&ref, g_repo, name));
+	cl_assert_equal_oid(&second, git_reference_target(ref));
+	git_reference_free(ref);
+	cl_assert_equal_i(1, git_reference_has_log(g_repo, "HEAD"));
+
+	/* the reflog starts over with the next update */
+	cl_git_pass(git_reference_create(&ref, g_repo, name, &first, 1, "three"));
+	git_reference_free(ref);
+	cl_git_pass(git_reflog_read(&reflog, g_repo, name));
+	cl_assert_equal_sz(1, git_reflog_entrycount(reflog));
+	cl_assert_equal_s("three", git_reflog_entry_message(git_reflog_entry_byindex(reflog, 0)));
+	git_reflog_free(reflog);
+}
+
+void test_refs_reflog_reflog__delete_nonexistent(void)
+{
+	cl_assert_equal_i(0, git_reference_has_log(g_repo, "refs/heads/nonexistent"));
+	cl_git_pass(git_reflog_delete(g_repo, "refs/heads/nonexistent"));
+}
