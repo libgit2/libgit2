@@ -397,3 +397,33 @@ void test_diff_stats__new_file(void)
 	git_buf_dispose(&buf);
 	git_diff_free(diff);
 }
+
+void test_diff_stats__empty(void)
+{
+	git_oid id;
+	git_commit *commit;
+	git_tree *tree;
+	git_diff *diff;
+	git_buf buf = GIT_BUF_INIT;
+
+	cl_git_pass(git_oid_from_string(&id,
+		"9264b96c6d104d0e07ae33d3007b6a48246c6f92", GIT_OID_SHA1));
+	cl_git_pass(git_commit_lookup(&commit, _repo, &id));
+	cl_git_pass(git_commit_tree(&tree, commit));
+
+	cl_git_pass(git_diff_tree_to_tree(&diff, _repo, tree, tree, NULL));
+	cl_git_pass(git_diff_get_stats(&_stats, diff));
+
+	cl_assert_equal_sz(0, git_diff_stats_files_changed(_stats));
+	cl_assert_equal_sz(0, git_diff_stats_insertions(_stats));
+	cl_assert_equal_sz(0, git_diff_stats_deletions(_stats));
+
+	cl_git_pass(git_diff_stats_to_buf(&buf, _stats,
+		GIT_DIFF_STATS_FULL | GIT_DIFF_STATS_INCLUDE_SUMMARY, 0));
+	cl_assert_equal_s(" 0 files changed, 0 insertions(+), 0 deletions(-)\n", buf.ptr);
+
+	git_buf_dispose(&buf);
+	git_diff_free(diff);
+	git_tree_free(tree);
+	git_commit_free(commit);
+}
