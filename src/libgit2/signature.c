@@ -348,7 +348,9 @@ int git_signature__parse(git_signature *sig, const char **buffer_out,
 
 	email_start += 1;
 	sig->name = extract_trimmed(buffer, email_start - buffer - 1);
+	GIT_ERROR_CHECK_ALLOC(sig->name);
 	sig->email = extract_trimmed(email_start, email_end - email_start);
+	GIT_ERROR_CHECK_ALLOC(sig->email);
 
 	/* Do we even have a time at the end of the signature? */
 	if (email_end + 2 < buffer_end) {

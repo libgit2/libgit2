@@ -803,7 +803,7 @@ static int normalize_checkout_options_for_apply(
 			checkout_opts->our_label = rebase->onto_name;
 
 		if (!checkout_opts->their_label) {
-			if ((error = git_commit__utf8_summary(their_label, current_commit)) < 0)
+			if ((error = git_commit__message_summary(their_label, git_commit_message(current_commit))) < 0)
 				return error;
 
 			checkout_opts->their_label = git_str_cstr(their_label);

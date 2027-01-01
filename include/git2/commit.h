@@ -90,14 +90,21 @@ GIT_EXTERN(const git_oid *) git_commit_id(const git_commit *commit);
 GIT_EXTERN(git_repository *) git_commit_owner(const git_commit *commit);
 
 /**
- * Get the encoding for the message of a commit,
- * as a string representing a standard encoding name.
+ * Get the encoding of the commit's message, author and committer, as a
+ * string representing a standard encoding name.
  *
- * The encoding may be NULL if the `encoding` header
- * in the commit is missing; in that case UTF-8 is assumed.
+ * Commits are converted to UTF-8 when they're loaded, so this is usually
+ * NULL. When a commit cannot be converted, because its encoding is unknown
+ * or its text is not valid, then this is the encoding that is named in the
+ * commit, and the text is as it was written.
+ *
+ * This does not describe `git_commit_message_raw` or
+ * `git_commit_raw_header`; those are never converted. To get the encoding
+ * that the commit was written in, use `git_commit_header_field` with the
+ * `encoding` field.
  *
  * @param commit a previously loaded commit.
- * @return NULL, or the encoding
+ * @return NULL for UTF-8, or the encoding
  */
 GIT_EXTERN(const char *) git_commit_message_encoding(const git_commit *commit);
 
@@ -107,13 +114,19 @@ GIT_EXTERN(const char *) git_commit_message_encoding(const git_commit *commit);
  * The returned message will be slightly prettified by removing any
  * potential leading newlines.
  *
+ * The message is converted to UTF-8 from the encoding that is named in the
+ * commit; if it cannot be converted, it is returned as it was written, and
+ * `git_commit_message_encoding` is its encoding. A commit that does not
+ * name its encoding should be UTF-8, but this is not verified.
+ *
  * @param commit a previously loaded commit.
  * @return the message of a commit
  */
 GIT_EXTERN(const char *) git_commit_message(const git_commit *commit);
 
 /**
- * Get the full raw message of a commit.
+ * Get the full raw message of a commit, as it was written. This is not
+ * converted to UTF-8.
  *
  * @param commit a previously loaded commit.
  * @return the raw message of a commit
@@ -161,7 +174,8 @@ GIT_EXTERN(git_time_t) git_commit_time(const git_commit *commit);
 GIT_EXTERN(int) git_commit_time_offset(const git_commit *commit);
 
 /**
- * Get the committer of a commit.
+ * Get the committer of a commit. The name and email address are converted
+ * to UTF-8, like `git_commit_message`.
  *
  * @param commit a previously loaded commit.
  * @return the committer of a commit
@@ -169,7 +183,8 @@ GIT_EXTERN(int) git_commit_time_offset(const git_commit *commit);
 GIT_EXTERN(const git_signature *) git_commit_committer(const git_commit *commit);
 
 /**
- * Get the author of a commit.
+ * Get the author of a commit. The name and email address are converted to
+ * UTF-8, like `git_commit_message`.
  *
  * @param commit a previously loaded commit.
  * @return the author of a commit
@@ -180,9 +195,7 @@ GIT_EXTERN(const git_signature *) git_commit_author(const git_commit *commit);
  * Get the committer of a commit, using the mailmap to map names and email
  * addresses to canonical real names and email addresses.
  *
- * The signature is converted to UTF-8 before it's looked up in the mailmap,
- * which should also be UTF-8. If the commit's text cannot be converted then
- * the signature is used as it is.
+ * The mailmap should be UTF-8, since commits are converted to UTF-8.
  *
  * Call `git_signature_free` to free the signature.
  *
@@ -200,9 +213,7 @@ GIT_EXTERN(int) git_commit_committer_with_mailmap(
  * Get the author of a commit, using the mailmap to map names and email
  * addresses to canonical real names and email addresses.
  *
- * The signature is converted to UTF-8 before it's looked up in the mailmap,
- * which should also be UTF-8. If the commit's text cannot be converted then
- * the signature is used as it is.
+ * The mailmap should be UTF-8, since commits are converted to UTF-8.
  *
  * Call `git_signature_free` to free the signature.
  *
@@ -217,7 +228,8 @@ GIT_EXTERN(int) git_commit_author_with_mailmap(
 	const git_mailmap *mailmap);
 
 /**
- * Get the full raw text of the commit header.
+ * Get the full raw text of the commit header, as it was written. This is
+ * not converted to UTF-8.
  *
  * @param commit a previously loaded commit
  * @return the header text of the commit

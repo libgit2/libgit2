@@ -66,7 +66,7 @@ static int append_commit_description(git_str *out, git_commit *commit)
 
 	git_str_putc(out, ' ');
 
-	if ((error = git_commit__utf8_summary(out, commit)) < 0)
+	if ((error = git_commit__message_summary(out, git_commit_message(commit))) < 0)
 		return error;
 
 	git_str_putc(out, '\n');

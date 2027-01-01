@@ -37,11 +37,28 @@ void git_commit__free(void *_commit)
 
 	git__free(commit->raw_header);
 	git__free(commit->raw_message);
+	git__free(commit->message);
 	git__free(commit->message_encoding);
 	git__free(commit->summary);
 	git__free(commit->body);
 
 	git__free(commit);
+}
+
+static bool is_utf8(const char *encoding)
+{
+	return !encoding || git_encoding_equal(encoding, "UTF-8");
+}
+
+/*
+ * Some encodings, like UTF-7, can hide the characters that delimit a
+ * signature; don't let them change the headers of a new commit.
+ */
+static bool has_hidden_delimiter(const char *original, const char *converted)
+{
+	const char *delimiters = "<>\n";
+
+	return !strpbrk(original, delimiters) && strpbrk(converted, delimiters);
 }
 
 static int convert_text(
@@ -76,39 +93,34 @@ done:
 
 static int convert_signature_field(
 	char **field,
+	const char *original,
 	const char *to,
 	const char *from,
 	git_encoding_converter *converter)
 {
-	const char *delimiters = "<>\n";
-	bool had_delimiter = (strpbrk(*field, delimiters) != NULL);
 	int error;
 
 	if ((error = convert_text(field, to, from, converter)) < 0)
 		return error;
 
-	/*
-	 * Some encodings, like UTF-7, can hide the characters that delimit a
-	 * signature; don't let them change the headers of a new commit.
-	 */
-	if (!had_delimiter && strpbrk(*field, delimiters))
-		return GIT_EINVALID;
-
-	return 0;
+	return has_hidden_delimiter(original, *field) ? GIT_EINVALID : 0;
 }
 
 static int convert_signature(
 	git_signature *signature,
+	const git_signature *original,
 	const char *to,
 	const char *from,
 	git_encoding_converter *converter)
 {
 	int error;
 
-	if ((error = convert_signature_field(&signature->name, to, from, converter)) < 0)
+	if ((error = convert_signature_field(&signature->name,
+			original->name, to, from, converter)) < 0)
 		return error;
 
-	return convert_signature_field(&signature->email, to, from, converter);
+	return convert_signature_field(&signature->email,
+		original->email, to, from, converter);
 }
 
 static int copy_text(git_commit_text *out, const git_commit *commit)
@@ -126,7 +138,7 @@ static int copy_text(git_commit_text *out, const git_commit *commit)
 	return 0;
 }
 
-int git_commit__text(
+int git_commit__text_for_rewrite(
 	git_commit_text *out,
 	const git_commit *commit,
 	const char *encoding,
@@ -141,8 +153,8 @@ int git_commit__text(
 		return -1;
 
 	if (!git_encoding_equal(to, from) &&
-	    ((error = convert_signature(out->author, to, from, converter)) < 0 ||
-	     (error = convert_signature(out->committer, to, from, converter)) < 0 ||
+	    ((error = convert_signature(out->author, commit->author, to, from, converter)) < 0 ||
+	     (error = convert_signature(out->committer, commit->committer, to, from, converter)) < 0 ||
 	     (error = convert_text(&out->message, to, from, converter)) < 0)) {
 		git_commit_text_dispose(out);
 
@@ -150,32 +162,15 @@ int git_commit__text(
 			return error;
 
 		git_error_clear();
-		return copy_text(out, commit);
+
+		if (copy_text(out, commit) < 0)
+			return -1;
+
+		if (!is_utf8(encoding))
+			return 0;
 	}
 
 	out->encoding = encoding;
-	return 0;
-}
-
-static bool is_utf8(const char *encoding)
-{
-	return !encoding || git_encoding_equal(encoding, "UTF-8");
-}
-
-int git_commit__text_for_rewrite(
-	git_commit_text *out,
-	const git_commit *commit,
-	const char *encoding,
-	git_encoding_converter *converter)
-{
-	int error;
-
-	if ((error = git_commit__text(out, commit, encoding, converter)) < 0)
-		return error;
-
-	if (is_utf8(encoding))
-		out->encoding = encoding;
-
 	return 0;
 }
 
@@ -775,6 +770,138 @@ done:
 	return error;
 }
 
+static int parse_signatures(
+	git_signature **author,
+	git_signature **committer,
+	const char **buffer,
+	const char *buffer_end)
+{
+	git_signature dummy_sig;
+	int error;
+
+	/* The author is optional; we don't need it for a quick parse */
+	if (author) {
+		*author = git__malloc(sizeof(git_signature));
+		GIT_ERROR_CHECK_ALLOC(*author);
+
+		if ((error = git_signature__parse(*author, buffer, buffer_end, "author ", '\n')) < 0)
+			return error;
+	}
+
+	/* Some tools create multiple author fields, ignore the extra ones */
+	while (!git__prefixncmp(*buffer, buffer_end - *buffer, "author ")) {
+		if ((error = git_signature__parse(&dummy_sig, buffer, buffer_end, "author ", '\n')) < 0)
+			return error;
+
+		git__free(dummy_sig.name);
+		git__free(dummy_sig.email);
+	}
+
+	/* Always parse the committer; we need the commit time */
+	*committer = git__malloc(sizeof(git_signature));
+	GIT_ERROR_CHECK_ALLOC(*committer);
+
+	return git_signature__parse(*committer, buffer, buffer_end, "committer ", '\n');
+}
+
+/*
+ * Find the end of the headers in a commit that was converted. Returns NULL
+ * if the lines aren't the same as the original's: the encoding hid some of
+ * the newlines, or it isn't a superset of ASCII.
+ */
+static const char *find_converted_header_end(
+	const char *raw_header,
+	const char *converted)
+{
+	const char *raw = raw_header, *end = converted;
+
+	while ((raw = strchr(raw, '\n')) != NULL) {
+		if ((end = strchr(end, '\n')) == NULL)
+			return NULL;
+
+		raw++;
+		end++;
+	}
+
+	return (!*end || *end == '\n') ? end : NULL;
+}
+
+/*
+ * Replace the text in a parsed commit with its UTF-8 version. Like core git,
+ * this converts the entire commit, before it's parsed: some encodings use
+ * control characters, and parsing a signature removes those.
+ */
+static int convert_commit(git_commit *commit, const char *data, size_t size)
+{
+	git_encoding_converter converter = GIT_ENCODING_CONVERTER_INIT;
+	git_str converted = GIT_STR_INIT;
+	git_signature *author = NULL, *committer = NULL;
+	const char *buffer, *header_end;
+	char *message = NULL;
+	int error;
+
+	/* The message ends at the first NUL */
+	if ((error = git_encoding_convert(&converted, &converter, data,
+			p_strnlen(data, size), "UTF-8", commit->message_encoding)) < 0)
+		goto done;
+
+	if (strlen(converted.ptr) != converted.size ||
+	    !(header_end = find_converted_header_end(commit->raw_header, converted.ptr)) ||
+	    !(buffer = strstr(converted.ptr, "\nauthor ")) ||
+	    buffer >= header_end) {
+		error = GIT_EINVALID;
+		goto done;
+	}
+
+	buffer++;
+
+	if ((error = parse_signatures(&author, &committer, &buffer, header_end)) < 0)
+		goto done;
+
+	if (has_hidden_delimiter(commit->author->name, author->name) ||
+	    has_hidden_delimiter(commit->author->email, author->email) ||
+	    has_hidden_delimiter(commit->committer->name, committer->name) ||
+	    has_hidden_delimiter(commit->committer->email, committer->email)) {
+		error = GIT_EINVALID;
+		goto done;
+	}
+
+	message = git__strdup(*header_end ? header_end + 1 : "");
+	GIT_ERROR_CHECK_ALLOC(message);
+
+	/* Some versions of iconv lose text, instead of failing */
+	if (!*message && *commit->raw_message) {
+		error = GIT_EINVALID;
+		goto done;
+	}
+
+	git_signature_free(commit->author);
+	git_signature_free(commit->committer);
+	git__free(commit->message_encoding);
+
+	commit->author = author;
+	commit->committer = committer;
+	commit->message = message;
+	commit->message_encoding = NULL;
+
+	author = committer = NULL;
+	message = NULL;
+
+done:
+	/* Like core git, use the original when it can't be converted */
+	if (error == GIT_ENOTSUPPORTED || error == GIT_EINVALID) {
+		git_error_clear();
+		error = 0;
+	}
+
+	git__free(message);
+	git_signature_free(author);
+	git_signature_free(committer);
+	git_str_dispose(&converted);
+	git_encoding_converter_dispose(&converter);
+	return error;
+}
+
 static int commit_parse(
 	git_commit *commit,
 	const char *data,
@@ -785,7 +912,6 @@ static int commit_parse(
 	const char *buffer_end = buffer_start + size;
 	git_oid parent_id;
 	size_t header_len;
-	git_signature dummy_sig;
 	int error;
 
 	GIT_ASSERT_ARG(commit);
@@ -821,28 +947,9 @@ static int commit_parse(
 		git_oid_cpy(new_id, &parent_id);
 	}
 
-	if (!opts || !(opts->flags & GIT_COMMIT_PARSE_QUICK)) {
-		commit->author = git__malloc(sizeof(git_signature));
-		GIT_ERROR_CHECK_ALLOC(commit->author);
-
-		if ((error = git_signature__parse(commit->author, &buffer, buffer_end, "author ", '\n')) < 0)
-			return error;
-	}
-
-	/* Some tools create multiple author fields, ignore the extra ones */
-	while (!git__prefixncmp(buffer, buffer_end - buffer, "author ")) {
-		if ((error = git_signature__parse(&dummy_sig, &buffer, buffer_end, "author ", '\n')) < 0)
-			return error;
-
-		git__free(dummy_sig.name);
-		git__free(dummy_sig.email);
-	}
-
-	/* Always parse the committer; we need the commit time */
-	commit->committer = git__malloc(sizeof(git_signature));
-	GIT_ERROR_CHECK_ALLOC(commit->committer);
-
-	if ((error = git_signature__parse(commit->committer, &buffer, buffer_end, "committer ", '\n')) < 0)
+	if ((error = parse_signatures(
+			(opts->flags & GIT_COMMIT_PARSE_QUICK) ? NULL : &commit->author,
+			&commit->committer, &buffer, buffer_end)) < 0)
 		return error;
 
 	if (opts && opts->flags & GIT_COMMIT_PARSE_QUICK)
@@ -883,6 +990,11 @@ static int commit_parse(
 		commit->raw_message = git__strdup("");
 	GIT_ERROR_CHECK_ALLOC(commit->raw_message);
 
+	if (!is_utf8(commit->message_encoding))
+		return convert_commit(commit, data, size);
+
+	git__free(commit->message_encoding);
+	commit->message_encoding = NULL;
 	return 0;
 
 bad_buffer:
@@ -973,9 +1085,9 @@ const char *git_commit_message(const git_commit *commit)
 
 	GIT_ASSERT_ARG_WITH_RETVAL(commit, NULL);
 
-	message = commit->raw_message;
+	message = commit->message ? commit->message : commit->raw_message;
 
-	/* trim leading newlines from raw message */
+	/* trim leading newlines */
 	while (*message && *message == '\n')
 		++message;
 
@@ -1027,20 +1139,6 @@ int git_commit__message_summary(git_str *out, const char *message)
 	}
 
 	return git_str_oom(out) ? -1 : 0;
-}
-
-int git_commit__utf8_summary(git_str *out, const git_commit *commit)
-{
-	git_encoding_converter converter = GIT_ENCODING_CONVERTER_INIT;
-	git_commit_text text = { NULL };
-	int error;
-
-	if ((error = git_commit__text(&text, commit, NULL, &converter)) == 0)
-		error = git_commit__message_summary(out, text.message);
-
-	git_commit_text_dispose(&text);
-	git_encoding_converter_dispose(&converter);
-	return error;
 }
 
 const char *git_commit_summary(git_commit *commit)
@@ -1729,31 +1827,15 @@ done:
 int git_commit_committer_with_mailmap(
 	git_signature **out, const git_commit *commit, const git_mailmap *mailmap)
 {
-	git_encoding_converter converter = GIT_ENCODING_CONVERTER_INIT;
-	git_commit_text text = { NULL };
-	int error;
-
-	if ((error = git_commit__text(&text, commit, NULL, &converter)) == 0)
-		error = git_mailmap_resolve_signature(out, mailmap, text.committer);
-
-	git_commit_text_dispose(&text);
-	git_encoding_converter_dispose(&converter);
-	return error;
+	GIT_ASSERT_ARG(commit);
+	return git_mailmap_resolve_signature(out, mailmap, commit->committer);
 }
 
 int git_commit_author_with_mailmap(
 	git_signature **out, const git_commit *commit, const git_mailmap *mailmap)
 {
-	git_encoding_converter converter = GIT_ENCODING_CONVERTER_INIT;
-	git_commit_text text = { NULL };
-	int error;
-
-	if ((error = git_commit__text(&text, commit, NULL, &converter)) == 0)
-		error = git_mailmap_resolve_signature(out, mailmap, text.author);
-
-	git_commit_text_dispose(&text);
-	git_encoding_converter_dispose(&converter);
-	return error;
+	GIT_ASSERT_ARG(commit);
+	return git_mailmap_resolve_signature(out, mailmap, commit->author);
 }
 
 void git_commitarray_dispose(git_commitarray *array)

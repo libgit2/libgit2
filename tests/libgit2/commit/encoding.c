@@ -13,6 +13,12 @@
 #define UTF8_MESSAGE   "caf\xc3\xa9 summary\n\nbody \xc3\xa9\n"
 #define NEW_MESSAGE    "na\xc3\xafve\n"
 
+/* The name begins and ends with an escape sequence */
+#define ISO2022_NAME         "\x1b$B4A;z\x1b(B"
+#define ISO2022_MESSAGE      "\x1b$B4A;z\x1b(B summary\n\nbody \x1b$B4A;z\x1b(B\n"
+#define ISO2022_UTF8_NAME    "\xe6\xbc\xa2\xe5\xad\x97"
+#define ISO2022_UTF8_MESSAGE ISO2022_UTF8_NAME " summary\n\nbody " ISO2022_UTF8_NAME "\n"
+
 static git_repository *repo;
 static git_signature *committer;
 static git_commit *base, *original, *result;
@@ -84,6 +90,35 @@ static void create_original(const char *name, const char *encoding, const char *
 	create_commit(&original, base, "original.txt", "original\n", name, encoding, message);
 }
 
+/* We don't create commits with invalid text, but others do */
+static void write_original(const char *name, const char *encoding, const char *message)
+{
+	git_str buf = GIT_STR_INIT;
+	git_commit *valid;
+	char tree_id[GIT_OID_MAX_HEXSIZE + 1], parent_id[GIT_OID_MAX_HEXSIZE + 1];
+	git_odb *odb;
+	git_oid id;
+
+	create_commit(&valid, base, "original.txt", "original\n", "Someone", NULL, "valid\n");
+	git_oid_tostr(tree_id, sizeof(tree_id), git_commit_tree_id(valid));
+	git_oid_tostr(parent_id, sizeof(parent_id), git_commit_id(base));
+
+	cl_git_pass(git_str_printf(&buf,
+		"tree %s\nparent %s\nauthor %s <rene@example.com> 1 +0000\n"
+		"committer %s <rene@example.com> 1 +0000\n%s%s%s\n%s",
+		tree_id, parent_id, name, name,
+		encoding ? "encoding " : "", encoding ? encoding : "",
+		encoding ? "\n" : "", message));
+
+	cl_git_pass(git_repository_odb(&odb, repo));
+	cl_git_pass(git_odb_write(&id, odb, buf.ptr, buf.size, GIT_OBJECT_COMMIT));
+	cl_git_pass(git_commit_lookup(&original, repo, &id));
+
+	git_odb_free(odb);
+	git_commit_free(valid);
+	git_str_dispose(&buf);
+}
+
 static void assert_commit(
 	const git_commit *commit,
 	const char *author,
@@ -95,6 +130,27 @@ static void assert_commit(
 	cl_assert_equal_s(message, git_commit_message(commit));
 }
 
+/* The raw message and header are never converted */
+static void assert_raw(
+	const git_commit *commit,
+	const char *name,
+	const char *encoding,
+	const char *message)
+{
+	git_buf header = GIT_BUF_INIT;
+	git_str author = GIT_STR_INIT;
+
+	cl_git_pass(git_str_printf(&author, "\nauthor %s <", name));
+	cl_assert(strstr(git_commit_raw_header(commit), author.ptr) != NULL);
+
+	cl_git_pass(git_commit_header_field(&header, commit, "encoding"));
+	cl_assert_equal_s(encoding, header.ptr);
+	cl_assert_equal_s(message, git_commit_message_raw(commit));
+
+	git_str_dispose(&author);
+	git_buf_dispose(&header);
+}
+
 static void amend(const git_signature *author, const char *encoding, const char *message)
 {
 	git_oid id;
@@ -102,7 +158,10 @@ static void amend(const git_signature *author, const char *encoding, const char 
 	cl_git_pass(git_commit_amend(&id, original, NULL, author, committer,
 		encoding, message, NULL));
 	cl_git_pass(git_commit_lookup(&result, repo, &id));
-	cl_assert_equal_s(committer->name, git_commit_committer(result)->name);
+
+	/* The committer is UTF-8, so it's only valid in a UTF-8 commit */
+	if (!encoding)
+		cl_assert_equal_s(committer->name, git_commit_committer(result)->name);
 }
 
 static void amend_head(const char *encoding, const char *message)
@@ -148,11 +207,111 @@ static void rebase(const char *encoding, const char *message)
 	git_commit_free(onto);
 }
 
-void test_commit_encoding__commits_are_not_converted_when_read(void)
+void test_commit_encoding__read(void)
 {
+#ifndef GIT_I18N
+	cl_skip();
+#else
 	create_original(LATIN1_NAME, "ISO-8859-1", LATIN1_MESSAGE);
-	assert_commit(original, LATIN1_NAME, "ISO-8859-1", LATIN1_MESSAGE);
+	assert_commit(original, UTF8_NAME, NULL, UTF8_MESSAGE);
+	assert_raw(original, LATIN1_NAME, "ISO-8859-1", LATIN1_MESSAGE);
+
+	cl_assert_equal_s(UTF8_NAME, git_commit_committer(original)->name);
+	cl_assert_equal_s("rene@example.com", git_commit_author(original)->email);
+	cl_assert_equal_i(987654321, git_commit_author(original)->when.time);
+	cl_assert_equal_i(90, git_commit_author(original)->when.offset);
+	cl_assert_equal_s("caf\xc3\xa9 summary", git_commit_summary(original));
+	cl_assert_equal_s("body \xc3\xa9", git_commit_body(original));
+	cl_assert_equal_i(1, git_commit_parentcount(original));
+#endif
+}
+
+void test_commit_encoding__read_unknown_encoding(void)
+{
+	create_original(LATIN1_NAME, "not-an-encoding", LATIN1_MESSAGE);
+	assert_commit(original, LATIN1_NAME, "not-an-encoding", LATIN1_MESSAGE);
+	assert_raw(original, LATIN1_NAME, "not-an-encoding", LATIN1_MESSAGE);
 	cl_assert_equal_s("caf\xe9 summary", git_commit_summary(original));
+	cl_assert_equal_s("body \xe9", git_commit_body(original));
+}
+
+void test_commit_encoding__read_utf8_header(void)
+{
+	create_original(UTF8_NAME, "utf8", UTF8_MESSAGE);
+	assert_commit(original, UTF8_NAME, NULL, UTF8_MESSAGE);
+	assert_raw(original, UTF8_NAME, "utf8", UTF8_MESSAGE);
+}
+
+void test_commit_encoding__read_invalid_text(void)
+{
+#ifndef GIT_I18N
+	cl_skip();
+#else
+	/* The author can be converted, but not the message; convert neither */
+	create_original("Ren\x82\xa0", "Shift_JIS", "bad \x82");
+	assert_commit(original, "Ren\x82\xa0", "Shift_JIS", "bad \x82");
+#endif
+}
+
+void test_commit_encoding__read_empty_message(void)
+{
+#ifndef GIT_I18N
+	cl_skip();
+#else
+	create_original(LATIN1_NAME, "ISO-8859-1", "");
+	assert_commit(original, UTF8_NAME, NULL, "");
+#endif
+}
+
+void test_commit_encoding__read_leading_newlines(void)
+{
+#ifndef GIT_I18N
+	cl_skip();
+#else
+	create_original(LATIN1_NAME, "ISO-8859-1", "\n\n" LATIN1_MESSAGE);
+	assert_commit(original, UTF8_NAME, NULL, UTF8_MESSAGE);
+	cl_assert_equal_s("\n\n" LATIN1_MESSAGE, git_commit_message_raw(original));
+#endif
+}
+
+static void require_encoding(const char *name)
+{
+	git_str out = GIT_STR_INIT;
+	int error = git_encoding_convert(&out, &converter, "a", 1, "UTF-8", name);
+
+	git_str_dispose(&out);
+
+	/* Not every iconv has every encoding */
+	if (error)
+		cl_skip();
+}
+
+/* Parsing a signature removes control characters, like the escapes */
+void test_commit_encoding__read_escape_sequences(void)
+{
+	require_encoding("ISO-2022-JP");
+
+	write_original(ISO2022_NAME, "ISO-2022-JP", ISO2022_MESSAGE);
+	assert_commit(original, ISO2022_UTF8_NAME, NULL, ISO2022_UTF8_MESSAGE);
+	assert_raw(original, ISO2022_NAME, "ISO-2022-JP", ISO2022_MESSAGE);
+}
+
+void test_commit_encoding__amend_escape_sequences(void)
+{
+	require_encoding("ISO-2022-JP");
+
+	write_original(ISO2022_NAME, "ISO-2022-JP", ISO2022_MESSAGE);
+	amend(NULL, NULL, NULL);
+	assert_commit(result, ISO2022_UTF8_NAME, NULL, ISO2022_UTF8_MESSAGE);
+}
+
+void test_commit_encoding__rebase_escape_sequences(void)
+{
+	require_encoding("ISO-2022-JP");
+
+	write_original(ISO2022_NAME, "ISO-2022-JP", ISO2022_MESSAGE);
+	rebase(NULL, NULL);
+	assert_commit(result, ISO2022_UTF8_NAME, NULL, ISO2022_UTF8_MESSAGE);
 }
 
 void test_commit_encoding__amend_drops_utf8_header(void)
@@ -193,7 +352,7 @@ void test_commit_encoding__create_converts_invalid_utf8(void)
 void test_commit_encoding__create_converts_invalid_utf8_with_header(void)
 {
 	create_original(LATIN1_NAME, "utf8", LATIN1_MESSAGE);
-	assert_commit(original, UTF8_NAME, "utf8", UTF8_MESSAGE);
+	assert_commit(original, UTF8_NAME, NULL, UTF8_MESSAGE);
 }
 
 void test_commit_encoding__create_with_encoding_as_extra_header(void)
@@ -212,7 +371,7 @@ void test_commit_encoding__create_with_encoding_as_extra_header(void)
 	cl_git_pass(git_commit_tree(&tree, base));
 	cl_git_pass(git_commit_create_from_tree(&id, repo, tree, LATIN1_MESSAGE, &opts));
 	cl_git_pass(git_commit_lookup(&result, repo, &id));
-	assert_commit(result, committer->name, "ISO-8859-1", LATIN1_MESSAGE);
+	cl_assert_equal_s(LATIN1_MESSAGE, git_commit_message_raw(result));
 
 	git_tree_free(tree);
 }
@@ -231,29 +390,9 @@ void test_commit_encoding__create_buffer_converts_invalid_utf8(void)
 	git_tree_free(tree);
 }
 
-/* We don't create commits with invalid text, but others do */
-static void write_original(const char *name, const char *message)
-{
-	git_str buf = GIT_STR_INIT;
-	git_odb *odb;
-	git_oid id;
-
-	cl_git_pass(git_str_printf(&buf,
-		"tree %s\nauthor %s <rene@example.com> 1 +0000\n"
-		"committer %s <rene@example.com> 1 +0000\n\n%s",
-		git_oid_tostr_s(git_commit_tree_id(base)), name, name, message));
-
-	cl_git_pass(git_repository_odb(&odb, repo));
-	cl_git_pass(git_odb_write(&id, odb, buf.ptr, buf.size, GIT_OBJECT_COMMIT));
-	cl_git_pass(git_commit_lookup(&original, repo, &id));
-
-	git_odb_free(odb);
-	git_str_dispose(&buf);
-}
-
 void test_commit_encoding__amend_invalid_utf8(void)
 {
-	write_original(LATIN1_NAME, UTF8_MESSAGE LATIN1_MESSAGE);
+	write_original(LATIN1_NAME, NULL, UTF8_MESSAGE LATIN1_MESSAGE);
 	assert_commit(original, LATIN1_NAME, NULL, UTF8_MESSAGE LATIN1_MESSAGE);
 	amend(NULL, NULL, NULL);
 	assert_commit(result, UTF8_NAME, NULL, UTF8_MESSAGE UTF8_MESSAGE);
@@ -321,7 +460,8 @@ void test_commit_encoding__amend_to_given_encoding(void)
 #else
 	create_original(UTF8_NAME, NULL, UTF8_MESSAGE);
 	amend(NULL, "ISO-8859-1", "na\xefve\n");
-	assert_commit(result, LATIN1_NAME, "ISO-8859-1", "na\xefve\n");
+	assert_commit(result, UTF8_NAME, NULL, NEW_MESSAGE);
+	assert_raw(result, LATIN1_NAME, "ISO-8859-1", "na\xefve\n");
 #endif
 }
 
@@ -392,7 +532,8 @@ void test_commit_encoding__amend_head_to_given_encoding(void)
 #else
 	create_original(UTF8_NAME, NULL, UTF8_MESSAGE);
 	amend_head("ISO-8859-1", NULL);
-	assert_commit(result, LATIN1_NAME, "ISO-8859-1", LATIN1_MESSAGE);
+	assert_commit(result, UTF8_NAME, NULL, UTF8_MESSAGE);
+	assert_raw(result, LATIN1_NAME, "ISO-8859-1", LATIN1_MESSAGE);
 #endif
 }
 
@@ -512,7 +653,7 @@ void test_commit_encoding__strict_create_with_encoding(void)
 	enable_strict();
 
 	create_original(LATIN1_NAME, "ISO-8859-1", LATIN1_MESSAGE);
-	assert_commit(original, LATIN1_NAME, "ISO-8859-1", LATIN1_MESSAGE);
+	assert_raw(original, LATIN1_NAME, "ISO-8859-1", LATIN1_MESSAGE);
 }
 
 void test_commit_encoding__strict_create_buffer(void)

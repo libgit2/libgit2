@@ -3106,7 +3106,7 @@ static int merge_normalize_checkout_opts(
 
 	if (!out->ancestor_label) {
 		if (ancestor && ancestor->type == GIT_ANNOTATED_COMMIT_REAL) {
-			if ((error = git_commit__utf8_summary(ancestor_label, ancestor->commit)) < 0)
+			if ((error = git_commit__message_summary(ancestor_label, git_commit_message(ancestor->commit))) < 0)
 				return error;
 
 			out->ancestor_label = git_str_cstr(ancestor_label);
