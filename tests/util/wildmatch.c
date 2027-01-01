@@ -246,3 +246,13 @@ void test_wildmatch__case_sensitivity(void)
 	assert_matches("z", "[Z-y]", 0, 1, 0, 1);
 	assert_matches("Z", "[Z-y]", 1, 1, 1, 1);
 }
+
+void test_wildmatch__many_wildcards(void)
+{
+	assert_matches("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab",
+		"*a*a*a*a*a*a*a*a", 0, 0, 0, 0);
+	assert_matches("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"*a*a*a*a*a*a*a*a", 1, 1, 1, 1);
+	assert_matches("foo/bar/baz",
+		"*/*/*/*", 0, 0, 0, 0);
+}
