@@ -1462,6 +1462,9 @@ int git_repository_config__weakptr(git_config **out, git_repository *repo)
 {
 	int error = 0;
 
+	GIT_ASSERT_ARG(out);
+	GIT_ASSERT_ARG(repo);
+
 	if (repo->_config == NULL) {
 		git_str system_buf = GIT_STR_INIT;
 		git_str global_buf = GIT_STR_INIT;

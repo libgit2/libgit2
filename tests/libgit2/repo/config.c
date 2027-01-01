@@ -208,3 +208,21 @@ void test_repo_config__read_with_no_configs_at_all(void)
 	cl_assert(!git_fs_path_exists("empty_standard_repo/.git/config"));
 	cl_assert(!git_fs_path_exists("alternate/3/.gitconfig"));
 }
+
+void test_repo_config__null_repository(void)
+{
+	git_config *config;
+	git_signature *sig;
+	git_reference *ref;
+	git_object *obj;
+	git_oid id = {{0}};
+
+	cl_git_fail(git_repository_config(&config, NULL));
+	cl_git_fail(git_repository_config_snapshot(&config, NULL));
+	cl_git_fail(git_signature_default(&sig, NULL));
+	cl_git_fail(git_remote_add_fetch(NULL, "origin", "+a:b"));
+	cl_git_fail(git_remote_add_push(NULL, "origin", "+a:b"));
+	cl_git_fail(git_reference_create(&ref, NULL, "refs/heads/a", &id, 0, NULL));
+	cl_git_fail(git_reference_symbolic_create(&ref, NULL, "refs/heads/a", "refs/heads/b", 0, NULL));
+	cl_git_fail(git_object_lookup(&obj, NULL, &id, GIT_OBJECT_ANY));
+}
