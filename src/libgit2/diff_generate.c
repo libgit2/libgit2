@@ -168,7 +168,9 @@ static int diff_delta__from_one(
 	if (DIFF_FLAG_IS_SET(diff, GIT_DIFF_REVERSE))
 		has_old = !has_old;
 
-	if ((entry->flags & GIT_INDEX_ENTRY_VALID) != 0)
+	if ((entry->flags & GIT_INDEX_ENTRY_VALID) != 0 &&
+	    !(diff->check_skip_worktree &&
+	      git_index_entry_is_skip_worktree(entry)))
 		return 0;
 
 	if (status == GIT_DELTA_IGNORED &&
@@ -838,8 +840,13 @@ static int maybe_modified(
 			git_index_entry_is_conflict(nitem)) {
 		status = GIT_DELTA_CONFLICTED;
 
-	/* support "assume unchanged" (poorly, b/c we still stat everything) */
-	} else if ((oitem->flags & GIT_INDEX_ENTRY_VALID) != 0) {
+	/*
+	 * support "assume unchanged" (poorly, b/c we still stat everything);
+	 * a "skip worktree" entry is still checked when that is asked for
+	 */
+	} else if ((oitem->flags & GIT_INDEX_ENTRY_VALID) != 0 &&
+		!(diff->check_skip_worktree &&
+		  git_index_entry_is_skip_worktree(oitem))) {
 		status = GIT_DELTA_UNMODIFIED;
 
 	/* support "skip worktree" index bit */

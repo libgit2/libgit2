@@ -421,6 +421,24 @@ void test_merge_workdir_dirty__affected_dirty_skip_worktree_file_disallowed(void
 	cl_assert_equal_i(GIT_STATUS_CURRENT, status);
 }
 
+void test_merge_workdir_dirty__dirty_skip_worktree_and_assume_unchanged_file_disallowed(void)
+{
+	const git_index_entry *existing;
+	git_index_entry entry;
+
+	reset_and_skip_worktree("changed-in-branch.txt", "local\n");
+
+	cl_assert((existing = git_index_get_bypath(repo_index,
+		"changed-in-branch.txt", 0)) != NULL);
+	memcpy(&entry, existing, sizeof(entry));
+	entry.flags |= GIT_INDEX_ENTRY_VALID;
+	cl_git_pass(git_index_add(repo_index, &entry));
+	cl_git_pass(git_index_write(repo_index));
+
+	assert_skip_worktree_merge_disallowed();
+	cl_assert_equal_file("local\n", 0, TEST_REPO_PATH "/changed-in-branch.txt");
+}
+
 void test_merge_workdir_dirty__missing_skip_worktree_file_allowed(void)
 {
 	reset_and_skip_worktree("changed-in-branch.txt", NULL);

@@ -60,6 +60,7 @@ extern int git_diff__from_iterators(
  * "skip worktree" file is compared with the workdir instead of being
  * unmodified: changed stat data means a changed file, only a racy entry
  * has its content read, and only a missing file (ENOENT) is unmodified.
+ * This is also true when the entry is "assume unchanged".
  */
 extern int git_diff__index_to_workdir(
 	git_diff **out,
