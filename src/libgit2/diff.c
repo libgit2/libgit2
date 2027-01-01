@@ -49,7 +49,7 @@ int git_diff_delta__cmp(const void *a, const void *b)
 int git_diff_delta__casecmp(const void *a, const void *b)
 {
 	const git_diff_delta *da = a, *db = b;
-	int val = strcasecmp(diff_delta__path(da), diff_delta__path(db));
+	int val = git__strcasecmp(diff_delta__path(da), diff_delta__path(db));
 	return val ? val : ((int)da->status - (int)db->status);
 }
 
@@ -66,7 +66,7 @@ int git_diff__entry_icmp(const void *a, const void *b)
 	const git_index_entry *entry_a = a;
 	const git_index_entry *entry_b = b;
 
-	return strcasecmp(entry_a->path, entry_b->path);
+	return git__strcasecmp(entry_a->path, entry_b->path);
 }
 
 void git_diff_free(git_diff *diff)

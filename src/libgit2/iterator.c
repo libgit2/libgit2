@@ -615,7 +615,7 @@ GIT_INLINE(int) tree_iterator_frame_push_neighbors(
 	while (parent_frame->next_idx < parent_frame->entries.length) {
 		entry = parent_frame->entries.contents[parent_frame->next_idx];
 
-		if (strcasecmp(filename, entry->tree_entry->filename) != 0)
+		if (git__strcasecmp(filename, entry->tree_entry->filename) != 0)
 			break;
 
 		if ((error = git_tree_lookup(&tree,
