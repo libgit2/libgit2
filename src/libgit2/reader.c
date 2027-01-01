@@ -15,6 +15,21 @@
 #include "git2/index.h"
 #include "git2/repository.h"
 
+/* The superproject records a submodule commit, not blob contents. */
+static void read_gitlink(
+	git_str *out,
+	git_oid *out_id,
+	git_filemode_t *out_filemode,
+	const git_oid *id)
+{
+	git_str_clear(out);
+
+	if (out_id)
+		git_oid_cpy(out_id, id);
+	if (out_filemode)
+		*out_filemode = GIT_FILEMODE_COMMIT;
+}
+
 /* tree reader */
 
 typedef struct {
@@ -35,8 +50,15 @@ static int tree_reader_read(
 	git_object_size_t blobsize;
 	int error;
 
-	if ((error = git_tree_entry_bypath(&tree_entry, reader->tree, filename)) < 0 ||
-	    (error = git_blob_lookup(&blob, git_tree_owner(reader->tree), git_tree_entry_id(tree_entry))) < 0)
+	if ((error = git_tree_entry_bypath(&tree_entry, reader->tree, filename)) < 0)
+		goto done;
+
+	if (git_tree_entry_filemode(tree_entry) == GIT_FILEMODE_COMMIT) {
+		read_gitlink(out, out_id, out_filemode, git_tree_entry_id(tree_entry));
+		goto done;
+	}
+
+	if ((error = git_blob_lookup(&blob, git_tree_owner(reader->tree), git_tree_entry_id(tree_entry))) < 0)
 		goto done;
 
 	blobsize = git_blob_rawsize(blob);
@@ -173,7 +195,17 @@ static int workdir_reader_read(
 			strlen(git_repository_workdir(reader->repo)))) < 0)
 		goto done;
 
-	if ((error = p_lstat(path.ptr, &st)) < 0) {
+	/* Gitlinks can have a populated, empty or absent checkout. */
+	idx_entry = reader->index ? git_index_get_bypath(reader->index, filename, 0) : NULL;
+	error = p_lstat(path.ptr, &st);
+	if (idx_entry && idx_entry->mode == GIT_FILEMODE_COMMIT &&
+	    ((!error && S_ISDIR(st.st_mode)) || (error < 0 && errno == ENOENT))) {
+		read_gitlink(out, out_id, out_filemode, &idx_entry->id);
+		error = 0;
+		goto done;
+	}
+
+	if (error < 0) {
 		if (error == -1 && errno == ENOENT)
 			error = GIT_ENOTFOUND;
 
@@ -220,7 +252,7 @@ static int workdir_reader_read(
 	}
 
 	if (reader->index) {
-		if (!(idx_entry = git_index_get_bypath(reader->index, filename, 0)) ||
+		if (!idx_entry ||
 		    filemode != idx_entry->mode ||
 		    !git_oid_equal(&id, &idx_entry->id)) {
 			error = GIT_READER_MISMATCH;
@@ -289,6 +321,11 @@ static int index_reader_read(
 
 	if ((entry = git_index_get_bypath(reader->index, filename, 0)) == NULL)
 		return GIT_ENOTFOUND;
+
+	if (entry->mode == GIT_FILEMODE_COMMIT) {
+		read_gitlink(out, out_id, out_filemode, &entry->id);
+		return 0;
+	}
 
 	if ((error = git_blob_lookup(&blob, reader->repo, &entry->id)) < 0)
 		goto done;
