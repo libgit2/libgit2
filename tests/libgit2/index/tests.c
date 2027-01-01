@@ -802,6 +802,31 @@ void test_index_tests__can_disable_protectntfs(void)
 	cl_fixture_cleanup("valid");
 }
 
+void test_index_tests__read_invalid_filename(void)
+{
+	git_repository *repo;
+	git_index *index;
+
+	cl_must_pass(p_mkdir("invalid", 0700));
+	cl_git_rewritefile("invalid/git~1", "steal the shortname");
+
+	cl_git_pass(git_repository_init(&repo, "./invalid", 0));
+	cl_git_pass(git_repository_index(&index, repo));
+	cl_repo_set_bool(repo, "core.protectNTFS", false);
+
+	cl_git_pass(git_index_add_bypath(index, "git~1"));
+	cl_git_pass(git_index_write(index));
+
+	cl_repo_set_bool(repo, "core.protectNTFS", true);
+	cl_git_fail(git_index_read(index, true));
+	cl_assert_equal_s("invalid path: 'git~1'", git_error_last()->message);
+
+	git_index_free(index);
+	git_repository_free(repo);
+
+	cl_fixture_cleanup("invalid");
+}
+
 void test_index_tests__remove_entry(void)
 {
 	git_repository *repo;
