@@ -2157,3 +2157,66 @@ void test_checkout_tree__target_directory_of_workdir_keeps_skip_worktree_file(vo
 	cl_git_pass(git_checkout_head(g_repo, &g_opts));
 	assert_local_change_kept();
 }
+
+#define STAGED_CONTENT "staged\n"
+
+/*
+ * Stages new content for branch_file.txt, marks it "skip worktree" and
+ * removes the file.
+ */
+static void skip_and_remove_staged_branch_file(const char *content)
+{
+	git_index *index;
+
+	reset_hard_to(g_repo, "master");
+	cl_git_rewritefile("testrepo/branch_file.txt", content);
+
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_add_bypath(index, "branch_file.txt"));
+	set_skip_worktree(index, "branch_file.txt", true);
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+
+	cl_must_pass(p_unlink("testrepo/branch_file.txt"));
+}
+
+void test_checkout_tree__conflicts_on_missing_skip_worktree_file_with_staged_change(void)
+{
+	git_oid staged_id;
+
+	skip_and_remove_staged_branch_file(STAGED_CONTENT);
+	cl_git_pass(git_blob_create_from_buffer(&staged_id, g_repo,
+		STAGED_CONTENT, strlen(STAGED_CONTENT)));
+
+	cl_git_pass(git_revparse_single(&g_object, g_repo, "br2"));
+	g_opts.checkout_strategy = GIT_CHECKOUT_SAFE;
+	cl_git_fail_with(GIT_ECONFLICT,
+		git_checkout_tree(g_repo, g_object, &g_opts));
+
+	cl_assert(!git_fs_path_exists("testrepo/branch_file.txt"));
+	assert_repo_index_entry(g_repo, "branch_file.txt",
+		git_oid_tostr_s(&staged_id), GIT_FILEMODE_BLOB, true);
+}
+
+void test_checkout_tree__force_replaces_missing_skip_worktree_file_with_staged_change(void)
+{
+	skip_and_remove_staged_branch_file(STAGED_CONTENT);
+
+	checkout_rev("br2", GIT_CHECKOUT_FORCE);
+
+	assert_branch_file("br2:branch_file.txt", BR2_BRANCH_FILE_ID);
+}
+
+void test_checkout_tree__missing_skip_worktree_file_staged_as_target_is_updated(void)
+{
+	git_str content = GIT_STR_INIT;
+
+	blob_content(&content, "br2:branch_file.txt");
+	skip_and_remove_staged_branch_file(content.ptr);
+	git_str_dispose(&content);
+
+	checkout_rev("br2", GIT_CHECKOUT_SAFE);
+
+	assert_repo_index_entry(g_repo, "branch_file.txt",
+		BR2_BRANCH_FILE_ID, GIT_FILEMODE_BLOB, true);
+}

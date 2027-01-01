@@ -392,6 +392,26 @@ static bool checkout_is_skip_worktree(checkout_data *data, const char *path)
 	return entry && git_index_entry_is_skip_worktree(entry);
 }
 
+/*
+ * Tests if a missing "skip worktree" file has no staged change: its index
+ * entry has the baseline's or the target's content.
+ */
+static bool checkout_skip_worktree_is_unstaged(
+	checkout_data *data,
+	const git_diff_delta *delta)
+{
+	const git_index_entry *ie;
+
+	if (!data->skip_worktree)
+		return false;
+
+	ie = git_index_get_bypath(data->index, delta->old_file.path, 0);
+
+	return ie && git_index_entry_is_skip_worktree(ie) &&
+		is_workdir_base_or_new(&ie->id, &delta->old_file,
+			&delta->new_file);
+}
+
 static int checkout_action_no_wd(
 	int *action,
 	checkout_data *data,
@@ -418,7 +438,7 @@ static int checkout_action_no_wd(
 		*action = CHECKOUT_ACTION__UPDATE_BLOB;
 		break;
 	case GIT_DELTA_MODIFIED: /* case 13 (and 35 but not really) */
-		if (checkout_is_skip_worktree(data, delta->old_file.path))
+		if (checkout_skip_worktree_is_unstaged(data, delta))
 			*action = CHECKOUT_ACTION__UPDATE_BLOB;
 		else
 			*action = CHECKOUT_ACTION_IF(RECREATE_MISSING, UPDATE_BLOB, CONFLICT);
