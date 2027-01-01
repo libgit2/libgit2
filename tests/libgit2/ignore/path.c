@@ -587,3 +587,12 @@ void test_ignore_path__negative_more_specific(void)
 	assert_is_ignored(false, "dir/test.txt");
 	assert_is_ignored(true, "outer/dir/test.txt");
 }
+
+void test_ignore_path__leading_vertical_tab_or_form_feed(void)
+{
+	cl_git_rewritefile("attr/.gitignore", "\vfoo\n!\fbar\nbaz\n");
+
+	assert_is_ignored(false, "foo");
+	assert_is_ignored(false, "bar");
+	assert_is_ignored(true, "baz");
+}
