@@ -593,12 +593,12 @@ void test_blame_contents__newest_commit_ignores_workdir(void)
 	check_lines(1, 4, &a, "f", 1);
 }
 
-/* Like core git, a file that replaces a symlink is new, even if it matches. */
-void test_blame_contents__workdir_type_change(void)
+/* HEAD and the index have `f` as a symlink, but it's a regular file on disk. */
+static void commit_link(git_oid *out, const char *contents)
 {
 	git_index *index;
 	git_index_entry entry = {{0}};
-	git_oid tree_id, a;
+	git_oid tree_id;
 	git_tree *tree;
 	git_signature *signature;
 
@@ -611,23 +611,79 @@ void test_blame_contents__workdir_type_change(void)
 	cl_git_pass(git_index_write_tree(&tree_id, index));
 	cl_git_pass(git_tree_lookup(&tree, g_repo, &tree_id));
 	cl_git_pass(git_signature_new(&signature, "T", "t@example.com", 1000000000, 0));
-	cl_git_pass(git_commit_create(&a, g_repo, "HEAD", signature, signature,
+	cl_git_pass(git_commit_create(out, g_repo, "HEAD", signature, signature,
 		NULL, "link", tree, 0, NULL));
 
-	cl_git_mkfile("blame_contents/f", "target");
+	cl_git_mkfile("blame_contents/f", contents);
+
+	git_signature_free(signature);
+	git_tree_free(tree);
+	git_index_free(index);
+}
+
+/* Like core git, a file that replaces a symlink is new, even if it matches. */
+void test_blame_contents__workdir_type_change(void)
+{
+	git_index *index;
+	git_oid a;
+
+	cl_repo_set_bool(g_repo, "core.symlinks", true);
+	commit_link(&a, "target");
+
 	cl_git_pass(blame_workdir("f", 0));
 	check_uncommitted(1, 1, NULL, NULL);
 
 	/* It doesn't need to be in the index, since it's in the commit. */
+	cl_git_pass(git_repository_index(&index, g_repo));
 	cl_git_pass(git_index_remove_bypath(index, "f"));
 	cl_git_pass(git_index_write(index));
-	git_blame_free(g_blame);
-	g_blame = NULL;
 	cl_git_pass(blame_workdir("f", 0));
 	check_uncommitted(1, 1, NULL, NULL);
 
-	git_signature_free(signature);
-	git_tree_free(tree);
+	git_index_free(index);
+}
+
+/*
+ * Without support for symlinks, they're checked out as regular files. Core
+ * git blames these as new files.
+ */
+void test_blame_contents__workdir_unsupported_symlink(void)
+{
+	git_oid a;
+
+	cl_repo_set_bool(g_repo, "core.symlinks", false);
+	commit_link(&a, "target");
+
+	cl_git_pass(blame_workdir("f", 0));
+	cl_assert_equal_i(1, git_blame_hunkcount(g_blame));
+	check_lines(1, 1, &a, "f", 1);
+
+	cl_git_rewritefile("blame_contents/f", "elsewhere");
+	cl_git_pass(blame_workdir("f", 0));
+	check_uncommitted(1, 1, &a, "f");
+}
+
+/* The index knows that the file isn't a symlink any more. */
+void test_blame_contents__workdir_unsupported_symlink_type_change(void)
+{
+	git_index *index;
+	git_index_entry entry = {{0}};
+	git_oid a;
+
+	cl_repo_set_bool(g_repo, "core.symlinks", false);
+	commit_link(&a, "target");
+
+	entry.path = "f";
+	entry.mode = GIT_FILEMODE_BLOB;
+
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_remove_bypath(index, "f"));
+	cl_git_pass(git_index_add_from_buffer(index, &entry, "target", 6));
+	cl_git_pass(git_index_write(index));
+
+	cl_git_pass(blame_workdir("f", 0));
+	check_uncommitted(1, 1, NULL, NULL);
+
 	git_index_free(index);
 }
 

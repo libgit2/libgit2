@@ -33,6 +33,7 @@
 #include "pool.h"
 #include "pqueue.h"
 #include "reader.h"
+#include "repository.h"
 #include "tree.h"
 #include "util.h"
 
@@ -2708,6 +2709,44 @@ done:
 	return error;
 }
 
+/*
+ * When symlinks aren't supported, they are checked out as regular files;
+ * only the index knows that they're symlinks.
+ */
+static int fix_unsupported_symlink_mode(
+	git_filemode_t *file_mode,
+	git_repository *repo,
+	const char *path)
+{
+	git_index *index = NULL;
+	const git_index_entry *entry;
+	int symlinks_supported, error;
+
+	if (GIT_MODE_TYPE(*file_mode) != GIT_MODE_TYPE(GIT_FILEMODE_BLOB))
+		return 0;
+
+	if ((error = git_repository__configmap_lookup(&symlinks_supported,
+			repo, GIT_CONFIGMAP_SYMLINKS)) < 0 || symlinks_supported)
+		return error;
+
+	if ((error = git_repository_index(&index, repo)) < 0 ||
+	    (error = git_index_read(index, false)) < 0)
+		goto done;
+
+	/* In a conflict, use our side. */
+	if ((entry = git_index_get_bypath(index, path, GIT_INDEX_STAGE_NORMAL)) == NULL)
+		entry = git_index_get_bypath(index, path, GIT_INDEX_STAGE_OURS);
+
+	if (entry && entry->mode == GIT_FILEMODE_LINK)
+		*file_mode = GIT_FILEMODE_LINK;
+
+	git_error_clear();
+
+done:
+	git_index_free(index);
+	return error;
+}
+
 /* Blame the working directory's copy of the file, filtered as for `git add`. */
 static int blame_workdir(
 	git_blame **out,
@@ -2723,7 +2762,8 @@ static int blame_workdir(
 	/* The contents aren't written, so `core.safecrlf` doesn't apply. */
 	if ((error = git_reader_for_workdir(&reader, repo, false,
 			GIT_FILTER_ALLOW_UNSAFE)) < 0 ||
-	    (error = git_reader_read(&contents, NULL, &file_mode, reader, path)) < 0)
+	    (error = git_reader_read(&contents, NULL, &file_mode, reader, path)) < 0 ||
+	    (error = fix_unsupported_symlink_mode(&file_mode, repo, path)) < 0)
 		goto done;
 
 	error = blame_file_with_base(out, repo, path, contents.ptr, contents.size,

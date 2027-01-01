@@ -448,6 +448,9 @@ GIT_EXTERN(const git_blame_hunk *) git_blame_get_hunk_byline(
  * HEAD have the status `GIT_BLAME_HUNK_UNCOMMITTED`. In a bare repository,
  * this blames the file in HEAD.
  *
+ * When `core.symlinks` is false, a regular file that is a symlink in the
+ * index is blamed as that symlink. Core git blames it as a new file.
+ *
  * @param[out] out pointer that will receive the blame object
  * @param repo repository whose history is to be walked
  * @param path path to file to consider
