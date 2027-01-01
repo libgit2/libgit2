@@ -499,7 +499,8 @@ static int verify_server_cert(SSL *ssl, const char *host)
 	struct in_addr addr4;
 	void *addr = NULL;
 	size_t addrlen = 0;
-	int i = -1, j, error = 0;
+	bool has_san_id = false;
+	int i, j, cn_pos = -1, error = 0;
 
 	if (!chain_trusted(ssl, host)) {
 		git_error_set(GIT_ERROR_SSL, "the SSL certificate is invalid");
@@ -538,6 +539,9 @@ static int verify_server_cert(SSL *ssl, const char *host)
 			const char *name = (char *) ASN1_STRING_get0_data(gn->d.ia5);
 			size_t namelen = (size_t) ASN1_STRING_length(gn->d.ia5);
 
+			if (gn->type == GEN_DNS || gn->type == GEN_IPADD)
+				has_san_id = true;
+
 			/* Skip any names of a type we're not looking for */
 			if (gn->type != type)
 				continue;
@@ -556,28 +560,32 @@ static int verify_server_cert(SSL *ssl, const char *host)
 	}
 	GENERAL_NAMES_free(alts);
 
-	if (matched == 0)
+	if (matched == 1)
+		goto cleanup;
+
+	/*
+	 * If the certificate has any DNS or IP alternative names, then they
+	 * are authoritative, even when none are of the type we need.
+	 */
+	if (has_san_id)
 		goto cert_fail_name;
 
-	if (matched == 1) {
-		goto cleanup;
-	}
-
-	/* If no alternative names are available, check the common name */
+	/* If no DNS or IP alternative names are available, check the common name */
 	peer_name = X509_get_subject_name(cert);
 	if (peer_name == NULL)
 		goto on_error;
 
 	if (peer_name) {
 		/* Get the index of the last CN entry */
-		while ((j = X509_NAME_get_index_by_NID(peer_name, NID_commonName, i)) >= 0)
-			i = j;
+		while ((j = X509_NAME_get_index_by_NID(peer_name, NID_commonName, cn_pos)) >= 0)
+			cn_pos = j;
 	}
 
-	if (i < 0)
-		goto on_error;
+	/* There's no name in the certificate that could match the host */
+	if (cn_pos < 0)
+		goto cert_fail_name;
 
-	str = X509_NAME_ENTRY_get_data(X509_NAME_get_entry(peer_name, i));
+	str = X509_NAME_ENTRY_get_data(X509_NAME_get_entry(peer_name, cn_pos));
 	if (str == NULL)
 		goto on_error;
 
@@ -590,6 +598,10 @@ static int verify_server_cert(SSL *ssl, const char *host)
 			GIT_ERROR_CHECK_ALLOC(peer_cn);
 			memcpy(peer_cn, ASN1_STRING_get0_data(str), size);
 			peer_cn[size] = '\0';
+
+			/* If it contains embedded NULs, don't even try */
+			if (memchr(peer_cn, '\0', size))
+				goto cert_fail_name;
 		} else {
 			goto cert_fail_name;
 		}
