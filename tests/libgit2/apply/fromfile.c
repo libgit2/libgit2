@@ -189,6 +189,28 @@ void test_apply_fromfile__prepend_nocontext(void)
 		"file.txt", 0100644));
 }
 
+void test_apply_fromfile__delete_middle_nocontext(void)
+{
+	git_diff_options diff_opts = GIT_DIFF_OPTIONS_INIT;
+	diff_opts.context_lines = 0;
+
+	cl_git_pass(validate_and_apply_patchfile(
+		FILE_ORIGINAL, strlen(FILE_ORIGINAL),
+		FILE_DELETE_MIDDLE, strlen(FILE_DELETE_MIDDLE),
+		PATCH_ORIGINAL_TO_DELETE_MIDDLE_NOCONTEXT, &diff_opts,
+		"file.txt", 0100644));
+}
+
+void test_apply_fromfile__delete_middle_nocontext_mismatch(void)
+{
+	/* the lines to delete are one line further than the hunk says */
+	cl_git_fail_with(GIT_EAPPLYFAIL, apply_patchfile(
+		FILE_PREPEND, strlen(FILE_PREPEND),
+		FILE_PREPEND, strlen(FILE_PREPEND),
+		PATCH_ORIGINAL_TO_DELETE_MIDDLE_NOCONTEXT,
+		"file.txt", 0100644));
+}
+
 void test_apply_fromfile__append(void)
 {
 	cl_git_pass(validate_and_apply_patchfile(

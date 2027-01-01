@@ -516,8 +516,14 @@ static int apply_hunk(
 	if (hunk->hunk.new_start) {
 		line_num = hunk->hunk.new_start -
 			ctx->skipped_new_lines +
-			ctx->skipped_old_lines -
-			1;
+			ctx->skipped_old_lines;
+
+		/*
+		 * A hunk that only deletes lines, without any context, has
+		 * no lines in the postimage; its start is the line before.
+		 */
+		if (hunk->hunk.new_lines)
+			line_num--;
 	} else {
 		line_num = 0;
 	}

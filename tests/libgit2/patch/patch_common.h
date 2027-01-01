@@ -352,6 +352,61 @@
 	" around some lines\n" \
 	" that will change\n"
 
+/* A deletion in the middle of the file */
+
+#define FILE_DELETE_MIDDLE \
+	"hey!\n" \
+	"this is some context!\n" \
+	"around some lines\n" \
+	"that will change\n" \
+	"yes it is!\n" \
+	"is additional context\n" \
+	"below it!\n"
+
+#define PATCH_ORIGINAL_TO_DELETE_MIDDLE_NOCONTEXT \
+	"diff --git a/file.txt b/file.txt\n" \
+	"index 9432026..1e71bd7 100644\n" \
+	"--- a/file.txt\n" \
+	"+++ b/file.txt\n" \
+	"@@ -6,2 +5,0 @@ yes it is!\n" \
+	"-(this line is changed)\n" \
+	"-and this\n"
+
+/* An insertion at the beginning, and deletions in the middle and at the end */
+
+#define FILE_PREPEND_AND_DELETE \
+	"insert at front\n" \
+	"hey!\n" \
+	"this is some context!\n" \
+	"around some lines\n" \
+	"that will change\n" \
+	"yes it is!\n" \
+	"and this\n" \
+	"is additional context\n"
+
+#define PATCH_ORIGINAL_TO_PREPEND_AND_DELETE_NOCONTEXT \
+	"diff --git a/file.txt b/file.txt\n" \
+	"index 9432026..b0a85b5 100644\n" \
+	"--- a/file.txt\n" \
+	"+++ b/file.txt\n" \
+	"@@ -0,0 +1 @@\n" \
+	"+insert at front\n" \
+	"@@ -6 +6,0 @@ yes it is!\n" \
+	"-(this line is changed)\n" \
+	"@@ -9 +8,0 @@ is additional context\n" \
+	"-below it!\n"
+
+/* Only the deletions of the above */
+
+#define FILE_DELETE_MIDDLE_AND_LASTLINE \
+	"hey!\n" \
+	"this is some context!\n" \
+	"around some lines\n" \
+	"that will change\n" \
+	"yes it is!\n" \
+	"and this\n" \
+	"is additional context\n"
+
 /* An insertion at the end of the file (and the resultant patch) */
 
 #define FILE_APPEND \

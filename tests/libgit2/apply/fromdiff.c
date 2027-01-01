@@ -206,6 +206,28 @@ void test_apply_fromdiff__delete_firstline(void)
 		PATCH_ORIGINAL_TO_DELETE_FIRSTLINE, NULL));
 }
 
+void test_apply_fromdiff__delete_middle_nocontext(void)
+{
+	git_diff_options diff_opts = GIT_DIFF_OPTIONS_INIT;
+	diff_opts.context_lines = 0;
+
+	cl_git_pass(apply_buf(
+		FILE_ORIGINAL, "file.txt",
+		FILE_DELETE_MIDDLE, "file.txt",
+		PATCH_ORIGINAL_TO_DELETE_MIDDLE_NOCONTEXT, &diff_opts));
+}
+
+void test_apply_fromdiff__prepend_and_delete_nocontext(void)
+{
+	git_diff_options diff_opts = GIT_DIFF_OPTIONS_INIT;
+	diff_opts.context_lines = 0;
+
+	cl_git_pass(apply_buf(
+		FILE_ORIGINAL, "file.txt",
+		FILE_PREPEND_AND_DELETE, "file.txt",
+		PATCH_ORIGINAL_TO_PREPEND_AND_DELETE_NOCONTEXT, &diff_opts));
+}
+
 void test_apply_fromdiff__append(void)
 {
 	cl_git_pass(apply_buf(
