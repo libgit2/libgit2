@@ -706,6 +706,14 @@ static int checkout_action_with_wd(
 			} else
 				*action = CHECKOUT_ACTION_IF(FORCE, REMOVE, CONFLICT);
 		}
+		else if (wd->mode == GIT_FILEMODE_TREE &&
+			 checkout_is_skip_worktree(data, delta->old_file.path) &&
+			 !checkout_is_empty_dir(data, wd->path))
+			/*
+			 * A folder in place of a "skip worktree" file may hold
+			 * untracked files, so keep it, even with FORCE.
+			 */
+			*action = CHECKOUT_ACTION__CONFLICT;
 		else if (checkout_is_workdir_modified(data, &delta->old_file, &delta->new_file, wd))
 			*action = checkout_action_dirty(data, wd,
 				CHECKOUT_ACTION__REMOVE_AND_UPDATE,

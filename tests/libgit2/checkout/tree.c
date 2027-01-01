@@ -2220,3 +2220,55 @@ void test_checkout_tree__missing_skip_worktree_file_staged_as_target_is_updated(
 	assert_repo_index_entry(g_repo, "branch_file.txt",
 		BR2_BRANCH_FILE_ID, GIT_FILEMODE_BLOB, true);
 }
+
+/* Makes a tree from master with a folder in place of branch_file.txt. */
+static void branch_file_as_folder_tree(git_tree **out)
+{
+	git_object *master;
+	git_treebuilder *builder;
+	git_oid blob_id, folder_id, tree_id;
+
+	cl_git_pass(git_blob_create_from_buffer(&blob_id, g_repo,
+		"tracked\n", strlen("tracked\n")));
+	cl_git_pass(git_treebuilder_new(&builder, g_repo, NULL));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, "tracked.txt",
+		&blob_id, GIT_FILEMODE_BLOB));
+	cl_git_pass(git_treebuilder_write(&folder_id, builder));
+	git_treebuilder_free(builder);
+
+	cl_git_pass(git_revparse_single(&master, g_repo, "master^{tree}"));
+	cl_git_pass(git_treebuilder_new(&builder, g_repo, (git_tree *)master));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, "branch_file.txt",
+		&folder_id, GIT_FILEMODE_TREE));
+	cl_git_pass(git_treebuilder_write(&tree_id, builder));
+	git_treebuilder_free(builder);
+
+	cl_git_pass(git_tree_lookup(out, g_repo, &tree_id));
+	git_object_free(master);
+}
+
+void test_checkout_tree__keeps_untracked_folder_in_place_of_skip_worktree_file(void)
+{
+	git_tree *target;
+
+	skip_and_remove_branch_file();
+	cl_must_pass(p_mkdir("testrepo/branch_file.txt", 0777));
+	cl_git_mkfile("testrepo/branch_file.txt/untracked.txt", "untracked\n");
+	branch_file_as_folder_tree(&target);
+
+	g_opts.checkout_strategy = GIT_CHECKOUT_SAFE;
+	cl_git_fail_with(GIT_ECONFLICT,
+		git_checkout_tree(g_repo, (git_object *)target, &g_opts));
+	cl_assert_equal_file("untracked\n", 0,
+		"testrepo/branch_file.txt/untracked.txt");
+
+	g_opts.checkout_strategy = GIT_CHECKOUT_FORCE;
+	cl_git_fail_with(GIT_ECONFLICT,
+		git_checkout_tree(g_repo, (git_object *)target, &g_opts));
+	cl_assert_equal_file("untracked\n", 0,
+		"testrepo/branch_file.txt/untracked.txt");
+	assert_repo_index_entry(g_repo, "branch_file.txt",
+		MASTER_BRANCH_FILE_ID, GIT_FILEMODE_BLOB, true);
+
+	git_tree_free(target);
+}
