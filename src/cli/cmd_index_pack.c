@@ -12,8 +12,6 @@
 
 #define COMMAND_NAME "index-pack"
 
-#define BUFFER_SIZE (1024 * 1024)
-
 static int verbose, verify, read_stdin;
 static char *filename;
 static cli_progress progress = CLI_PROGRESS_INIT;
@@ -55,7 +53,7 @@ int cmd_index_pack(int argc, char **argv)
 	git_indexer *idx = NULL;
 	git_indexer_options idx_opts = GIT_INDEXER_OPTIONS_INIT;
 	git_indexer_progress stats = {0};
-	char buf[BUFFER_SIZE];
+	char buf[GIT_BUFSIZE_FILEIO];
 	ssize_t read_len;
 	int fd, ret;
 
