@@ -77,5 +77,8 @@ list(SORT UTIL_SRC_SHA256)
 target_sources(util PRIVATE ${UTIL_SRC} ${UTIL_SRC_OS} ${UTIL_SRC_SHA1} ${UTIL_SRC_SHA256})
 ide_split_sources(util)
 
+set_target_properties(util PROPERTIES C_STANDARD ${LIBGIT2_C_STANDARD})
+set_target_properties(util PROPERTIES C_EXTENSIONS OFF)
+
 target_include_directories(util PRIVATE ${UTIL_INCLUDES} ${LIBGIT2_DEPENDENCY_INCLUDES} PUBLIC ${libgit2_SOURCE_DIR}/include)
 target_include_directories(util SYSTEM PRIVATE ${LIBGIT2_SYSTEM_INCLUDES})
