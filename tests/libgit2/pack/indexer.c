@@ -332,3 +332,24 @@ void test_pack_indexer__no_tmp_files(void)
 	cl_assert(git_str_len(&first_tmp_file) == 0);
 	git_str_dispose(&first_tmp_file);
 }
+
+/* The packfile header declares how many objects the pack holds, but it is
+ * only twelve bytes long: indexer_append must not size its bookkeeping from
+ * that number before it has seen any object data. */
+void test_pack_indexer__huge_header_does_not_preallocate(void)
+{
+	static const unsigned char header[12] = {
+		0x50, 0x41, 0x43, 0x4b,			/* "PACK" */
+		0x00, 0x00, 0x00, 0x02,			/* version 2 */
+		0xff, 0xff, 0xff, 0xff			/* 4294967295 objects */
+	};
+	git_indexer *idx = NULL;
+	git_indexer_progress stats = { 0 };
+
+	cl_git_pass(git_indexer_new(&idx, ".", NULL));
+	cl_git_pass(git_indexer_append(idx, header, sizeof(header), &stats));
+	cl_assert(stats.total_objects == 0xffffffffu);
+	cl_assert_equal_i(0, (int)stats.received_objects);
+
+	git_indexer_free(idx);
+}

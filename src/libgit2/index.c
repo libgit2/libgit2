@@ -2905,6 +2905,7 @@ static int parse_index(git_index *index, const char *buffer, size_t buffer_size)
 {
 	int error = 0;
 	unsigned int i;
+	size_t minimal_entry_size;
 	struct index_header header = { 0 };
 	unsigned char checksum[GIT_HASH_MAX_SIZE];
 	unsigned char zero_checksum[GIT_HASH_MAX_SIZE] = { 0 };
@@ -2941,6 +2942,21 @@ static int parse_index(git_index *index, const char *buffer, size_t buffer_size)
 	seek_forward(INDEX_HEADER_SIZE);
 
 	GIT_ASSERT(!index->entries.length);
+
+	/*
+	 * Every on-disk entry needs at least the fixed-size part of the
+	 * entry plus a NUL-terminated (possibly empty) path, so the data
+	 * left in the buffer bounds the number of entries the header may
+	 * declare.  Reject absurd counts before sizing the entry map for
+	 * them; the map resize is proportional to the declared count and
+	 * a small file used to request a multi-gigabyte allocation.
+	 */
+	if (!(minimal_entry_size = index_entry_path_offset(index->oid_type, 0)))
+		return index_error_invalid("invalid object id type");
+
+	if (!git__count_fits((size_t)header.entry_count,
+			buffer_size - checksum_size, minimal_entry_size + 1))
+		return index_error_invalid("entry count exceeds index size");
 
 	if ((error = git_index_entrymap_resize(&index->entries_map, header.entry_count)) < 0)
 		return error;

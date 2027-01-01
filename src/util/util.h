@@ -241,6 +241,24 @@ GIT_INLINE(size_t) git__size_t_powerof2(size_t v)
 	return git__size_t_bitmask(v) + 1;
 }
 
+/**
+ * Check whether `count` items, each of which occupies at least `item_size`
+ * bytes of its on-disk representation, can be backed by `available` bytes.
+ *
+ * Parsers read a count of items from a file and then size an allocation
+ * with it.  When the bytes the count refers to have already been read, the
+ * number of items cannot exceed what those bytes can hold, so an absurd
+ * count can be rejected before the allocator is asked for whatever the
+ * file claims.
+ */
+GIT_INLINE(bool) git__count_fits(size_t count, size_t available, size_t item_size)
+{
+	if (item_size == 0)
+		return false;
+
+	return count <= available / item_size;
+}
+
 GIT_INLINE(bool) git__isspace_nonlf(int c)
 {
 	return (c == ' ' || c == '\t' || c == '\f' || c == '\r' || c == '\v');

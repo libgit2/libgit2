@@ -30,6 +30,13 @@ struct git_midx_header {
 	uint32_t packfiles;
 };
 
+/*
+ * The Packfile Names chunk stores one NUL-terminated name per packfile,
+ * each of which must end in ".idx" and be longer than that suffix.  The
+ * shortest name we accept is therefore "x.idx" plus its NUL.
+ */
+#define MIDX_MIN_PACKFILE_NAME_SIZE 6
+
 #define MIDX_PACKFILE_NAMES_ID 0x504e414d	   /* "PNAM" */
 #define MIDX_OID_FANOUT_ID 0x4f494446	   /* "OIDF" */
 #define MIDX_OID_LOOKUP_ID 0x4f49444c	   /* "OIDL" */
@@ -63,6 +70,17 @@ static int midx_parse_packfile_names(
 		return midx_error("missing Packfile Names chunk");
 	if (chunk->length == 0)
 		return midx_error("empty Packfile Names chunk");
+
+	/*
+	 * The header declares how many packfile names the chunk holds and we
+	 * size the name vector for that many up front.  Every name needs at
+	 * least MIDX_MIN_PACKFILE_NAME_SIZE bytes, so a small chunk cannot
+	 * hold the declared number of names; reject such a count instead of
+	 * allocating whatever the header claims.
+	 */
+	if (!git__count_fits(packfiles, chunk_size, MIDX_MIN_PACKFILE_NAME_SIZE))
+		return midx_error("packfile count exceeds Packfile Names chunk size");
+
 	if ((error = git_vector_init(&idx->packfile_names, packfiles, git__strcmp_cb)) < 0)
 		return error;
 	for (i = 0; i < packfiles; ++i) {

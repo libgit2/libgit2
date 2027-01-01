@@ -29,6 +29,14 @@
 size_t git_indexer__max_objects = UINT32_MAX;
 size_t git_indexer__max_object_size = UINT31_MAX;
 
+/*
+ * Number of entries we are willing to reserve up front.  The header of a
+ * packfile is twelve bytes long and can claim any number of objects, so the
+ * declared count must not decide how much memory we allocate before we have
+ * actually seen a single entry.
+ */
+#define GIT_INDEXER_INITIAL_CAPACITY 1024
+
 GIT_HASHMAP_OID_SETUP(git_indexer_oidmap, git_oid *);
 
 struct entry {
@@ -918,10 +926,20 @@ int git_indexer_append(git_indexer *idx, const void *data, size_t size, git_inde
 		}
 
 		idx->pack->has_cache = 1;
-		if (git_vector_init(&idx->objects, total_objects, objects_cmp) < 0)
+
+		/*
+		 * `total_objects` comes straight out of the packfile header, so
+		 * size the vectors from what we can hold and let them grow as
+		 * entries really get indexed.
+		 */
+		if (git_vector_init(&idx->objects,
+				min(total_objects, GIT_INDEXER_INITIAL_CAPACITY),
+				objects_cmp) < 0)
 			return -1;
 
-		if (git_vector_init(&idx->deltas, total_objects / 2, NULL) < 0)
+		if (git_vector_init(&idx->deltas,
+				min(total_objects / 2, GIT_INDEXER_INITIAL_CAPACITY),
+				NULL) < 0)
 			return -1;
 
 		stats->total_objects = total_objects;
