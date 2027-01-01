@@ -591,6 +591,48 @@ bool git_fs_path_exists(const char *path)
 	return p_access(path, F_OK) == 0;
 }
 
+#ifdef GIT_WIN32
+static bool file_information(BY_HANDLE_FILE_INFORMATION *info, const char *path)
+{
+	git_win32_path path_w;
+	HANDLE handle;
+	BOOL result;
+
+	if (git_win32_path_from_utf8(path_w, path) < 0)
+		return false;
+
+	handle = CreateFileW(path_w, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+	if (handle == INVALID_HANDLE_VALUE)
+		return false;
+
+	result = GetFileInformationByHandle(handle, info);
+	CloseHandle(handle);
+	return result != 0;
+}
+#endif
+
+bool git_fs_path_same_file(const char *a, const char *b)
+{
+#ifdef GIT_WIN32
+	BY_HANDLE_FILE_INFORMATION one, two;
+
+	if (!strcmp(a, b))
+		return true;
+
+	return file_information(&one, a) && file_information(&two, b) &&
+		(one.nFileIndexHigh || one.nFileIndexLow) &&
+		one.dwVolumeSerialNumber == two.dwVolumeSerialNumber &&
+		one.nFileIndexHigh == two.nFileIndexHigh &&
+		one.nFileIndexLow == two.nFileIndexLow;
+#else
+	struct stat one, two;
+
+	return p_stat(a, &one) == 0 && p_stat(b, &two) == 0 &&
+		one.st_dev == two.st_dev && one.st_ino == two.st_ino;
+#endif
+}
+
 bool git_fs_path_isdir(const char *path)
 {
 	struct stat st;

@@ -241,6 +241,17 @@ static int local_connect(
 	return 0;
 }
 
+/* Return the borrowed source for a plain path, excluding file:// URLs. */
+git_repository *git_transport_local__path_source(git_transport *transport)
+{
+	transport_local *t = (transport_local *)transport;
+
+	if (transport->connect != local_connect || git_net_str_is_url(t->url))
+		return NULL;
+
+	return t->repo;
+}
+
 static int local_set_connect_opts(
 	git_transport *transport,
 	const git_remote_connect_options *connect_opts)

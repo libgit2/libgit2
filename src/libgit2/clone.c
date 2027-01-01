@@ -414,6 +414,21 @@ static int checkout_branch(
 	return error;
 }
 
+/*
+ * Default initialization can turn the source into a valid repository.
+ * A repository callback can supply an existing repository of its own.
+ */
+static int check_source(git_repository *repo, git_repository *src)
+{
+	if (src && git_fs_path_same_file(
+			git_repository_path(repo), git_repository_path(src))) {
+		git_error_set(GIT_ERROR_INVALID, "cannot clone a repository into itself");
+		return GIT_EINVALID;
+	}
+
+	return 0;
+}
+
 static int clone_into(
 	git_repository *repo,
 	git_remote *_remote,
@@ -448,6 +463,10 @@ static int clone_into(
 
 	if ((error = git_remote_connect_ext(remote, GIT_DIRECTION_FETCH,
 			&connect_opts)) < 0)
+		goto cleanup;
+
+	if (!opts->repository_cb &&
+	    (error = check_source(repo, git_transport_local__path_source(remote->transport))) < 0)
 		goto cleanup;
 
 	if ((error = git_remote_oid_type(&oid_type, remote)) < 0 ||
@@ -523,6 +542,10 @@ static int clone_local_into(
 		git_str_dispose(&src_path);
 		return error;
 	}
+
+	if (!opts->repository_cb && !git_net_str_is_url(git_remote_url(remote)) &&
+	    (error = check_source(repo, src)) < 0)
+		goto cleanup;
 
 	/* Propagate the source repository's object format to the target
 	 * so that it can read the copied object database. */
@@ -617,6 +640,8 @@ static int clone_repo(
 	git_clone_options options = GIT_CLONE_OPTIONS_INIT;
 	uint32_t rmdir_flags = GIT_RMDIR_REMOVE_FILES;
 	git_repository_create_cb repository_cb;
+	const char *cleanup_path = local_path;
+	char resolved[GIT_PATH_MAX];
 	void *payload;
 
 	GIT_ASSERT_ARG(out);
@@ -634,16 +659,36 @@ static int clone_repo(
 	if (!options.fetch_opts.depth)
 		options.fetch_opts.download_tags = GIT_REMOTE_DOWNLOAD_TAGS_ALL;
 
-	/* Only clone to a new directory or an empty directory */
-	if (git_fs_path_exists(local_path) && !use_existing && !git_fs_path_is_empty_dir(local_path)) {
-		git_error_set(GIT_ERROR_INVALID,
-			"'%s' exists and is not an empty directory", local_path);
-		return GIT_EEXISTS;
-	}
+	/*
+	 * Make sure parent components resolve before deciding whether we
+	 * are creating a new destination or reusing an existing one.
+	 */
+	if (!options.repository_cb && strstr(local_path, "..") &&
+	    !git_fs_path_exists(local_path) &&
+	    (error = git_futils_mkpath2file(local_path, 0775)) < 0)
+		return error;
 
-	/* Only remove the root directory on failure if we create it */
-	if (git_fs_path_exists(local_path))
+	/* Only clone to a new directory or an empty directory. */
+	if (git_fs_path_exists(local_path)) {
+		/* Preserve a destination symlink on failure. Keep the original
+		 * spelling for init, which treats a trailing ".git" specially. */
+		if (!options.repository_cb && git_fs_path_islink(local_path)) {
+			if (!git_fs_path_realpath(local_path, resolved)) {
+				git_error_set(GIT_ERROR_OS, "failed to resolve '%s'", local_path);
+				return -1;
+			}
+			cleanup_path = resolved;
+		}
+
+		if (!use_existing && !git_fs_path_is_empty_dir(cleanup_path)) {
+			git_error_set(GIT_ERROR_INVALID,
+				"'%s' exists and is not an empty directory", local_path);
+			return GIT_EEXISTS;
+		}
+
+		/* Only remove the root directory on failure if we create it. */
 		rmdir_flags |= GIT_RMDIR_SKIP_ROOT;
+	}
 
 	if (options.repository_cb)
 		repository_cb = options.repository_cb;
@@ -682,7 +727,7 @@ static int clone_repo(
 		git_repository_free(repo);
 		repo = NULL;
 
-		(void)git_futils_rmdir_r(local_path, NULL, rmdir_flags);
+		(void)git_futils_rmdir_r(cleanup_path, NULL, rmdir_flags);
 
 		git_error_restore(last_error);
 	}

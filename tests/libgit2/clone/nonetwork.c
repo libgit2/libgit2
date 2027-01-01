@@ -85,6 +85,51 @@ void test_clone_nonetwork__do_not_clean_existing_directory(void)
 	cl_assert(git_fs_path_is_empty_dir("./foo"));
 }
 
+void test_clone_nonetwork__cannot_clone_from_destination(void)
+{
+	cl_git_fail_with(GIT_EINVALID, git_clone(&g_repo, "foo", "foo", NULL));
+	cl_assert(!g_repo);
+	cl_assert(!git_fs_path_exists("foo"));
+
+	cl_git_fail_with(GIT_EINVALID, git_clone(&g_repo, "foo/.git", "foo", NULL));
+	cl_assert(!g_repo);
+	cl_assert(!git_fs_path_exists("foo"));
+}
+
+void test_clone_nonetwork__cannot_clone_from_existing_empty_destination(void)
+{
+	cl_must_pass(p_mkdir("foo", GIT_DIR_MODE));
+	g_options.bare = true;
+	g_options.local = GIT_CLONE_NO_LOCAL;
+
+	cl_git_fail_with(GIT_EINVALID, git_clone(&g_repo, "./foo/", "foo", &g_options));
+	cl_assert(!g_repo);
+	cl_assert(git_fs_path_is_empty_dir("foo"));
+}
+
+void test_clone_nonetwork__preserve_empty_destination_through_parent(void)
+{
+	cl_must_pass(p_mkdir("foo", GIT_DIR_MODE));
+	cl_must_pass(p_mkdir("foo/dst", GIT_DIR_MODE));
+	cl_git_fail_with(GIT_EINVALID, git_clone(&g_repo, "foo/dst", "foo/sub/../dst", NULL));
+	cl_assert(!g_repo);
+	cl_assert(git_fs_path_is_empty_dir("foo/dst"));
+}
+
+void test_clone_nonetwork__cannot_clone_through_destination_symlink(void)
+{
+	if (!git_fs_path_supports_symlinks(clar_sandbox_path()))
+		cl_skip();
+
+	cl_must_pass(p_mkdir("foo", GIT_DIR_MODE));
+	cl_must_pass(p_symlink("foo", "alias"));
+	cl_git_fail_with(GIT_EINVALID, git_clone(&g_repo, "foo", "alias", NULL));
+	cl_assert(!g_repo);
+	cl_assert(git_fs_path_islink("alias"));
+	cl_assert(git_fs_path_is_empty_dir("foo"));
+	cl_must_pass(p_unlink("alias"));
+}
+
 void test_clone_nonetwork__local(void)
 {
 	cl_git_pass(git_clone(&g_repo, cl_git_fixture_url("testrepo.git"), "./foo", &g_options));

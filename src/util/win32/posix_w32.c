@@ -691,6 +691,20 @@ static int getfinalpath_w(
 	return (int)git_win32_path_remove_namespace(dest, dwChars);
 }
 
+/* Unlike p_realpath, follow junctions and directory symlinks. */
+char *git_fs_path_realpath(const char *path, char *out)
+{
+	git_win32_path path_w, target_w;
+
+	if (git_win32_path_from_utf8(path_w, path) < 0 ||
+	    getfinalpath_w(target_w, path_w) < 0 ||
+	    git_utf8_from_16(out, GIT_PATH_MAX, target_w) < 0)
+		return NULL;
+
+	git_fs_path_mkposix(out);
+	return out;
+}
+
 static int follow_and_lstat_link(git_win32_path path, struct stat *buf)
 {
 	git_win32_path target_w;
