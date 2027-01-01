@@ -870,3 +870,38 @@ void test_diff_tree__pathspec_with_unmodified_sibling(void)
 		diff = NULL;
 	}
 }
+
+void test_diff_tree__null_tree_expands_subtrees(void)
+{
+	const char *paths[] = {
+		"dir/a", "one\n", "dir/sub/b", "two\n", "file", "three\n", NULL
+	};
+	const char *expected[] = { "dir/a", "dir/sub/b", "file" };
+	const git_diff_delta *delta;
+	size_t i;
+
+	g_repo = cl_git_sandbox_init("empty_standard_repo");
+
+	a = create_tree(paths);
+
+	cl_git_pass(git_diff_tree_to_tree(&diff, g_repo, NULL, a, &opts));
+	cl_assert_equal_i(ARRAY_SIZE(expected), git_diff_num_deltas(diff));
+
+	for (i = 0; i < ARRAY_SIZE(expected); i++) {
+		delta = git_diff_get_delta(diff, i);
+		cl_assert_equal_i(GIT_DELTA_ADDED, delta->status);
+		cl_assert_equal_s(expected[i], delta->new_file.path);
+	}
+
+	git_diff_free(diff);
+	diff = NULL;
+
+	cl_git_pass(git_diff_tree_to_tree(&diff, g_repo, a, NULL, &opts));
+	cl_assert_equal_i(ARRAY_SIZE(expected), git_diff_num_deltas(diff));
+
+	for (i = 0; i < ARRAY_SIZE(expected); i++) {
+		delta = git_diff_get_delta(diff, i);
+		cl_assert_equal_i(GIT_DELTA_DELETED, delta->status);
+		cl_assert_equal_s(expected[i], delta->old_file.path);
+	}
+}
