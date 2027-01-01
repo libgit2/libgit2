@@ -63,7 +63,12 @@ typedef struct {
  * the system resets the connection, which takes about a minute.
  */
 typedef struct {
-	git_refcount rc;
+	/*
+	 * Callbacks run on other threads even when libgit2 is built without
+	 * thread support, where `git_atomic32` is not atomic. Use the
+	 * compiler's atomic functions for this and `framer_started`.
+	 */
+	int refcount;
 
 	nw_connection_t connection;
 	dispatch_queue_t queue;
@@ -88,7 +93,7 @@ typedef struct {
 	int framer_read_wanted;
 
 	/* Set the first time that a framer starts. */
-	git_atomic32 framer_started;
+	int framer_started;
 
 	/* Results; the semaphore is signaled after they have been set. */
 	dispatch_semaphore_t connect_done;
@@ -141,12 +146,13 @@ static void nf_connection_free(nf_connection *conn)
 
 GIT_INLINE(void) nf_connection_retain(nf_connection *conn)
 {
-	GIT_REFCOUNT_INC(conn);
+	__atomic_add_fetch(&conn->refcount, 1, __ATOMIC_SEQ_CST);
 }
 
 GIT_INLINE(void) nf_connection_release(nf_connection *conn)
 {
-	GIT_REFCOUNT_DEC(conn, nf_connection_free);
+	if (__atomic_sub_fetch(&conn->refcount, 1, __ATOMIC_SEQ_CST) == 0)
+		nf_connection_free(conn);
 }
 
 static void nf_error_save(nf_error *out, nw_error_t error)
@@ -347,7 +353,7 @@ static nw_framer_start_result_t nf_framer_start(nf_connection *conn, nw_framer_t
 	 * try the host's other addresses, or try to reconnect, and start
 	 * another framer. We only ever use the first.
 	 */
-	if (git_atomic32_inc(&conn->framer_started) != 1) {
+	if (__atomic_add_fetch(&conn->framer_started, 1, __ATOMIC_SEQ_CST) != 1) {
 		nw_framer_set_input_handler(framer, ^size_t(nw_framer_t input_framer) {
 			GIT_UNUSED(input_framer);
 			return 0;
