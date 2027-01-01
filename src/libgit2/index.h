@@ -60,6 +60,7 @@ struct git_index {
 	git_vector_cmp reuc_search;
 
 	unsigned int version;
+	unsigned int sparse:1;
 };
 
 struct git_index_iterator {
@@ -171,6 +172,12 @@ GIT_INLINE(int) git_index_is_dirty(git_index *index)
 }
 
 extern int git_index_read_safely(git_index *index);
+
+extern int git_index__open_ext_for_repo(
+	git_index **index_out,
+	const char *index_path,
+	const git_index_options *opts,
+	git_repository *repo);
 
 typedef struct {
 	git_index *index;
