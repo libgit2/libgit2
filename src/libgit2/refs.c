@@ -9,6 +9,7 @@
 
 #include "hash.h"
 #include "repository.h"
+#include "commit.h"
 #include "futils.h"
 #include "filebuf.h"
 #include "pack.h"
@@ -1206,10 +1207,10 @@ int git_reference__update_for_commit(
 	int error;
 
 	if ((error = git_commit_lookup(&commit, repo, id)) < 0 ||
-		(error = git_str_printf(&reflog_msg, "%s%s: %s",
+		(error = git_str_printf(&reflog_msg, "%s%s: ",
 			operation ? operation : "commit",
-			commit_type(commit),
-			git_commit_summary(commit))) < 0)
+			commit_type(commit))) < 0 ||
+		(error = git_commit__utf8_summary(&reflog_msg, commit)) < 0)
 		goto done;
 
 	who = git_commit_committer(commit);

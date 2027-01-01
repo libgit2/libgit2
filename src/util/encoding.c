@@ -6,6 +6,7 @@
  */
 
 #include "encoding.h"
+#include "utf8.h"
 
 bool git_encoding_equal(const char *a, const char *b)
 {
@@ -20,6 +21,41 @@ bool git_encoding_equal(const char *a, const char *b)
 	}
 
 	return !git__strcasecmp(a, b);
+}
+
+int git_encoding_ensure_utf8(
+	git_str *out,
+	const char *text,
+	size_t text_len)
+{
+	unsigned char c;
+	uint32_t codepoint;
+	size_t start = 0, i = 0;
+	int len;
+
+	GIT_ASSERT_ARG(out);
+	GIT_ASSERT_ARG(text);
+
+	while (i < text_len) {
+		len = git_utf8_iterate(&codepoint, text + i, text_len - i);
+
+		if (len > 0) {
+			i += len;
+			continue;
+		}
+
+		git_str_put(out, text + start, i - start);
+
+		c = (unsigned char)text[i++];
+		git_str_putc(out, (char)(0xc0 | (c >> 6)));
+		git_str_putc(out, (char)(0x80 | (c & 0x3f)));
+
+		start = i;
+	}
+
+	git_str_put(out, text + start, i - start);
+
+	return git_str_oom(out) ? -1 : 0;
 }
 
 #ifdef GIT_I18N_ICONV

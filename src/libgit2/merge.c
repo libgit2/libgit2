@@ -3083,6 +3083,7 @@ static const char *merge_their_label(const char *branchname)
 
 static int merge_normalize_checkout_opts(
 	git_checkout_options *out,
+	git_str *ancestor_label,
 	git_repository *repo,
 	const git_checkout_options *given_checkout_opts,
 	unsigned int checkout_strategy,
@@ -3104,12 +3105,16 @@ static int merge_normalize_checkout_opts(
 	out->checkout_strategy = checkout_strategy;
 
 	if (!out->ancestor_label) {
-		if (ancestor && ancestor->type == GIT_ANNOTATED_COMMIT_REAL)
-			out->ancestor_label = git_commit_summary(ancestor->commit);
-		else if (ancestor)
+		if (ancestor && ancestor->type == GIT_ANNOTATED_COMMIT_REAL) {
+			if ((error = git_commit__utf8_summary(ancestor_label, ancestor->commit)) < 0)
+				return error;
+
+			out->ancestor_label = git_str_cstr(ancestor_label);
+		} else if (ancestor) {
 			out->ancestor_label = "merged common ancestors";
-		else
+		} else {
 			out->ancestor_label = "empty base";
+		}
 	}
 
 	if (!out->our_label) {
@@ -3508,6 +3513,7 @@ int git_merge(
 	git_annotated_commit *our_head = NULL, *base = NULL;
 	git_index *repo_index = NULL, *index = NULL;
 	git_indexwriter indexwriter = GIT_INDEXWRITER_INIT;
+	git_str ancestor_label = GIT_STR_INIT;
 	unsigned int checkout_strategy;
 	int error = 0;
 
@@ -3551,7 +3557,7 @@ int git_merge(
 
 	/* check out the merge results */
 
-	if ((error = merge_normalize_checkout_opts(&checkout_opts, repo,
+	if ((error = merge_normalize_checkout_opts(&checkout_opts, &ancestor_label, repo,
 			given_checkout_opts, checkout_strategy,
 			base, our_head, their_heads, their_heads_len)) < 0 ||
 		(error = git_checkout_index(repo, index, &checkout_opts)) != 0)
@@ -3569,6 +3575,7 @@ done:
 	git_annotated_commit_free(base);
 	git_reference_free(our_ref);
 	git_index_free(repo_index);
+	git_str_dispose(&ancestor_label);
 
 	return error;
 }

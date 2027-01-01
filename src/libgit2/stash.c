@@ -59,14 +59,16 @@ static int append_abbreviated_oid(git_str *out, const git_oid *b_commit)
 
 static int append_commit_description(git_str *out, git_commit *commit)
 {
-	const char *summary = git_commit_summary(commit);
-	GIT_ERROR_CHECK_ALLOC(summary);
+	int error;
 
 	if (append_abbreviated_oid(out, git_commit_id(commit)) < 0)
 		return -1;
 
 	git_str_putc(out, ' ');
-	git_str_puts(out, summary);
+
+	if ((error = git_commit__utf8_summary(out, commit)) < 0)
+		return error;
+
 	git_str_putc(out, '\n');
 
 	return git_str_oom(out) ? -1 : 0;

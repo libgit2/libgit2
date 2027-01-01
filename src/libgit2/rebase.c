@@ -785,11 +785,14 @@ done:
 	return error;
 }
 
-static void normalize_checkout_options_for_apply(
+static int normalize_checkout_options_for_apply(
 	git_checkout_options *checkout_opts,
+	git_str *their_label,
 	git_rebase *rebase,
 	git_commit *current_commit)
 {
+	int error;
+
 	memcpy(checkout_opts, &rebase->options.checkout_options, sizeof(git_checkout_options));
 
 	if (!checkout_opts->ancestor_label)
@@ -799,11 +802,17 @@ static void normalize_checkout_options_for_apply(
 		if (!checkout_opts->our_label)
 			checkout_opts->our_label = rebase->onto_name;
 
-		if (!checkout_opts->their_label)
-			checkout_opts->their_label = git_commit_summary(current_commit);
+		if (!checkout_opts->their_label) {
+			if ((error = git_commit__utf8_summary(their_label, current_commit)) < 0)
+				return error;
+
+			checkout_opts->their_label = git_str_cstr(their_label);
+		}
 	} else {
 		abort();
 	}
+
+	return 0;
 }
 
 GIT_INLINE(int) rebase_movenext(git_rebase *rebase)
@@ -823,7 +832,7 @@ static int rebase_next_merge(
 	git_rebase_operation **out,
 	git_rebase *rebase)
 {
-	git_str path = GIT_STR_INIT;
+	git_str path = GIT_STR_INIT, their_label = GIT_STR_INIT;
 	git_commit *current_commit = NULL, *parent_commit = NULL;
 	git_tree *current_tree = NULL, *head_tree = NULL, *parent_tree = NULL;
 	git_index *index = NULL;
@@ -855,9 +864,8 @@ static int rebase_next_merge(
 
 	git_oid_tostr(current_idstr, GIT_OID_MAX_HEXSIZE + 1, &operation->id);
 
-	normalize_checkout_options_for_apply(&checkout_opts, rebase, current_commit);
-
-	if ((error = git_indexwriter_init_for_operation(&indexwriter, rebase->repo, &checkout_opts.checkout_strategy)) < 0 ||
+	if ((error = normalize_checkout_options_for_apply(&checkout_opts, &their_label, rebase, current_commit)) < 0 ||
+		(error = git_indexwriter_init_for_operation(&indexwriter, rebase->repo, &checkout_opts.checkout_strategy)) < 0 ||
 		(error = rebase_setupfile(rebase, MSGNUM_FILE, 0, "%" PRIuZ "\n", rebase->current+1)) < 0 ||
 		(error = rebase_setupfile(rebase, CURRENT_FILE, 0, "%s\n", current_idstr)) < 0 ||
 		(error = git_merge_trees(&index, rebase->repo, parent_tree, head_tree, current_tree, &rebase->options.merge_options)) < 0 ||
@@ -877,6 +885,7 @@ done:
 	git_commit_free(parent_commit);
 	git_commit_free(current_commit);
 	git_str_dispose(&path);
+	git_str_dispose(&their_label);
 
 	return error;
 }
@@ -1032,6 +1041,8 @@ static int rebase_commit__create(
 	git_rebase_operation *operation;
 	git_commit *current_commit = NULL, *commit = NULL;
 	git_tree *parent_tree = NULL, *tree = NULL;
+	git_encoding_converter converter = GIT_ENCODING_CONVERTER_INIT;
+	git_commit_text text = { NULL };
 	git_oid tree_id, commit_id;
 	int error;
 
@@ -1055,12 +1066,16 @@ static int rebase_commit__create(
 		goto done;
 	}
 
+	if ((error = git_commit__text_for_rewrite(&text, current_commit,
+			message_encoding, &converter)) < 0)
+		goto done;
+
 	if (!author)
-		author = git_commit_author(current_commit);
+		author = text.author;
 
 	if (!message) {
-		message_encoding = git_commit_message_encoding(current_commit);
-		message = git_commit_message(current_commit);
+		message = text.message;
+		message_encoding = text.encoding;
 	}
 
 	git_error_clear();
@@ -1100,6 +1115,8 @@ done:
 	if (error < 0)
 		git_commit_free(commit);
 
+	git_commit_text_dispose(&text);
+	git_encoding_converter_dispose(&converter);
 	git_commit_free(current_commit);
 	git_tree_free(parent_tree);
 	git_tree_free(tree);

@@ -8,6 +8,7 @@
 #include "common.h"
 
 #include "repository.h"
+#include "commit.h"
 #include "filebuf.h"
 #include "merge.h"
 #include "vector.h"
@@ -171,8 +172,9 @@ int git_cherrypick(
 	git_reference *our_ref = NULL;
 	git_commit *our_commit = NULL;
 	char commit_oidstr[GIT_OID_MAX_HEXSIZE + 1];
-	const char *commit_msg, *commit_summary;
-	git_str their_label = GIT_STR_INIT;
+	git_encoding_converter converter = GIT_ENCODING_CONVERTER_INIT;
+	git_commit_text text = { NULL };
+	git_str summary = GIT_STR_INIT, their_label = GIT_STR_INIT;
 	git_index *index = NULL;
 	git_indexwriter indexwriter = GIT_INDEXWRITER_INIT;
 	int error = 0;
@@ -185,16 +187,14 @@ int git_cherrypick(
 	if ((error = git_repository__ensure_not_bare(repo, "cherry-pick")) < 0)
 		return error;
 
-	if ((commit_msg = git_commit_message(commit)) == NULL ||
-		(commit_summary = git_commit_summary(commit)) == NULL) {
-		error = -1;
+	if ((error = git_commit__text(&text, commit, NULL, &converter)) < 0 ||
+		(error = git_commit__message_summary(&summary, text.message)) < 0)
 		goto on_error;
-	}
 
 	git_oid_nfmt(commit_oidstr, sizeof(commit_oidstr), git_commit_id(commit));
 
-	if ((error = write_merge_msg(repo, commit_msg)) < 0 ||
-		(error = git_str_printf(&their_label, "%.7s... %s", commit_oidstr, commit_summary)) < 0 ||
+	if ((error = write_merge_msg(repo, text.message)) < 0 ||
+		(error = git_str_printf(&their_label, "%.7s... %s", commit_oidstr, git_str_cstr(&summary))) < 0 ||
 		(error = cherrypick_normalize_opts(repo, &opts, given_opts, git_str_cstr(&their_label))) < 0 ||
 		(error = git_indexwriter_init_for_operation(&indexwriter, repo, &opts.checkout_opts.checkout_strategy)) < 0 ||
 		(error = write_cherrypick_head(repo, git_commit_id(commit))) < 0 ||
@@ -218,6 +218,9 @@ done:
 	git_commit_free(our_commit);
 	git_reference_free(our_ref);
 	git_str_dispose(&their_label);
+	git_str_dispose(&summary);
+	git_commit_text_dispose(&text);
+	git_encoding_converter_dispose(&converter);
 
 	return error;
 }

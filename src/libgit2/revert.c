@@ -8,6 +8,7 @@
 #include "common.h"
 
 #include "repository.h"
+#include "commit.h"
 #include "filebuf.h"
 #include "merge.h"
 #include "index.h"
@@ -172,8 +173,7 @@ int git_revert(
 	git_reference *our_ref = NULL;
 	git_commit *our_commit = NULL;
 	char commit_id[GIT_OID_MAX_HEXSIZE + 1];
-	const char *commit_msg;
-	git_str their_label = GIT_STR_INIT;
+	git_str summary = GIT_STR_INIT, their_label = GIT_STR_INIT;
 	git_index *index = NULL;
 	git_indexwriter indexwriter = GIT_INDEXWRITER_INIT;
 	int error;
@@ -188,16 +188,12 @@ int git_revert(
 
 	git_oid_tostr(commit_id, GIT_OID_MAX_HEXSIZE + 1, git_commit_id(commit));
 
-	if ((commit_msg = git_commit_summary(commit)) == NULL) {
-		error = -1;
-		goto on_error;
-	}
-
-	if ((error = git_str_printf(&their_label, "parent of %.7s... %s", commit_id, commit_msg)) < 0 ||
+	if ((error = git_commit__utf8_summary(&summary, commit)) < 0 ||
+		(error = git_str_printf(&their_label, "parent of %.7s... %s", commit_id, git_str_cstr(&summary))) < 0 ||
 		(error = revert_normalize_opts(repo, &opts, given_opts, git_str_cstr(&their_label))) < 0 ||
 		(error = git_indexwriter_init_for_operation(&indexwriter, repo, &opts.checkout_opts.checkout_strategy)) < 0 ||
 		(error = write_revert_head(repo, git_commit_id(commit))) < 0 ||
-		(error = write_merge_msg(repo, commit_id, commit_msg)) < 0 ||
+		(error = write_merge_msg(repo, commit_id, git_str_cstr(&summary))) < 0 ||
 		(error = git_repository_head(&our_ref, repo)) < 0 ||
 		(error = git_reference_peel((git_object **)&our_commit, our_ref, GIT_OBJECT_COMMIT)) < 0 ||
 		(error = git_revert_commit(&index, repo, commit, our_commit, opts.mainline, &opts.merge_opts)) < 0 ||
@@ -218,6 +214,7 @@ done:
 	git_commit_free(our_commit);
 	git_reference_free(our_ref);
 	git_str_dispose(&their_label);
+	git_str_dispose(&summary);
 
 	return error;
 }

@@ -269,7 +269,8 @@ typedef enum {
 	GIT_OPT_GET_USER_AGENT_PRODUCT,
 	GIT_OPT_ADD_SSL_X509_CERT,
 	GIT_OPT_GET_PACK_MAX_OBJECT_SIZE,
-	GIT_OPT_SET_PACK_MAX_OBJECT_SIZE
+	GIT_OPT_SET_PACK_MAX_OBJECT_SIZE,
+	GIT_OPT_ENABLE_STRICT_COMMIT_ENCODING
 } git_libgit2_opt_t;
 
 /**
@@ -587,6 +588,14 @@ typedef enum {
  *      > Set the maximum size of an object that libgit2 will allow in
  *      > a pack file when downloading a pack file from a remote.
  *      > The default is 2 GiB.
+ *
+ *	 opts(GIT_OPT_ENABLE_STRICT_COMMIT_ENCODING, int enabled)
+ *
+ *		> Reject text that is not valid UTF-8 when creating a commit,
+ *		> with `GIT_EINVALID`, unless the commit has another encoding.
+ *		> When this is disabled, any invalid bytes are treated as
+ *		> Latin-1, and converted, for compatibility with git. This
+ *		> defaults to disabled.
  *
  * @param option Option key
  * @return 0 on success, <0 on failure

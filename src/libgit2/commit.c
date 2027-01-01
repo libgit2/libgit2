@@ -24,6 +24,8 @@
 #include "oidarray.h"
 #include "grafts.h"
 
+bool git_commit__strict_encoding = false;
+
 void git_commit__free(void *_commit)
 {
 	git_commit *commit = _commit;
@@ -40,6 +42,152 @@ void git_commit__free(void *_commit)
 	git__free(commit->body);
 
 	git__free(commit);
+}
+
+static int convert_text(
+	char **text,
+	const char *to,
+	const char *from,
+	git_encoding_converter *converter)
+{
+	git_str converted = GIT_STR_INIT;
+	int error;
+
+	if (!**text)
+		return 0;
+
+	if ((error = git_encoding_convert(&converted, converter,
+			*text, strlen(*text), to, from)) < 0)
+		goto done;
+
+	/* Don't lose text that isn't a string once it's converted */
+	if (!converted.size || memchr(converted.ptr, '\0', converted.size)) {
+		error = GIT_EINVALID;
+		goto done;
+	}
+
+	git__free(*text);
+	*text = git_str_detach(&converted);
+
+done:
+	git_str_dispose(&converted);
+	return error;
+}
+
+static int convert_signature_field(
+	char **field,
+	const char *to,
+	const char *from,
+	git_encoding_converter *converter)
+{
+	const char *delimiters = "<>\n";
+	bool had_delimiter = (strpbrk(*field, delimiters) != NULL);
+	int error;
+
+	if ((error = convert_text(field, to, from, converter)) < 0)
+		return error;
+
+	/*
+	 * Some encodings, like UTF-7, can hide the characters that delimit a
+	 * signature; don't let them change the headers of a new commit.
+	 */
+	if (!had_delimiter && strpbrk(*field, delimiters))
+		return GIT_EINVALID;
+
+	return 0;
+}
+
+static int convert_signature(
+	git_signature *signature,
+	const char *to,
+	const char *from,
+	git_encoding_converter *converter)
+{
+	int error;
+
+	if ((error = convert_signature_field(&signature->name, to, from, converter)) < 0)
+		return error;
+
+	return convert_signature_field(&signature->email, to, from, converter);
+}
+
+static int copy_text(git_commit_text *out, const git_commit *commit)
+{
+	memset(out, 0, sizeof(*out));
+
+	if (git_signature_dup(&out->author, commit->author) < 0 ||
+	    git_signature_dup(&out->committer, commit->committer) < 0 ||
+	    (out->message = git__strdup(git_commit_message(commit))) == NULL) {
+		git_commit_text_dispose(out);
+		return -1;
+	}
+
+	out->encoding = commit->message_encoding;
+	return 0;
+}
+
+int git_commit__text(
+	git_commit_text *out,
+	const git_commit *commit,
+	const char *encoding,
+	git_encoding_converter *converter)
+{
+	const char *to = encoding ? encoding : "UTF-8";
+	const char *from = commit->message_encoding ?
+		commit->message_encoding : "UTF-8";
+	int error;
+
+	if (copy_text(out, commit) < 0)
+		return -1;
+
+	if (!git_encoding_equal(to, from) &&
+	    ((error = convert_signature(out->author, to, from, converter)) < 0 ||
+	     (error = convert_signature(out->committer, to, from, converter)) < 0 ||
+	     (error = convert_text(&out->message, to, from, converter)) < 0)) {
+		git_commit_text_dispose(out);
+
+		if (error != GIT_ENOTSUPPORTED && error != GIT_EINVALID)
+			return error;
+
+		git_error_clear();
+		return copy_text(out, commit);
+	}
+
+	out->encoding = encoding;
+	return 0;
+}
+
+static bool is_utf8(const char *encoding)
+{
+	return !encoding || git_encoding_equal(encoding, "UTF-8");
+}
+
+int git_commit__text_for_rewrite(
+	git_commit_text *out,
+	const git_commit *commit,
+	const char *encoding,
+	git_encoding_converter *converter)
+{
+	int error;
+
+	if ((error = git_commit__text(out, commit, encoding, converter)) < 0)
+		return error;
+
+	if (is_utf8(encoding))
+		out->encoding = encoding;
+
+	return 0;
+}
+
+void git_commit_text_dispose(git_commit_text *text)
+{
+	if (!text)
+		return;
+
+	git_signature_free(text->author);
+	git_signature_free(text->committer);
+	git__free(text->message);
+	memset(text, 0, sizeof(*text));
 }
 
 int git_commit_create_ext_options_init(
@@ -92,6 +240,68 @@ static int format_header_field(git_str *out, const char *field, const char *cont
 	return git_str_oom(out) ? -1 : 0;
 }
 
+static bool has_utf8_text(const git_commit_create_ext_options *opts)
+{
+	size_t i;
+
+	if (!opts)
+		return true;
+
+	if (!is_utf8(opts->message_encoding))
+		return false;
+
+	for (i = 0; i < opts->extra_headers_len; i++) {
+		if (!strcmp(opts->extra_headers[i].field, "encoding") &&
+		    !is_utf8(opts->extra_headers[i].value))
+			return false;
+	}
+
+	return true;
+}
+
+/*
+ * Make sure that the commit, from the given position, is valid UTF-8.
+ * Returns GIT_EINVALID if it's not, and we're strict about that.
+ */
+static int ensure_utf8(git_str *commit, size_t start)
+{
+	git_str valid = GIT_STR_INIT;
+	size_t len = commit->size - start;
+	int error;
+
+	if ((error = git_encoding_ensure_utf8(&valid, commit->ptr + start, len)) < 0)
+		goto done;
+
+	/* Invalid bytes always get longer */
+	if (valid.size == len)
+		goto done;
+
+	if (git_commit__strict_encoding) {
+		git_error_set(GIT_ERROR_INVALID, "commit is not valid UTF-8, and does not have another encoding");
+		error = GIT_EINVALID;
+		goto done;
+	}
+
+	/*
+	 * TODO: issue warning when warning API is available. Core git's
+	 * warning is:
+	 *
+	 * Warning: commit message did not conform to UTF-8.
+	 * You may want to amend it after fixing the message, or set the config
+	 * variable i18n.commitEncoding to the encoding your project uses.
+	 *
+	 * We don't support i18n.commitEncoding, so we should suggest setting
+	 * the `message_encoding` instead.
+	 */
+
+	git_str_truncate(commit, start);
+	error = git_str_put(commit, valid.ptr, valid.size);
+
+done:
+	git_str_dispose(&valid);
+	return error;
+}
+
 static int git_commit__create_buffer_internal(
 	git_str *out,
 	const git_signature *author,
@@ -101,11 +311,14 @@ static int git_commit__create_buffer_internal(
 	git_array_oid_t *parents,
 	const git_commit_create_ext_options *opts)
 {
-	size_t i = 0;
+	size_t start, i = 0;
 	const git_oid *parent;
+	int error = -1;
 
 	GIT_ASSERT_ARG(out);
 	GIT_ASSERT_ARG(tree);
+
+	start = out->size;
 
 	if (git_object__write_oid_header(out, "tree ", tree) < 0)
 		goto on_error;
@@ -139,11 +352,14 @@ static int git_commit__create_buffer_internal(
 	if (git_str_puts(out, message) < 0)
 		goto on_error;
 
+	if (has_utf8_text(opts) && (error = ensure_utf8(out, start)) < 0)
+		goto on_error;
+
 	return 0;
 
 on_error:
 	git_str_dispose(out);
-	return -1;
+	return error;
 }
 
 static int validate_tree_and_parents(git_array_oid_t *parents, git_repository *repo, const git_oid *tree,
@@ -498,21 +714,14 @@ int git_commit_amend(
 	git_oid tree_id;
 	git_reference *ref = NULL;
 	git_commit_create_ext_options opts = GIT_COMMIT_CREATE_EXT_OPTIONS_INIT;
+	git_encoding_converter converter = GIT_ENCODING_CONVERTER_INIT;
+	git_commit_text text = { NULL };
 	int error;
 
 	GIT_ASSERT_ARG(id);
 	GIT_ASSERT_ARG(commit_to_amend);
 
 	repo = git_commit_owner(commit_to_amend);
-
-	if (!author)
-		author = git_commit_author(commit_to_amend);
-	if (!committer)
-		committer = git_commit_committer(commit_to_amend);
-	if (!message_encoding)
-		message_encoding = git_commit_message_encoding(commit_to_amend);
-	if (!message)
-		message = git_commit_message(commit_to_amend);
 
 	if (!tree) {
 		git_tree *old_tree;
@@ -535,6 +744,19 @@ int git_commit_amend(
 		}
 	}
 
+	if ((error = git_commit__text_for_rewrite(&text, commit_to_amend,
+			message_encoding, &converter)) < 0)
+		goto done;
+
+	if (!author)
+		author = text.author;
+	if (!committer)
+		committer = text.committer;
+	if (!message) {
+		message = text.message;
+		message_encoding = text.encoding;
+	}
+
 	opts.message_encoding = message_encoding;
 
 	error = git_commit__create_internal(
@@ -542,12 +764,14 @@ int git_commit_amend(
 		commit_parent_for_amend, (void *)commit_to_amend,
 		&opts, false);
 
-	if (!error && update_ref) {
+	if (!error && update_ref)
 		error = git_reference__update_for_commit(
 			repo, ref, NULL, id, "commit");
-		git_reference_free(ref);
-	}
 
+done:
+	git_commit_text_dispose(&text);
+	git_encoding_converter_dispose(&converter);
+	git_reference_free(ref);
 	return error;
 }
 
@@ -758,53 +982,75 @@ const char *git_commit_message(const git_commit *commit)
 	return message;
 }
 
+int git_commit__message_summary(git_str *out, const char *message)
+{
+	const char *msg, *space, *next;
+	bool space_contains_newline = false;
+
+	for (msg = message, space = NULL; *msg; ++msg) {
+		char next_character = msg[0];
+		/* stop processing at the end of the first paragraph */
+		if (next_character == '\n') {
+			if (!msg[1])
+				break;
+			if (msg[1] == '\n')
+				break;
+			/* stop processing if next line contains only whitespace */
+			next = msg + 1;
+			while (*next && git__isspace_nonlf(*next)) {
+				++next;
+			}
+			if (!*next || *next == '\n')
+				break;
+		}
+		/* record the beginning of contiguous whitespace runs */
+		if (git__isspace(next_character)) {
+			if(space == NULL) {
+				space = msg;
+				space_contains_newline = false;
+			}
+			space_contains_newline |= next_character == '\n';
+		}
+		/* the next character is non-space */
+		else {
+			/* process any recorded whitespace */
+			if (space) {
+				if(space_contains_newline)
+					git_str_putc(out, ' '); /* if the space contains a newline, collapse to ' ' */
+				else
+					git_str_put(out, space, (msg - space)); /* otherwise copy it */
+				space = NULL;
+			}
+			/* copy the next character */
+			git_str_putc(out, next_character);
+		}
+	}
+
+	return git_str_oom(out) ? -1 : 0;
+}
+
+int git_commit__utf8_summary(git_str *out, const git_commit *commit)
+{
+	git_encoding_converter converter = GIT_ENCODING_CONVERTER_INIT;
+	git_commit_text text = { NULL };
+	int error;
+
+	if ((error = git_commit__text(&text, commit, NULL, &converter)) == 0)
+		error = git_commit__message_summary(out, text.message);
+
+	git_commit_text_dispose(&text);
+	git_encoding_converter_dispose(&converter);
+	return error;
+}
+
 const char *git_commit_summary(git_commit *commit)
 {
 	git_str summary = GIT_STR_INIT;
-	const char *msg, *space, *next;
-	bool space_contains_newline = false;
 
 	GIT_ASSERT_ARG_WITH_RETVAL(commit, NULL);
 
 	if (!commit->summary) {
-		for (msg = git_commit_message(commit), space = NULL; *msg; ++msg) {
-			char next_character = msg[0];
-			/* stop processing at the end of the first paragraph */
-			if (next_character == '\n') {
-				if (!msg[1])
-					break;
-				if (msg[1] == '\n')
-					break;
-				/* stop processing if next line contains only whitespace */
-				next = msg + 1;
-				while (*next && git__isspace_nonlf(*next)) {
-					++next;
-				}
-				if (!*next || *next == '\n')
-					break;
-			}
-			/* record the beginning of contiguous whitespace runs */
-			if (git__isspace(next_character)) {
-				if(space == NULL) {
-					space = msg;
-					space_contains_newline = false;
-				}
-				space_contains_newline |= next_character == '\n';
-			}
-			/* the next character is non-space */
-			else {
-				/* process any recorded whitespace */
-				if (space) {
-					if(space_contains_newline)
-						git_str_putc(&summary, ' '); /* if the space contains a newline, collapse to ' ' */
-					else
-						git_str_put(&summary, space, (msg - space)); /* otherwise copy it */
-					space = NULL;
-				}
-				/* copy the next character */
-				git_str_putc(&summary, next_character);
-			}
-		}
+		git_commit__message_summary(&summary, git_commit_message(commit));
 
 		commit->summary = git_str_detach(&summary);
 		if (!commit->summary)
@@ -814,28 +1060,40 @@ const char *git_commit_summary(git_commit *commit)
 	return commit->summary;
 }
 
-const char *git_commit_body(git_commit *commit)
+int git_commit__message_body(git_str *out, const char *message)
 {
 	const char *msg, *end;
+
+	/* search for end of summary */
+	for (msg = message; *msg; ++msg)
+		if (msg[0] == '\n' && (!msg[1] || msg[1] == '\n'))
+			break;
+
+	/* trim leading and trailing whitespace */
+	for (; *msg; ++msg)
+		if (!git__isspace(*msg))
+			break;
+	for (end = msg + strlen(msg) - 1; msg <= end; --end)
+		if (!git__isspace(*end))
+			break;
+
+	if (*msg)
+		git_str_put(out, msg, end - msg + 1);
+
+	return git_str_oom(out) ? -1 : 0;
+}
+
+const char *git_commit_body(git_commit *commit)
+{
+	git_str body = GIT_STR_INIT;
 
 	GIT_ASSERT_ARG_WITH_RETVAL(commit, NULL);
 
 	if (!commit->body) {
-		/* search for end of summary */
-		for (msg = git_commit_message(commit); *msg; ++msg)
-			if (msg[0] == '\n' && (!msg[1] || msg[1] == '\n'))
-				break;
+		git_commit__message_body(&body, git_commit_message(commit));
 
-		/* trim leading and trailing whitespace */
-		for (; *msg; ++msg)
-			if (!git__isspace(*msg))
-				break;
-		for (end = msg + strlen(msg) - 1; msg <= end; --end)
-			if (!git__isspace(*end))
-				break;
-
-		if (*msg)
-			commit->body = git__strndup(msg, end - msg + 1);
+		/* this is NULL when there's no body */
+		commit->body = git_str_detach(&body);
 	}
 
 	return commit->body;
@@ -1410,6 +1668,8 @@ int git_commit_amend_from_tree(
 	git_reference *head_ref = NULL;
 	git_commit *head_commit = NULL;
 	git_signature *new_committer = NULL;
+	git_encoding_converter converter = GIT_ENCODING_CONVERTER_INIT;
+	git_commit_text text = { NULL };
 	const git_signature *author, *committer;
 	const char *message;
 	int error;
@@ -1419,13 +1679,15 @@ int git_commit_amend_from_tree(
 	init_ext_options(&ext_opts, opts);
 
 	if ((error = git_repository_head(&head_ref, repo)) < 0 ||
-	    (error = git_reference_peel((git_object **)&head_commit, head_ref, GIT_OBJECT_COMMIT)) < 0)
+	    (error = git_reference_peel((git_object **)&head_commit, head_ref, GIT_OBJECT_COMMIT)) < 0 ||
+	    (error = git_commit__text_for_rewrite(&text, head_commit,
+			ext_opts.message_encoding, &converter)) < 0)
 		goto done;
 
 	if (opts && opts->author) {
 		author = opts->author;
 	} else {
-		author = git_commit_author(head_commit);
+		author = text.author;
 	}
 
 	if (opts && opts->committer) {
@@ -1440,8 +1702,8 @@ int git_commit_amend_from_tree(
 	if (given_message) {
 		message = given_message;
 	} else {
-		message = git_commit_message(head_commit);
-		ext_opts.message_encoding = git_commit_message_encoding(head_commit);
+		message = text.message;
+		ext_opts.message_encoding = text.encoding;
 	}
 
 	error = git_commit__create_internal(
@@ -1454,6 +1716,8 @@ int git_commit_amend_from_tree(
 			repo, head_ref, NULL, out, "commit");
 
 done:
+	git_commit_text_dispose(&text);
+	git_encoding_converter_dispose(&converter);
 	git_signature_free(new_committer);
 	git_commit_free(head_commit);
 	git_reference_free(head_ref);
@@ -1465,13 +1729,31 @@ done:
 int git_commit_committer_with_mailmap(
 	git_signature **out, const git_commit *commit, const git_mailmap *mailmap)
 {
-	return git_mailmap_resolve_signature(out, mailmap, commit->committer);
+	git_encoding_converter converter = GIT_ENCODING_CONVERTER_INIT;
+	git_commit_text text = { NULL };
+	int error;
+
+	if ((error = git_commit__text(&text, commit, NULL, &converter)) == 0)
+		error = git_mailmap_resolve_signature(out, mailmap, text.committer);
+
+	git_commit_text_dispose(&text);
+	git_encoding_converter_dispose(&converter);
+	return error;
 }
 
 int git_commit_author_with_mailmap(
 	git_signature **out, const git_commit *commit, const git_mailmap *mailmap)
 {
-	return git_mailmap_resolve_signature(out, mailmap, commit->author);
+	git_encoding_converter converter = GIT_ENCODING_CONVERTER_INIT;
+	git_commit_text text = { NULL };
+	int error;
+
+	if ((error = git_commit__text(&text, commit, NULL, &converter)) == 0)
+		error = git_mailmap_resolve_signature(out, mailmap, text.author);
+
+	git_commit_text_dispose(&text);
+	git_encoding_converter_dispose(&converter);
+	return error;
 }
 
 void git_commitarray_dispose(git_commitarray *array)
