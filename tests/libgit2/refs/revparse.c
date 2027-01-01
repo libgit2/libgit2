@@ -1,6 +1,7 @@
 #include "clar_libgit2.h"
 
 #include "git2/revparse.h"
+#include "refdb.h"
 #include "refs.h"
 #include "path.h"
 
@@ -144,6 +145,29 @@ void test_refs_revparse__nonexistant_object(void)
 	test_object("this-does-not-exist", NULL);
 	test_object("this-does-not-exist^1", NULL);
 	test_object("this-does-not-exist~2", NULL);
+}
+
+void test_refs_revparse__missing_target_releases_reference(void)
+{
+	git_reference *ref;
+	git_object *obj = NULL;
+	git_str path = GIT_STR_INIT;
+	int refs;
+
+	/* Leave a valid reference pointing at a missing loose object. */
+	cl_git_pass(git_reference_lookup(&ref, g_repo, "refs/heads/not-good"));
+	cl_git_pass(git_str_joinpath(&path, git_repository_path(g_repo),
+		"objects/a6/5fedf39aefe402d3bb6e24df4d4f5fe4547750"));
+	cl_must_pass(p_unlink(path.ptr));
+	git_str_dispose(&path);
+
+	/* Each live reference keeps the reference database alive. */
+	refs = git_atomic32_get(&ref->db->rc.refcount);
+	cl_git_fail_with(GIT_ENOTFOUND, git_revparse_single(&obj, g_repo, "not-good"));
+	cl_assert_equal_p(NULL, obj);
+	cl_assert_equal_i(refs, git_atomic32_get(&ref->db->rc.refcount));
+
+	git_reference_free(ref);
 }
 
 static void assert_invalid_single_spec(const char *invalid_spec)
