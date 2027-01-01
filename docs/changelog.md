@@ -874,6 +874,39 @@ This means that v2.0 will have API and ABI changes to support SHA256.
   should not use SHA1 in the general case. Users will now be warned
   if they try to configure cmake with a SHA1 backend (`-DUSE_SHA1=...`).
 
+* **Built-in Git LFS filter**
+  libgit2 now has a built-in `lfs` content filter (`GIT_FILTER_LFS`)
+  that can be enabled with `-DUSE_LFS=ON`, which adds cURL as an
+  explicit, optional build dependency for this feature only. The
+  filter generates valid LFS pointer files on the clean side, and on
+  the smudge side parses pointer files and downloads the referenced
+  object via the standard Git LFS batch "download" operation, with
+  HTTP range-based resume of partial downloads, OID/size verification,
+  and atomic file replacement. Uploads are also supported: the filter
+  performs the batch "upload" operation followed by a basic PUT
+  transfer, so clean/commit/push workflows work, not just checkout.
+
+  A few small public APIs were added alongside the filter:
+  `git_lfs_cancel_set`/`git_lfs_cancel_get` to cooperatively cancel an
+  in-progress batch request, upload, download, or retry wait;
+  `git_lfs_credentials_set`/`git_lfs_credentials_clear` to supply HTTP
+  Basic credentials for the filter's own LFS batch/transfer requests,
+  which use a dedicated cURL connection outside of libgit2's normal
+  transport/credentials callbacks; and `git_lfs_error_callback_set` to
+  synchronously receive transfer-failure notifications (path, OID, and
+  message), since transfers run as part of the filter's `cleanup`
+  stage and can't report through a normal return code.
+
+  By default the filter is silent on stdout, matching the rest of
+  libgit2. Embedding applications that want CLI-style progress
+  reporting can opt in with the `-DUSE_LFS_PROGRESS=ON` sub-option,
+  which enables a progress bar, per-file download info, and resume
+  status lines.
+
+  Advanced transfer adapters (e.g. SSH, custom transfer agents) are
+  out of scope for this initial implementation; only the standard
+  HTTP(S) basic-auth transfer adapter is implemented.
+
 ## Breaking changes
 
 There are several ABI-breaking changes that integrators, particularly

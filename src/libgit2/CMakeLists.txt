@@ -24,6 +24,13 @@ file(GLOB SRC_GIT2 *.c *.h
 	streams/*.c streams/*.h
 	transports/*.c transports/*.h)
 list(SORT SRC_GIT2)
+
+# The LFS filter depends on cURL and is only built when the LFS feature
+# (USE_LFS) is enabled; see cmake/SelectLFS.cmake.
+if(NOT GIT_LFS)
+	list(REMOVE_ITEM SRC_GIT2 "${CMAKE_CURRENT_SOURCE_DIR}/lfs_filter.c")
+endif()
+
 target_sources(libgit2 PRIVATE ${SRC_GIT2})
 
 if(WIN32 AND NOT CYGWIN)

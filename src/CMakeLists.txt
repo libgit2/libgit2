@@ -49,6 +49,7 @@ include(SelectCompression)
 include(SelectI18n)
 include(SelectAuthNTLM)
 include(SelectAuthNegotiate)
+include(SelectLFS)
 
 #
 # Platform support
