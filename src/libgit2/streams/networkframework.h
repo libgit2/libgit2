@@ -13,30 +13,32 @@
 
 #ifdef GIT_HTTPS_NETWORKFRAMEWORK
 
+/** Create a TLS stream. */
 extern int git_networkframework_stream_new(git_stream **out, const char *host, const char *port);
-extern int git_networkframework_stream_wrap(git_stream **out, git_stream *in, const char *host);
 
-/*
- * Returns non-zero if this backend can establish a connection through an
- * HTTP CONNECT proxy itself (ie. without the caller tunneling the
- * connection manually and wrapping TLS around the result).
- */
-extern int git_networkframework_stream_proxy_supported(const char *proxy_scheme);
-
-/*
- * Like git_networkframework_stream_new, but connects to `host`:`port`
- * through the given HTTP CONNECT proxy. Only valid when
- * git_networkframework_stream_proxy_supported() returns non-zero for the
- * proxy's scheme. `proxy_username`/`proxy_password` may be NULL.
- */
-extern int git_networkframework_stream_new_with_proxy(
+/** Create a plaintext stream; this cannot be wrapped. */
+extern int git_networkframework_plaintext_stream_new(
 	git_stream **out,
 	const char *host,
-	const char *port,
-	const char *proxy_host,
-	const char *proxy_port,
-	const char *proxy_username,
-	const char *proxy_password);
+	const char *port);
+
+/**
+ * Create a stream to a proxy, optionally using TLS to talk to the proxy
+ * itself. Once a tunnel has been established, this can be given to
+ * `git_networkframework_stream_wrap`.
+ */
+extern int git_networkframework_proxy_stream_new(
+	git_stream **out,
+	int encrypted,
+	const char *host,
+	const char *port);
+
+/**
+ * Add TLS on top of an existing stream, which must have been created by
+ * `git_networkframework_proxy_stream_new`; Network.framework cannot use
+ * any other type of stream.
+ */
+extern int git_networkframework_stream_wrap(git_stream **out, git_stream *in, const char *host);
 
 #endif
 

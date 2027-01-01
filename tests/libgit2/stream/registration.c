@@ -2,6 +2,7 @@
 #include "git2/sys/stream.h"
 #include "streams/tls.h"
 #include "streams/socket.h"
+#include "streams/http.h"
 #include "stream.h"
 
 static git_stream test_stream;
@@ -116,4 +117,64 @@ void test_stream_registration__both(void)
 	cl_git_pass(git_socket_stream_new(&stream, "localhost", "80"));
 	cl_assert_equal_i(1, ctor_called);
 	cl_assert_equal_p(&test_stream, stream);
+}
+
+void test_stream_registration__http(void)
+{
+	git_stream *stream;
+	git_stream_registration registration = {0};
+
+	registration.version = 1;
+	registration.init = test_stream_init;
+	registration.wrap = test_stream_wrap;
+
+	cl_git_pass(git_stream_register(GIT_STREAM_STANDARD, &registration));
+
+	ctor_called = 0;
+	cl_git_pass(git_http_stream_new(&stream, 0, "localhost", "80"));
+	cl_assert_equal_i(1, ctor_called);
+	cl_assert_equal_p(&test_stream, stream);
+
+	ctor_called = 0;
+	cl_git_pass(git_http_proxy_stream_new(&stream, 0, "localhost", "80"));
+	cl_assert_equal_i(1, ctor_called);
+	cl_assert_equal_p(&test_stream, stream);
+
+	cl_git_pass(git_stream_register(GIT_STREAM_STANDARD, NULL));
+
+	ctor_called = 0;
+	cl_git_pass(git_http_stream_new(&stream, 0, "localhost", "80"));
+	cl_assert_equal_i(0, ctor_called);
+	cl_assert(&test_stream != stream);
+	git_stream_free(stream);
+}
+
+void test_stream_registration__http_proxy_can_be_wrapped(void)
+{
+#if defined(GIT_HTTPS_WINHTTP) || !defined(GIT_HTTPS)
+	cl_skip();
+#else
+	git_stream *proxy, *stream;
+
+	cl_git_pass(git_http_proxy_stream_new(&proxy, 0, "localhost", "80"));
+	cl_git_pass(git_tls_stream_wrap(&stream, proxy, "localhost"));
+	cl_assert(git_stream_is_encrypted(stream));
+
+	git_stream_free(stream);
+	git_stream_free(proxy);
+#endif
+}
+
+void test_stream_registration__networkframework_cannot_wrap_socket(void)
+{
+#ifndef GIT_HTTPS_NETWORKFRAMEWORK
+	cl_skip();
+#else
+	git_stream *socket, *stream;
+
+	cl_git_pass(git_socket_stream_new(&socket, "localhost", "80"));
+	cl_git_fail(git_tls_stream_wrap(&stream, socket, "localhost"));
+
+	git_stream_free(socket);
+#endif
 }
