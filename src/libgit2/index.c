@@ -3400,12 +3400,13 @@ static int write_index(
 
 	*checksum_size = git_hash_size(git_oid_algorithm(index->oid_type));
 
-	if (index->version <= INDEX_VERSION_NUMBER_EXT)  {
-		is_extended = is_index_extended(index);
+	/* every version needs the entries' extended flag set */
+	is_extended = is_index_extended(index);
+
+	if (index->version <= INDEX_VERSION_NUMBER_EXT)
 		index_version_number = is_extended ? INDEX_VERSION_NUMBER_EXT : INDEX_VERSION_NUMBER_LB;
-	} else {
+	else
 		index_version_number = index->version;
-	}
 
 	header.signature = htonl(INDEX_HEADER_SIG);
 	header.version = htonl(index_version_number);

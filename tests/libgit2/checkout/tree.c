@@ -2133,3 +2133,17 @@ void test_checkout_tree__conflicts_on_racy_skip_worktree_file_that_matches_targe
 	git_tree_free(target);
 	git_object_free(master);
 }
+
+void test_checkout_tree__index_v4_keeps_skip_worktree_bit(void)
+{
+	git_index *index;
+
+	skip_branch_file_on_master(0);
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_set_version(index, 4));
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+
+	checkout_rev("br2", GIT_CHECKOUT_SAFE);
+	assert_branch_file("br2:branch_file.txt", BR2_BRANCH_FILE_ID);
+}

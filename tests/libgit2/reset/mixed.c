@@ -111,7 +111,7 @@ static void stage_skip_worktree(
 	}
 }
 
-void test_reset_mixed__keeps_skip_worktree_bit(void)
+static void assert_reset_keeps_skip_worktree_bit(void)
 {
 	git_oid other;
 	unsigned int status;
@@ -133,4 +133,21 @@ void test_reset_mixed__keeps_skip_worktree_bit(void)
 
 	cl_git_pass(git_status_file(&status, repo, "macro_bad"));
 	cl_assert_equal_i(GIT_STATUS_CURRENT, status);
+}
+
+void test_reset_mixed__keeps_skip_worktree_bit(void)
+{
+	assert_reset_keeps_skip_worktree_bit();
+}
+
+void test_reset_mixed__index_v4_keeps_skip_worktree_bit(void)
+{
+	git_index *index;
+
+	cl_git_pass(git_repository_index(&index, repo));
+	cl_git_pass(git_index_set_version(index, 4));
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+
+	assert_reset_keeps_skip_worktree_bit();
 }
