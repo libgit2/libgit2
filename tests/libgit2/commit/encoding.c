@@ -325,6 +325,32 @@ void test_commit_encoding__amend_to_given_encoding(void)
 #endif
 }
 
+/* Some versions of iconv lose text, instead of failing */
+void test_commit_encoding__amend_does_not_lose_text(void)
+{
+#ifndef GIT_I18N
+	cl_skip();
+#else
+	const char *expected = "hello \xe2\x82\xac bye\n";
+	const char *encoding;
+	git_str message = GIT_STR_INIT;
+
+	create_original("Someone", NULL, expected);
+	amend(NULL, "GB18030", NULL);
+
+	/* This is either converted, or it's still UTF-8 */
+	if ((encoding = git_commit_message_encoding(result)) != NULL)
+		cl_git_pass(git_encoding_convert(&message, &converter,
+			git_commit_message(result), strlen(git_commit_message(result)),
+			"UTF-8", encoding));
+	else
+		cl_git_pass(git_str_puts(&message, git_commit_message(result)));
+
+	cl_assert_equal_s(expected, message.ptr);
+	git_str_dispose(&message);
+#endif
+}
+
 void test_commit_encoding__amend_invalid_text(void)
 {
 #ifndef GIT_I18N

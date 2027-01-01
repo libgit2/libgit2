@@ -163,16 +163,97 @@ void test_convert__invalid_text(void)
 #endif
 }
 
-/* Some versions of iconv replace these with a "?" */
 void test_convert__missing_characters(void)
 {
-#ifdef GIT_I18N_WIN32
+#ifdef GIT_I18N
 	assert_invalid("caf\xc3\xa9", "US-ASCII", "UTF-8");
 	assert_invalid("\xe2\x82\xac", "ISO-8859-1", "UTF-8");
 
 	/* These aren't converted to a character that only looks similar */
 	assert_invalid("\xef\xbd\x81", "ISO-8859-1", "UTF-8");
+
+	/* The converter still works after a failure */
+	assert_converts("caf\xe9", "caf\xc3\xa9", "ISO-8859-1", "UTF-8");
+# ifdef GIT_I18N_WIN32
 	assert_invalid("caf\xe9", "UTF-8", "US-ASCII");
+# endif
+#else
+	cl_skip();
+#endif
+}
+
+/* Some versions of iconv lose the text before a missing character */
+void test_convert__does_not_lose_text(void)
+{
+#ifdef GIT_I18N
+	const char *text = "hello \xe2\x82\xac bye";
+	git_str converted = GIT_STR_INIT;
+	int error;
+
+	error = git_encoding_convert(&converted, &converter,
+		text, strlen(text), "GB18030", "UTF-8");
+
+	if (error) {
+		cl_assert_equal_i(GIT_EINVALID, error);
+		cl_assert_equal_sz(0, converted.size);
+	} else {
+		assert_converts(text, converted.ptr, "UTF-8", "GB18030");
+	}
+
+	git_str_dispose(&converted);
+#else
+	cl_skip();
+#endif
+}
+
+#ifdef GIT_I18N
+
+/* Missing characters are either replaced or invalid, but nothing else is lost */
+static void assert_displays(
+	const char *before,
+	const char *after,
+	const char *text,
+	const char *to)
+{
+	int error;
+
+	git_str_clear(&buf);
+	error = git_encoding_convert_for_display(&buf, &converter,
+		text, strlen(text), to, "UTF-8");
+
+	if (error) {
+		cl_assert_equal_i(GIT_EINVALID, error);
+		cl_assert_equal_sz(0, buf.size);
+		return;
+	}
+
+	cl_assert(buf.size > strlen(before) + strlen(after));
+	cl_assert_equal_i(0, git__prefixcmp(buf.ptr, before));
+	cl_assert_equal_i(0, git__suffixcmp(buf.ptr, after));
+}
+
+#endif
+
+void test_convert__for_display(void)
+{
+#ifdef GIT_I18N
+	const char *japanese = "a \xe6\xbc\xa2 b";
+
+	assert_displays("hello ", " bye", "hello \xe2\x82\xac bye", "GB18030");
+	assert_displays("caf", " bye", "caf\xc3\xa9 bye", "KOI8-R");
+	assert_displays("caf", " bye", "caf\xc3\xa9 bye", "US-ASCII");
+
+	/* This is the same when every character exists */
+	git_str_clear(&buf);
+	cl_git_pass(git_encoding_convert_for_display(&buf, &converter,
+		japanese, strlen(japanese), "ISO-2022-JP", "UTF-8"));
+	cl_assert_equal_s("a \x1b$B4A\x1b(B b", buf.ptr);
+
+	/* Invalid text is never shown */
+	git_str_clear(&buf);
+	cl_git_fail_with(GIT_EINVALID, git_encoding_convert_for_display(&buf,
+		&converter, "caf\xe9 bye", 8, "KOI8-R", "UTF-8"));
+	cl_assert_equal_sz(0, buf.size);
 #else
 	cl_skip();
 #endif

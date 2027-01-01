@@ -72,12 +72,25 @@ static const char *official_name(const char *name)
 	return name;
 }
 
+static int open_iconv(iconv_t *out, const char *to, const char *from)
+{
+	if ((*out = iconv_open(to, from)) == (iconv_t)-1 &&
+	    (*out = iconv_open(official_name(to), official_name(from))) == (iconv_t)-1) {
+		git_error_set(GIT_ERROR_INVALID,
+			"cannot convert from encoding '%s' to '%s'", from, to);
+		return GIT_ENOTSUPPORTED;
+	}
+
+	return 0;
+}
+
 static int open_converter(
 	git_encoding_converter *converter,
 	const char *to,
 	const char *from)
 {
 	iconv_t conv;
+	int error;
 
 	if (converter->to &&
 	    !strcmp(converter->to, to) && !strcmp(converter->from, from)) {
@@ -86,12 +99,8 @@ static int open_converter(
 		return 0;
 	}
 
-	if ((conv = iconv_open(to, from)) == (iconv_t)-1 &&
-	    (conv = iconv_open(official_name(to), official_name(from))) == (iconv_t)-1) {
-		git_error_set(GIT_ERROR_INVALID,
-			"cannot convert from encoding '%s' to '%s'", from, to);
-		return GIT_ENOTSUPPORTED;
-	}
+	if ((error = open_iconv(&conv, to, from)) < 0)
+		return error;
 
 	git_encoding_converter_dispose(converter);
 
@@ -110,29 +119,17 @@ static int open_converter(
 	return 0;
 }
 
-int git_encoding_convert(
+static int convert_text(
 	git_str *out,
-	git_encoding_converter *converter,
+	iconv_t conv,
 	const char *text,
 	size_t text_len,
 	const char *to,
 	const char *from)
 {
-	size_t start, wanted, remaining, result;
+	size_t start = out->size, wanted, remaining, result;
 	char *in = (char *)text, *pos;
 	bool finished = false;
-	int error;
-
-	GIT_ASSERT_ARG(out);
-	GIT_ASSERT_ARG(converter);
-	GIT_ASSERT_ARG(text);
-	GIT_ASSERT_ARG(to);
-	GIT_ASSERT_ARG(from);
-
-	if ((error = open_converter(converter, to, from)) < 0)
-		return error;
-
-	start = out->size;
 
 	while (!finished) {
 		/*
@@ -153,8 +150,8 @@ int git_encoding_convert(
 		 */
 		finished = !text_len;
 		result = finished ?
-			iconv(converter->conv, NULL, NULL, &pos, &remaining) :
-			iconv(converter->conv, &in, &text_len, &pos, &remaining);
+			iconv(conv, NULL, NULL, &pos, &remaining) :
+			iconv(conv, &in, &text_len, &pos, &remaining);
 
 		if (result == (size_t)-1 && errno != E2BIG) {
 			git_error_set(GIT_ERROR_INVALID,
@@ -173,10 +170,170 @@ int git_encoding_convert(
 	return 0;
 }
 
+/*
+ * When a character doesn't exist in the other encoding, some versions of
+ * iconv replace it, or even lose the text before it, and don't fail. So
+ * convert the text back, to make sure that it's the same. Returns
+ * GIT_EINVALID if it's not.
+ */
+static int verify_text(
+	git_encoding_converter *converter,
+	const char *converted,
+	size_t converted_len,
+	const char *text,
+	size_t text_len,
+	const char *to,
+	const char *from)
+{
+	git_str original = GIT_STR_INIT;
+	int error;
+
+	if (!converter->has_back) {
+		if ((error = open_iconv(&converter->back, from, to)) < 0)
+			return error;
+
+		converter->has_back = true;
+	}
+
+	/* Forget about any text that we failed to convert */
+	iconv(converter->back, NULL, NULL, NULL, NULL);
+
+	if ((error = convert_text(&original, converter->back,
+			converted, converted_len, from, to)) < 0)
+		goto done;
+
+	if (original.size != text_len || memcmp(original.ptr, text, text_len)) {
+		git_error_set(GIT_ERROR_INVALID,
+			"cannot convert text from encoding '%s' to '%s'", from, to);
+		error = GIT_EINVALID;
+	}
+
+done:
+	git_str_dispose(&original);
+	return error;
+}
+
+int git_encoding_convert(
+	git_str *out,
+	git_encoding_converter *converter,
+	const char *text,
+	size_t text_len,
+	const char *to,
+	const char *from)
+{
+	size_t start;
+	int error;
+
+	GIT_ASSERT_ARG(out);
+	GIT_ASSERT_ARG(converter);
+	GIT_ASSERT_ARG(text);
+	GIT_ASSERT_ARG(to);
+	GIT_ASSERT_ARG(from);
+
+	if ((error = open_converter(converter, to, from)) < 0)
+		return error;
+
+	start = out->size;
+
+	if ((error = convert_text(out, converter->conv,
+			text, text_len, to, from)) < 0)
+		return error;
+
+	/* UTF-8 has every character, and "//TRANSLIT" asks to replace them */
+	if (!git_encoding_equal(from, "UTF-8") ||
+	    git_encoding_equal(to, "UTF-8") || strstr(to, "//"))
+		return 0;
+
+	if ((error = verify_text(converter, out->ptr + start,
+			out->size - start, text, text_len, to, from)) < 0)
+		git_str_truncate(out, start);
+
+	return error;
+}
+
+/*
+ * Convert UTF-8 text one character at a time. Some versions of iconv lose
+ * the text before a character that they replace, but only when it's given to
+ * them at the same time.
+ */
+static int convert_characters(
+	git_str *out,
+	iconv_t conv,
+	const char *text,
+	size_t text_len)
+{
+	size_t start = out->size, char_len, remaining, result;
+	char *in = (char *)text, *pos;
+	uint32_t codepoint;
+	bool finished = false;
+	int len;
+
+	/* Forget about any text that we failed to convert */
+	iconv(conv, NULL, NULL, NULL, NULL);
+
+	while (!finished) {
+		finished = !text_len;
+		len = finished ? 0 : git_utf8_iterate(&codepoint, in, text_len);
+
+		if (len < 0 || (!len && !finished))
+			goto invalid;
+
+		/* This is enough for any character, and to change state */
+		if (git_str_grow_by(out, 64) < 0)
+			return -1;
+
+		pos = out->ptr + out->size;
+		remaining = out->asize - out->size - 1;
+		char_len = len;
+
+		result = finished ?
+			iconv(conv, NULL, NULL, &pos, &remaining) :
+			iconv(conv, &in, &char_len, &pos, &remaining);
+
+		if (result == (size_t)-1 || char_len)
+			goto invalid;
+
+		text_len -= len;
+		out->size = pos - out->ptr;
+		out->ptr[out->size] = '\0';
+	}
+
+	return 0;
+
+invalid:
+	out->size = start;
+	out->ptr[start] = '\0';
+	return GIT_EINVALID;
+}
+
+int git_encoding_convert_for_display(
+	git_str *out,
+	git_encoding_converter *converter,
+	const char *text,
+	size_t text_len,
+	const char *to,
+	const char *from)
+{
+	int error;
+
+	if ((error = git_encoding_convert(out, converter,
+			text, text_len, to, from)) != GIT_EINVALID ||
+	    !git_encoding_equal(from, "UTF-8"))
+		return error;
+
+	if ((error = convert_characters(out, converter->conv, text, text_len)) == 0)
+		git_error_clear();
+
+	return error;
+}
+
 void git_encoding_converter_dispose(git_encoding_converter *converter)
 {
 	if (!converter || !converter->to)
 		return;
+
+	if (converter->has_back)
+		iconv_close(converter->back);
 
 	iconv_close(converter->conv);
 	git__free(converter->to);
@@ -404,6 +561,17 @@ int git_encoding_convert(
 	return error;
 }
 
+int git_encoding_convert_for_display(
+	git_str *out,
+	git_encoding_converter *converter,
+	const char *text,
+	size_t text_len,
+	const char *to,
+	const char *from)
+{
+	return git_encoding_convert(out, converter, text, text_len, to, from);
+}
+
 void git_encoding_converter_dispose(git_encoding_converter *converter)
 {
 	GIT_UNUSED(converter);
@@ -426,6 +594,17 @@ int git_encoding_convert(
 
 	git_error_set(GIT_ERROR_INVALID, "cannot convert from encoding '%s' to '%s'; libgit2 was built without internationalization support", from, to);
 	return GIT_ENOTSUPPORTED;
+}
+
+int git_encoding_convert_for_display(
+	git_str *out,
+	git_encoding_converter *converter,
+	const char *text,
+	size_t text_len,
+	const char *to,
+	const char *from)
+{
+	return git_encoding_convert(out, converter, text, text_len, to, from);
 }
 
 void git_encoding_converter_dispose(git_encoding_converter *converter)
