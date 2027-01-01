@@ -1832,8 +1832,18 @@ static int checkout_update_index(
 
 	ie = git_index_get_bypath(data->index, file->path, 0);
 
-	if (ie && git_index_entry_is_skip_worktree(ie))
+	if (ie && git_index_entry_is_skip_worktree(ie)) {
+		/*
+		 * The stat data of a "skip worktree" entry is for the
+		 * repository's workdir, so a copy written to another folder
+		 * doesn't change an entry with the same content.
+		 */
+		if (!data->skip_worktree && ie->mode == file->mode &&
+		    git_oid_equal(&ie->id, &file->id))
+			return 0;
+
 		entry.flags_extended |= GIT_INDEX_ENTRY_SKIP_WORKTREE;
+	}
 
 	return git_index_add(data->index, &entry);
 }

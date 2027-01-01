@@ -2038,3 +2038,16 @@ void test_checkout_tree__target_directory_ignores_skip_worktree_stat(void)
 		MASTER_BRANCH_FILE_ID, GIT_FILEMODE_BLOB, true);
 	git_str_dispose(&content);
 }
+
+void test_checkout_tree__target_directory_keeps_skip_worktree_stat(void)
+{
+	/* the export's stat data would make testrepo/'s file look changed */
+	skip_branch_file_on_master(0);
+
+	g_opts.target_directory = "alternative";
+	checkout_rev("master", GIT_CHECKOUT_FORCE);
+	g_opts.target_directory = NULL;
+
+	checkout_rev("br2", GIT_CHECKOUT_SAFE);
+	assert_branch_file("br2:branch_file.txt", BR2_BRANCH_FILE_ID);
+}
