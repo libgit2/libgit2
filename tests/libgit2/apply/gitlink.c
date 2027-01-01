@@ -156,3 +156,45 @@ void test_apply_gitlink__skip_deletion(void)
 	cl_git_pass(git_index_read(idx, 1));
 	cl_assert_equal_sz(1, git_index_entrycount(idx));
 }
+
+static void replace_gitlink_with_directory(bool add_first)
+{
+	static const char add[] =
+		"diff --git a/child/file b/child/file\n"
+		"new file mode 100644\n"
+		"index 0000000..e69de29\n";
+	git_str combined = GIT_STR_INIT;
+	git_tree *tree;
+	git_oid id;
+	git_index *result;
+
+	cl_git_pass(git_index_write_tree(&id, idx));
+	cl_git_pass(git_tree_lookup(&tree, repo, &id));
+
+	git_diff_free(diff);
+	cl_git_pass(git_str_sets(&combined, add_first ? add : patch));
+	cl_git_pass(git_str_puts(&combined, add_first ? patch : add));
+	cl_git_pass(diff_from_buffer(&diff, combined.ptr, combined.size));
+	git_str_dispose(&combined);
+
+	cl_assert_equal_sz(2, git_diff_num_deltas(diff));
+	cl_assert_equal_i(add_first ? GIT_DELTA_ADDED : GIT_DELTA_DELETED,
+		git_diff_get_delta(diff, 0)->status);
+	cl_git_pass(git_apply_to_tree(&result, repo, tree, diff, NULL));
+	cl_assert_equal_sz(1, git_index_entrycount(result));
+	cl_assert(git_index_get_bypath(result, "child/file", 0));
+	cl_assert(git_index_get_bypath(idx, "child", 0));
+
+	git_index_free(result);
+	git_tree_free(tree);
+}
+
+void test_apply_gitlink__add_child_before_deleting_gitlink(void)
+{
+	replace_gitlink_with_directory(true);
+}
+
+void test_apply_gitlink__add_child_after_deleting_gitlink(void)
+{
+	replace_gitlink_with_directory(false);
+}

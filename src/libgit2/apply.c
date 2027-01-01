@@ -882,9 +882,12 @@ static int apply_one(
 				goto done;
 		}
 
-		/* Tree application starts with a populated index. Remove only
-		 * after the delta callback has accepted the deletion. */
-		if (!preimage &&
+		/*
+		 * Tree application starts with a populated index. The delta
+		 * callback may skip deletion, so remove the gitlink here. An
+		 * earlier addition below this path may already have displaced it.
+		 */
+		if (!preimage && git_index_get_bypath(postimage, old->path, 0) &&
 		    (error = git_index_remove(postimage, old->path, 0)) < 0)
 			goto done;
 	}
