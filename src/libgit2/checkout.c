@@ -2842,6 +2842,28 @@ static int validate_target_directory(checkout_data *data)
 	return error;
 }
 
+/* Tests if the target directory is the repository's workdir. */
+static int target_is_workdir(bool *out, checkout_data *data)
+{
+	const char *workdir = git_repository_workdir(data->repo);
+	git_str target = GIT_STR_INIT;
+	int error;
+
+	*out = false;
+
+	if (!workdir)
+		return 0;
+
+	if ((error = git_fs_path_prettify_dir(&target,
+			data->opts.target_directory, NULL)) < 0)
+		return error;
+
+	*out = (strcmp(target.ptr, workdir) == 0);
+
+	git_str_dispose(&target);
+	return 0;
+}
+
 static int checkout_data_init(
 	checkout_data *data,
 	git_iterator *target,
@@ -2873,12 +2895,13 @@ static int checkout_data_init(
 		memmove(&data->opts, proposed, sizeof(git_checkout_options));
 
 	/* the index's "skip worktree" bits are about the repo's workdir */
-	data->skip_worktree = (data->opts.target_directory == NULL);
-
-	if (!data->opts.target_directory)
+	if (!data->opts.target_directory) {
 		data->opts.target_directory = git_repository_workdir(repo);
-	else if ((error = validate_target_directory(data)) < 0)
+		data->skip_worktree = true;
+	} else if ((error = validate_target_directory(data)) < 0 ||
+		   (error = target_is_workdir(&data->skip_worktree, data)) < 0) {
 		goto cleanup;
+	}
 
 	if ((error = git_repository_index(&data->index, data->repo)) < 0)
 		goto cleanup;

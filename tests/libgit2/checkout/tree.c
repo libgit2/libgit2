@@ -2147,3 +2147,13 @@ void test_checkout_tree__index_v4_keeps_skip_worktree_bit(void)
 	checkout_rev("br2", GIT_CHECKOUT_SAFE);
 	assert_branch_file("br2:branch_file.txt", BR2_BRANCH_FILE_ID);
 }
+
+void test_checkout_tree__target_directory_of_workdir_keeps_skip_worktree_file(void)
+{
+	/* the workdir given as the target directory is still the workdir */
+	skip_and_rewrite_branch_file("local\n");
+
+	g_opts.target_directory = "testrepo";
+	cl_git_pass(git_checkout_head(g_repo, &g_opts));
+	assert_local_change_kept();
+}
