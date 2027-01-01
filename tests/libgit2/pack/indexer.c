@@ -168,6 +168,7 @@ void test_pack_indexer__fix_thin(void)
 	cl_git_pass(git_indexer_new(&idx, ".", &opts));
 
 	cl_git_pass(git_indexer_append(idx, thin_pack, thin_pack_len, &stats));
+
 	cl_git_pass(git_indexer_commit(idx, &stats));
 
 	cl_assert_equal_i(stats.total_objects, 2);
@@ -237,12 +238,11 @@ void test_pack_indexer__corrupt_length(void)
 	opts.oid_type = GIT_OID_SHA1;
 	cl_git_pass(git_indexer_new(&idx, ".", &opts));
 
-	cl_git_pass(git_indexer_append(
+	cl_git_fail(git_indexer_append(
 		idx, corrupt_thin_pack, corrupt_thin_pack_len, &stats));
-	cl_git_fail(git_indexer_commit(idx, &stats));
 
 	cl_assert(git_error_last() != NULL);
-	cl_assert_equal_i(git_error_last()->klass, GIT_ERROR_ZLIB);
+	cl_assert_equal_i(git_error_last()->klass, GIT_ERROR_INDEXER);
 
 	git_indexer_free(idx);
 	git_odb_free(odb);
@@ -287,6 +287,65 @@ void test_pack_indexer__out_of_order_with_connectivity_checks(void)
 	cl_assert_equal_i(stats.total_objects, 3);
 	cl_assert_equal_i(stats.received_objects, 3);
 	cl_assert_equal_i(stats.indexed_objects, 3);
+
+	git_indexer_free(idx);
+}
+
+void test_pack_indexer__stats_are_optional(void)
+{
+	git_indexer_options opts = GIT_INDEXER_OPTIONS_INIT;
+	git_indexer *idx = 0;
+
+	opts.verify = 1;
+
+	cl_git_pass(git_indexer_new(&idx, ".", &opts));
+
+	cl_git_pass(git_indexer_append(
+		idx, out_of_order_pack, out_of_order_pack_len, NULL));
+	cl_git_pass(git_indexer_commit(idx, NULL));
+
+	git_indexer_free(idx);
+}
+
+/*
+ * A transport counts the bytes that it reads, which has several packets that
+ * are given to us separately.
+ */
+void test_pack_indexer__received_bytes_includes_overhead(void)
+{
+	git_indexer *idx = NULL;
+	git_indexer_progress stats = {0};
+
+	cl_git_pass(git_indexer_new(&idx, ".", NULL));
+
+	stats.received_bytes += 90;
+	cl_git_pass(git_indexer_append(idx, out_of_order_pack, 40, &stats));
+	cl_assert_equal_sz(90, stats.received_bytes);
+	cl_git_pass(git_indexer_append(idx, out_of_order_pack + 40, 40, &stats));
+	cl_assert_equal_sz(90, stats.received_bytes);
+
+	stats.received_bytes += 37;
+	cl_git_pass(git_indexer_append(idx, out_of_order_pack + 80, 32, &stats));
+	cl_assert_equal_sz(127, stats.received_bytes);
+
+	cl_git_pass(git_indexer_commit(idx, &stats));
+	cl_assert_equal_sz(127, stats.received_bytes);
+
+	git_indexer_free(idx);
+}
+
+/* Without any accounting by the caller, this is the size of the packfile. */
+void test_pack_indexer__received_bytes(void)
+{
+	git_indexer *idx = NULL;
+	git_indexer_progress stats = {0};
+
+	cl_git_pass(git_indexer_new(&idx, ".", NULL));
+	cl_git_pass(git_indexer_append(idx, out_of_order_pack, 40, &stats));
+	cl_assert_equal_sz(40, stats.received_bytes);
+	cl_git_pass(git_indexer_append(idx,
+		out_of_order_pack + 40, out_of_order_pack_len - 40, &stats));
+	cl_assert_equal_sz(out_of_order_pack_len, stats.received_bytes);
 
 	git_indexer_free(idx);
 }

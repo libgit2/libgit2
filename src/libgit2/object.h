@@ -36,6 +36,15 @@ int git_object__from_raw(
 	git_object_t object_type,
 	git_oid_t oid_type);
 
+/* Like `git_object__from_raw`, when the object's ID is already known. */
+int git_object__from_raw_with_id(
+	git_object **object_out,
+	const git_oid *id,
+	const char *data,
+	size_t size,
+	git_object_t object_type,
+	git_oid_t oid_type);
+
 int git_object__init_from_odb_object(
 	git_object **object_out,
 	git_repository *repo,

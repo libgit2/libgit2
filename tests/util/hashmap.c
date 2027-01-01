@@ -225,3 +225,74 @@ void test_hashmap__iterating_empty_map_stops_immediately(void)
 
 	cl_git_fail_with(GIT_ITEROVER, git_hashmap_test_iterate(&iter, NULL, NULL, &g_table));
 }
+
+static size_t foreach_count;
+
+static int count_key(const char *key)
+{
+	cl_assert(key);
+	foreach_count++;
+	return 0;
+}
+
+static int stop_at_second_key(const char *key)
+{
+	GIT_UNUSED(key);
+	return (++foreach_count == 2) ? -42 : 0;
+}
+
+void test_hashmap__hashset_iterate(void)
+{
+	const char *keys[] = { "foo", "bar", "gobble", "removed" };
+	git_hashset_str set = GIT_HASHSET_INIT;
+	git_hashmap_iter_t iter = GIT_HASHMAP_ITER_INIT;
+	size_t seen[ARRAY_SIZE(keys)] = { 0 }, count = 0, i;
+	const char *key;
+
+	cl_git_fail_with(GIT_ITEROVER, git_hashset_str_iterate(&iter, &key, &set));
+
+	for (i = 0; i < ARRAY_SIZE(keys); i++)
+		cl_git_pass(git_hashset_str_add(&set, keys[i]));
+
+	/* Adding a key again should not change the set */
+	cl_git_pass(git_hashset_str_add(&set, "foo"));
+	cl_git_pass(git_hashset_str_remove(&set, "removed"));
+
+	iter = GIT_HASHMAP_ITER_INIT;
+
+	while (git_hashset_str_iterate(&iter, &key, &set) == 0) {
+		cl_assert(++count <= ARRAY_SIZE(keys));
+
+		for (i = 0; i < ARRAY_SIZE(keys); i++) {
+			if (strcmp(key, keys[i]) == 0)
+				seen[i]++;
+		}
+	}
+
+	cl_assert_equal_sz(3, count);
+	cl_assert_equal_sz(1, seen[0]);
+	cl_assert_equal_sz(1, seen[1]);
+	cl_assert_equal_sz(1, seen[2]);
+	cl_assert_equal_sz(0, seen[3]);
+
+	git_hashset_str_dispose(&set);
+}
+
+void test_hashmap__hashset_foreach(void)
+{
+	git_hashset_str set = GIT_HASHSET_INIT;
+
+	cl_git_pass(git_hashset_str_add(&set, "foo"));
+	cl_git_pass(git_hashset_str_add(&set, "bar"));
+	cl_git_pass(git_hashset_str_add(&set, "gobble"));
+
+	foreach_count = 0;
+	cl_git_pass(git_hashset_str_foreach(&set, count_key));
+	cl_assert_equal_sz(3, foreach_count);
+
+	foreach_count = 0;
+	cl_git_fail_with(-42, git_hashset_str_foreach(&set, stop_at_second_key));
+	cl_assert_equal_sz(2, foreach_count);
+
+	git_hashset_str_dispose(&set);
+}

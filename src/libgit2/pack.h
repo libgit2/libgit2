@@ -37,6 +37,11 @@ typedef int git_pack_foreach_entry_offset_cb(
 #define GIT_PACKFILE_OFS_DELTA 6
 #define GIT_PACKFILE_REF_DELTA 7
 
+GIT_INLINE(bool) git_packfile__is_delta(int type)
+{
+	return (type == GIT_PACKFILE_REF_DELTA || type == GIT_PACKFILE_OFS_DELTA);
+}
+
 struct git_pack_header {
 	uint32_t hdr_signature;
 	uint32_t hdr_version;

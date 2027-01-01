@@ -270,7 +270,8 @@ typedef enum {
 	GIT_OPT_ADD_SSL_X509_CERT,
 	GIT_OPT_GET_PACK_MAX_OBJECT_SIZE,
 	GIT_OPT_SET_PACK_MAX_OBJECT_SIZE,
-	GIT_OPT_ENABLE_STRICT_COMMIT_ENCODING
+	GIT_OPT_ENABLE_STRICT_COMMIT_ENCODING,
+	GIT_OPT_ENABLE_BACKGROUND_INDEXING
 } git_libgit2_opt_t;
 
 /**
@@ -596,6 +597,18 @@ typedef enum {
  *		> When this is disabled, any invalid bytes are treated as
  *		> Latin-1, and converted, for compatibility with git. This
  *		> defaults to disabled.
+ *
+ *   opts(GIT_OPT_ENABLE_BACKGROUND_INDEXING, int enabled)
+ *      > Begin resolving the objects in a packfile while it is still
+ *      > being received, during a fetch or clone or when using a
+ *      > `git_indexer`. This reduces the time to complete a download, but
+ *      > may use more CPU time, and threads will continue to run between
+ *      > calls to `git_indexer_append`, or during calls to your
+ *      > callbacks. When disabled, objects are resolved once the entire
+ *      > packfile is received; this still uses several threads, but only
+ *      > until `git_indexer_commit` returns. This applies to indexers
+ *      > that are created after it is set. This defaults to enabled, and
+ *      > has no effect when libgit2 is built without thread support.
  *
  * @param option Option key
  * @return 0 on success, <0 on failure

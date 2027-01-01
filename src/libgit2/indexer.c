@@ -7,129 +7,110 @@
 
 #include "indexer.h"
 
-#include "git2/indexer.h"
-#include "git2/object.h"
-
+#include "array.h"
+#include "checksum.h"
 #include "commit.h"
-#include "tree.h"
-#include "tag.h"
-#include "pack.h"
-#include "mwindow.h"
-#include "posix.h"
-#include "pack.h"
 #include "filebuf.h"
-#include "oid.h"
-#include "oidarray.h"
-#include "zstream.h"
-#include "object.h"
+#include "futils.h"
 #include "hashmap_oid.h"
+#include "object.h"
+#include "odb.h"
+#include "pack.h"
+#include "packfile_parser.h"
+#include "packfile_resolver.h"
+#include "pool.h"
+#include "repository.h"
+#include "tag.h"
+#include "tree.h"
+#include "zstream.h"
+
+#include "git2_util.h"
+
+#include "git2/indexer.h"
+
+#define READ_CHUNK_SIZE (1024 * 64)
 
 #define UINT31_MAX (0x7FFFFFFF)
 
 size_t git_indexer__max_objects = UINT32_MAX;
 size_t git_indexer__max_object_size = UINT31_MAX;
+bool git_indexer__background = true;
 
-GIT_HASHMAP_OID_SETUP(git_indexer_oidmap, git_oid *);
+GIT_HASHSET_SETUP(git_indexer_oidset, const git_oid *, git_hashmap_oid_hashcode, git_oid_equal);
 
-struct entry {
-	git_oid oid;
-	uint32_t crc;
-	uint32_t offset;
-	uint64_t offset_long;
+/*
+ * The IDs that are referenced by the objects in the packfile. Each thread
+ * has its own, so that they don't need to coordinate.
+ */
+struct referenced_ids {
+	git_indexer_oidset ids;
+	git_pool pool;
+};
+
+/* Sortable position in the index; the prefix avoids most ID comparisons. */
+struct index_entry {
+	uint32_t prefix;
+	uint32_t entry_idx;
 };
 
 struct git_indexer {
-	unsigned int parsed_header :1,
-		pack_committed :1,
-		have_stream :1,
-		have_delta :1,
-		do_fsync :1,
-		do_verify :1;
+	git_odb *odb;
 	git_oid_t oid_type;
-	struct git_pack_header hdr;
-	struct git_pack_file *pack;
+
+	unsigned int do_fsync : 1,
+	             do_verify : 1,
+	             no_background_start : 1,
+	             has_thin_entries : 1,
+	             committed : 1;
 	unsigned int mode;
-	off64_t off;
-	off64_t entry_start;
-	git_object_t entry_type;
-	git_str entry_data;
-	git_packfile_stream stream;
-	size_t nr_objects;
-	git_vector objects;
-	git_vector deltas;
-	unsigned int fanout[256];
-	git_hash_ctx hash_ctx;
-	unsigned char checksum[GIT_HASH_MAX_SIZE];
-	char name[(GIT_HASH_MAX_SIZE * 2) + 1];
+
 	git_indexer_progress_cb progress_cb;
 	void *payload;
-	char objbuf[8*1024];
 
-	/* OIDs referenced from pack objects. Used for verification. */
-	git_indexer_oidmap expected_oids;
+	git_str base_path;
+	git_str packfile_path;
 
-	/* Needed to look up objects which we want to inject to fix a thin pack */
-	git_odb *odb;
+	int packfile_fd;
+	git_object_size_t packfile_size;
 
-	/* Fields for calculating the packfile trailer (hash of everything before it) */
-	char inbuf[GIT_HASH_MAX_SIZE];
-	size_t inbuf_len;
-	git_hash_ctx trailer;
+	git_packfile_parser *parser;
+
+	unsigned int threads;
+	size_t memory_limit;
+	size_t stream_delay;
+	git_packfile_resolver *resolver;
+
+	uint32_t version;
+	uint32_t entries;
+
+	/* Current object or delta being parsed */
+	git_packfile_entry current_entry;
+	git_oid current_base_id;
+	git_object_size_t current_base_position;
+
+	/* Referenced IDs for each of the resolver's threads */
+	struct referenced_ids *referenced;
+	size_t referenced_len;
+
+	/* The entries, ordered by ID */
+	struct index_entry *index;
+	size_t index_len;
+
+	/* The packfile's trailer; and formatted into returnable objects. */
+	unsigned char trailer[GIT_HASH_MAX_SIZE];
+	git_oid trailer_oid;
+	char trailer_name[(GIT_HASH_MAX_SIZE * 2) + 1];
+
+	git_indexer_progress progress;
 };
 
-struct delta_info {
-	off64_t delta_off;
-};
-
-#ifndef GIT_DEPRECATE_HARD
-const git_oid *git_indexer_hash(const git_indexer *idx)
+int git_indexer_options_init(
+	git_indexer_options *opts,
+	unsigned int version)
 {
-	return (git_oid *)idx->checksum;
-}
-#endif
+	GIT_INIT_STRUCTURE_FROM_TEMPLATE(opts,
+		version, git_indexer_options, GIT_INDEXER_OPTIONS_INIT);
 
-const char *git_indexer_name(const git_indexer *idx)
-{
-	return idx->name;
-}
-
-static int parse_header(struct git_pack_header *hdr, struct git_pack_file *pack)
-{
-	int error;
-	git_map map;
-
-	if ((error = p_mmap(&map, sizeof(*hdr), GIT_PROT_READ, GIT_MAP_PRIVATE, pack->mwf.fd, 0)) < 0)
-		return error;
-
-	memcpy(hdr, map.data, sizeof(*hdr));
-	p_munmap(&map);
-
-	/* Verify we recognize this pack file format. */
-	if (hdr->hdr_signature != ntohl(PACK_SIGNATURE)) {
-		git_error_set(GIT_ERROR_INDEXER, "wrong pack signature");
-		return -1;
-	}
-
-	if (!pack_version_ok(hdr->hdr_version)) {
-		git_error_set(GIT_ERROR_INDEXER, "wrong pack version");
-		return -1;
-	}
-
-	return 0;
-}
-
-static int objects_cmp(const void *a, const void *b)
-{
-	const struct entry *entrya = a;
-	const struct entry *entryb = b;
-
-	return git_oid__cmp(&entrya->oid, &entryb->oid);
-}
-
-int git_indexer_options_init(git_indexer_options *opts, unsigned int version)
-{
-	GIT_INIT_STRUCTURE_FROM_TEMPLATE(
-		opts, version, git_indexer_options, GIT_INDEXER_OPTIONS_INIT);
 	return 0;
 }
 
@@ -140,1045 +121,740 @@ int git_indexer_init_options(git_indexer_options *opts, unsigned int version)
 }
 #endif
 
-GIT_INLINE(git_hash_algorithm_t) indexer_hash_algorithm(git_indexer *idx)
+static int do_progress_cb(git_indexer *indexer)
 {
-	switch (idx->oid_type) {
-		case GIT_OID_SHA1:
-			return GIT_HASH_ALGORITHM_SHA1;
-		case GIT_OID_SHA256:
-			return GIT_HASH_ALGORITHM_SHA256;
-	}
+	if (!indexer->progress_cb)
+		return 0;
 
-	return GIT_HASH_ALGORITHM_NONE;
+	return git_error_set_after_callback_function(
+		indexer->progress_cb(&indexer->progress, indexer->payload),
+		"indexer progress");
 }
 
-static int indexer_new(
-	git_indexer **out,
-	const char *prefix,
-	git_oid_t oid_type,
-	unsigned int mode,
-	git_odb *odb,
-	git_indexer_options *in_opts)
+/* Connectivity checks */
+
+static int add_referenced_id(
+	struct referenced_ids *referenced,
+	const git_oid *id)
 {
-	git_indexer_options opts = GIT_INDEXER_OPTIONS_INIT;
-	git_indexer *idx;
-	git_str path = GIT_STR_INIT, tmp_path = GIT_STR_INIT;
-	static const char suff[] = "/pack";
-	git_hash_algorithm_t checksum_type;
-	int error, fd = -1;
+	git_oid *dup;
 
-	if (in_opts)
-		memcpy(&opts, in_opts, sizeof(opts));
+	if (git_indexer_oidset_contains(&referenced->ids, id))
+		return 0;
 
-	if (oid_type)
-		GIT_ASSERT_ARG(git_oid_type_is_valid(oid_type));
+	dup = git_pool_malloc(&referenced->pool, 1);
+	GIT_ERROR_CHECK_ALLOC(dup);
 
-	idx = git__calloc(1, sizeof(git_indexer));
-	GIT_ERROR_CHECK_ALLOC(idx);
-	idx->oid_type = oid_type ? oid_type : GIT_OID_DEFAULT;
-	idx->odb = odb;
-	idx->progress_cb = opts.progress_cb;
+	git_oid_cpy(dup, id);
+	return git_indexer_oidset_add(&referenced->ids, dup);
+}
 
-	idx->payload =
-#ifndef GIT_DEPRECATE_HARD
-		opts.progress_cb_payload ? opts.progress_cb_payload :
-#endif
-		opts.payload;
+static int add_references(
+	struct referenced_ids *referenced,
+	git_indexer *indexer,
+	const git_packfile_entry *entry,
+	const void *data,
+	size_t len)
+{
+	git_object *object = NULL;
+	git_tree *tree;
+	git_tree_entry *tree_entry;
+	git_commit *commit;
+	git_oid *parent_id;
+	size_t i;
+	int error = -1;
 
-	idx->mode = mode ? mode : GIT_PACK_FILE_MODE;
-	git_str_init(&idx->entry_data, 0);
+	if (git_object__from_raw_with_id(&object, &entry->id, data, len,
+			(git_object_t)entry->resolved_type, indexer->oid_type) < 0)
+		return -1;
 
-	checksum_type = indexer_hash_algorithm(idx);
+	switch (entry->resolved_type) {
+	case GIT_OBJECT_TREE:
+		tree = (git_tree *)object;
 
-	if ((error = git_hash_ctx_init(&idx->hash_ctx, checksum_type)) < 0 ||
-	    (error = git_hash_ctx_init(&idx->trailer, checksum_type)) < 0)
-		goto cleanup;
+		git_array_foreach(tree->entries, i, tree_entry) {
+			/* Submodules are not expected to exist */
+			if (git_tree_entry_type(tree_entry) == GIT_OBJECT_COMMIT)
+				continue;
 
-	idx->do_verify = opts.verify;
+			if (add_referenced_id(referenced, &tree_entry->oid) < 0)
+				goto done;
+		}
 
-	if (git_repository__fsync_gitdir)
-		idx->do_fsync = 1;
+		break;
 
-	error = git_str_joinpath(&path, prefix, suff);
-	if (error < 0)
-		goto cleanup;
+	case GIT_OBJECT_COMMIT:
+		commit = (git_commit *)object;
 
-	fd = git_futils_mktmp(&tmp_path, git_str_cstr(&path), idx->mode);
-	git_str_dispose(&path);
-	if (fd < 0)
-		goto cleanup;
+		git_array_foreach(commit->parent_ids, i, parent_id) {
+			if (add_referenced_id(referenced, parent_id) < 0)
+				goto done;
+		}
 
-	error = git_packfile_alloc(&idx->pack, git_str_cstr(&tmp_path), oid_type);
-	git_str_dispose(&tmp_path);
+		if (add_referenced_id(referenced, &commit->tree_id) < 0)
+			goto done;
 
-	if (error < 0)
-		goto cleanup;
+		break;
 
-	idx->pack->mwf.fd = fd;
-	if ((error = git_mwindow_file_register(&idx->pack->mwf)) < 0)
-		goto cleanup;
+	case GIT_OBJECT_TAG:
+		if (add_referenced_id(referenced, &((git_tag *)object)->target) < 0)
+			goto done;
 
-	*out = idx;
+		break;
+
+	default:
+		break;
+	}
+
+	error = 0;
+
+done:
+	git_object_free(object);
+	return error;
+}
+
+static void referenced_ids_dispose(struct referenced_ids *referenced)
+{
+	git_indexer_oidset_dispose(&referenced->ids);
+	git_pool_clear(&referenced->pool);
+}
+
+static int referenced_ids_init(struct referenced_ids *referenced)
+{
+	return git_pool_init(&referenced->pool, sizeof(git_oid));
+}
+
+/* Resolver callbacks */
+
+/* This is called by many threads at once. */
+static int read_entry(
+	void *_buf,
+	size_t len,
+	const git_packfile_entry *entry,
+	git_object_size_t offset,
+	size_t worker_idx,
+	void *idx)
+{
+	git_indexer *indexer = (git_indexer *)idx;
+	git_object_size_t position = entry->position + entry->header_size + offset;
+	unsigned char *buf = _buf;
+	ssize_t read_len;
+
+	GIT_UNUSED(worker_idx);
+
+	while (len > 0) {
+		HANDLE_EINTR(read_len, p_pread(indexer->packfile_fd,
+			buf, len, (off64_t)position));
+
+		if (read_len <= 0) {
+			git_error_set(GIT_ERROR_OS, "could not read packfile");
+			return -1;
+		}
+
+		buf += read_len;
+		len -= read_len;
+		position += read_len;
+	}
+
 	return 0;
+}
 
-cleanup:
-	if (fd != -1)
-		p_close(fd);
+/* This is called by many threads at once. */
+static int object_resolved(
+	const git_packfile_entry *entry,
+	const void *data,
+	size_t len,
+	size_t worker_idx,
+	void *idx)
+{
+	git_indexer *indexer = (git_indexer *)idx;
 
-	if (git_str_len(&tmp_path) > 0)
-		p_unlink(git_str_cstr(&tmp_path));
+	if (entry->resolved_type == GIT_OBJECT_BLOB)
+		return 0;
 
-	if (idx->pack != NULL)
-		p_unlink(idx->pack->pack_name);
+	return add_references(&indexer->referenced[worker_idx],
+		indexer, entry, data, len);
+}
 
-	git_str_dispose(&path);
-	git_str_dispose(&tmp_path);
-	git__free(idx);
-	return -1;
+static void update_progress(git_indexer *indexer, size_t objects, size_t deltas)
+{
+	/* Don't include the objects that we added to fix a thin pack. */
+	objects -= min(objects, indexer->progress.local_objects);
+
+	indexer->progress.indexed_objects = (unsigned int)objects;
+	indexer->progress.indexed_deltas = (unsigned int)deltas;
+}
+
+static int resolver_progress(size_t objects, size_t deltas, void *idx)
+{
+	git_indexer *indexer = (git_indexer *)idx;
+
+	update_progress(indexer, objects, deltas);
+	return do_progress_cb(indexer);
+}
+
+/* Parser callbacks */
+
+static int parse_packfile_header(
+	uint32_t version,
+	uint32_t entries,
+	void *idx)
+{
+	git_indexer *indexer = (git_indexer *)idx;
+	git_packfile_resolver_options resolver_opts = {0};
+	size_t referenced_len, i;
+
+	if (entries > git_indexer__max_objects) {
+		git_error_set(GIT_ERROR_INDEXER, "too many objects");
+		return -1;
+	}
+
+	resolver_opts.threads = indexer->threads;
+	resolver_opts.memory_limit = indexer->memory_limit;
+	resolver_opts.stream_delay = indexer->stream_delay;
+	resolver_opts.no_background_start = indexer->no_background_start;
+	resolver_opts.read_entry = read_entry;
+	resolver_opts.entries = entries;
+	resolver_opts.object_resolved = indexer->do_verify ? object_resolved : NULL;
+	resolver_opts.progress = resolver_progress;
+	resolver_opts.callback_data = indexer;
+
+	if (git_packfile_resolver_new(&indexer->resolver,
+			indexer->oid_type, &resolver_opts) < 0)
+		return -1;
+
+	if (indexer->do_verify) {
+		referenced_len = git_packfile_resolver_threads(indexer->resolver);
+		indexer->referenced = git__calloc(referenced_len,
+			sizeof(struct referenced_ids));
+		GIT_ERROR_CHECK_ALLOC(indexer->referenced);
+
+		indexer->referenced_len = referenced_len;
+
+		for (i = 0; i < indexer->referenced_len; i++) {
+			if (referenced_ids_init(&indexer->referenced[i]) < 0)
+				return -1;
+		}
+	}
+
+	indexer->version = version;
+	indexer->entries = entries;
+	indexer->progress.total_objects = entries;
+
+	return do_progress_cb(indexer);
+}
+
+static int start_entry(
+	git_indexer *indexer,
+	git_object_size_t position,
+	uint16_t header_size,
+	git_object_t type,
+	git_object_size_t size)
+{
+	if (size > git_indexer__max_object_size) {
+		git_error_set(GIT_ERROR_INDEXER, "object too large");
+		return -1;
+	}
+
+	memset(&indexer->current_entry, 0, sizeof(git_packfile_entry));
+
+	indexer->current_entry.position = position;
+	indexer->current_entry.header_size = (uint8_t)header_size;
+	indexer->current_entry.type = (uint8_t)type;
+	indexer->current_entry.size = size;
+
+	return 0;
+}
+
+static int complete_entry(
+	git_indexer *indexer,
+	git_object_size_t compressed_size,
+	uint32_t crc32)
+{
+	int error;
+
+	indexer->current_entry.compressed_size = compressed_size;
+	indexer->current_entry.crc32 = crc32;
+
+	if ((error = git_packfile_resolver_add(indexer->resolver,
+			&indexer->current_entry,
+			&indexer->current_base_id,
+			indexer->current_base_position)) != 0)
+		return error;
+
+	indexer->progress.received_objects++;
+
+	/* We may be resolving in the background. */
+	update_progress(indexer,
+		git_packfile_resolver_resolved(indexer->resolver),
+		git_packfile_resolver_resolved_deltas(indexer->resolver));
+
+	return do_progress_cb(indexer);
+}
+
+static int parse_object_start(
+	git_object_size_t position,
+	uint16_t header_size,
+	git_object_t type,
+	git_object_size_t size,
+	void *idx)
+{
+	return start_entry((git_indexer *)idx, position, header_size, type, size);
+}
+
+static int parse_object_complete(
+	git_object_size_t compressed_size,
+	uint32_t compressed_crc,
+	git_oid *oid,
+	void *idx)
+{
+	GIT_UNUSED(oid);
+
+	return complete_entry((git_indexer *)idx, compressed_size, compressed_crc);
+}
+
+static int parse_delta_start(
+	git_object_size_t position,
+	git_object_t type,
+	uint16_t header_size,
+	git_object_size_t size,
+	git_oid *delta_ref,
+	git_object_size_t delta_offset,
+	void *idx)
+{
+	git_indexer *indexer = (git_indexer *)idx;
+
+	if (start_entry(indexer, position, header_size, type, size) < 0)
+		return -1;
+
+	if (type == GIT_PACKFILE_REF_DELTA) {
+		git_oid_cpy(&indexer->current_base_id, delta_ref);
+	} else {
+		if (!delta_offset || delta_offset > position) {
+			git_error_set(GIT_ERROR_INDEXER, "invalid delta offset");
+			return -1;
+		}
+
+		indexer->current_base_position = position - delta_offset;
+	}
+
+	return 0;
+}
+
+static int parse_delta_complete(
+	git_object_size_t compressed_size,
+	uint32_t compressed_crc,
+	void *idx)
+{
+	git_indexer *indexer = (git_indexer *)idx;
+
+	indexer->progress.total_deltas++;
+
+	return complete_entry(indexer, compressed_size, compressed_crc);
+}
+
+static int parse_packfile_complete(
+	const unsigned char *checksum,
+	size_t checksum_len,
+	void *idx)
+{
+	git_indexer *indexer = (git_indexer *)idx;
+
+	GIT_ASSERT(checksum_len == git_oid_size(indexer->oid_type));
+
+	memcpy(indexer->trailer, checksum, checksum_len);
+
+	return 0;
 }
 
 int git_indexer_new(
 	git_indexer **out,
-	const char *prefix,
-	git_indexer_options *opts)
+	const char *path,
+	git_indexer_options *in_opts)
 {
-	return indexer_new(
-		out,
-		prefix,
-		opts ? opts->oid_type : 0,
-		opts ? opts->mode : 0,
-		opts ? opts->odb : NULL,
-		opts);
-}
-
-void git_indexer__set_fsync(git_indexer *idx, int do_fsync)
-{
-	idx->do_fsync = !!do_fsync;
-}
-
-/* Try to store the delta so we can try to resolve it later */
-static int store_delta(git_indexer *idx)
-{
-	struct delta_info *delta;
-
-	delta = git__calloc(1, sizeof(struct delta_info));
-	GIT_ERROR_CHECK_ALLOC(delta);
-	delta->delta_off = idx->entry_start;
-
-	if (git_vector_insert(&idx->deltas, delta) < 0)
-		return -1;
-
-	return 0;
-}
-
-static int hash_header(git_hash_ctx *ctx, off64_t len, git_object_t type)
-{
-	char buffer[64];
-	size_t hdrlen;
-	int error;
-
-	if ((error = git_odb__format_object_header(&hdrlen,
-		buffer, sizeof(buffer), (size_t)len, type)) < 0)
-		return error;
-
-	return git_hash_update(ctx, buffer, hdrlen);
-}
-
-static int hash_object_stream(git_indexer*idx, git_packfile_stream *stream)
-{
-	ssize_t read;
-
-	GIT_ASSERT_ARG(idx);
-	GIT_ASSERT_ARG(stream);
-
-	do {
-		if ((read = git_packfile_stream_read(stream, idx->objbuf, sizeof(idx->objbuf))) < 0)
-			break;
-
-		if (idx->do_verify)
-			git_str_put(&idx->entry_data, idx->objbuf, read);
-
-		git_hash_update(&idx->hash_ctx, idx->objbuf, read);
-	} while (read > 0);
-
-	if (read < 0)
-		return (int)read;
-
-	return 0;
-}
-
-/* In order to create the packfile stream, we need to skip over the delta base description */
-static int advance_delta_offset(git_indexer *idx, git_object_t type)
-{
-	git_mwindow *w = NULL;
-
-	GIT_ASSERT_ARG(type == GIT_PACKFILE_REF_DELTA || type == GIT_PACKFILE_OFS_DELTA);
-
-	if (type == GIT_PACKFILE_REF_DELTA) {
-		idx->off += git_oid_size(idx->oid_type);
-	} else {
-		off64_t base_off;
-		int error = get_delta_base(&base_off, idx->pack, &w, &idx->off, type, idx->entry_start);
-		git_mwindow_close(&w);
-		if (error < 0)
-			return error;
-	}
-
-	return 0;
-}
-
-/* Read from the stream and discard any output */
-static int read_object_stream(git_indexer *idx, git_packfile_stream *stream)
-{
-	ssize_t read;
-
-	GIT_ASSERT_ARG(stream);
-
-	do {
-		read = git_packfile_stream_read(stream, idx->objbuf, sizeof(idx->objbuf));
-	} while (read > 0);
-
-	if (read < 0)
-		return (int)read;
-
-	return 0;
-}
-
-static int crc_object(uint32_t *crc_out, git_mwindow_file *mwf, off64_t start, off64_t size)
-{
-	void *ptr;
-	uint32_t crc;
-	unsigned int left, len;
-	git_mwindow *w = NULL;
-
-	crc = crc32(0L, Z_NULL, 0);
-	while (size) {
-		ptr = git_mwindow_open(mwf, &w, start, (size_t)size, &left);
-		if (ptr == NULL)
-			return -1;
-
-		len = min(left, (unsigned int)size);
-		crc = crc32(crc, ptr, len);
-		size -= len;
-		start += len;
-		git_mwindow_close(&w);
-	}
-
-	*crc_out = htonl(crc);
-	return 0;
-}
-
-static int add_expected_oid(git_indexer *idx, const git_oid *oid)
-{
-	/*
-	 * If we know about that object because it is stored in our ODB or
-	 * because we have already processed it as part of our pack file, we do
-	 * not have to expect it.
-	 */
-	if ((!idx->odb || !git_odb_exists(idx->odb, oid)) &&
-	    !git_pack_oidmap_contains(&idx->pack->idx_cache, oid) &&
-	    !git_indexer_oidmap_contains(&idx->expected_oids, oid)) {
-		    git_oid *dup = git__malloc(sizeof(*oid));
-		    GIT_ERROR_CHECK_ALLOC(dup);
-		    git_oid_cpy(dup, oid);
-		    return git_indexer_oidmap_put(&idx->expected_oids, dup, dup);
-	}
-
-	return 0;
-}
-
-static int check_object_connectivity(git_indexer *idx, const git_rawobj *obj)
-{
-	git_object *object;
-	git_oid *expected;
-	int error = 0;
-
-	if (obj->type != GIT_OBJECT_BLOB &&
-	    obj->type != GIT_OBJECT_TREE &&
-	    obj->type != GIT_OBJECT_COMMIT &&
-	    obj->type != GIT_OBJECT_TAG)
-		return 0;
-
-	if (git_object__from_raw(&object, obj->data, obj->len, obj->type, idx->oid_type) < 0) {
-		/*
-		 * parse_raw returns EINVALID on invalid data; downgrade
-		 * that to a normal -1 error code.
-		 */
-		error = -1;
-		goto out;
-	}
-
-	if (git_indexer_oidmap_get(&expected, &idx->expected_oids, &object->cached.oid) == 0) {
-		git_indexer_oidmap_remove(&idx->expected_oids, &object->cached.oid);
-		git__free(expected);
-	}
-
-	/*
-	 * Check whether this is a known object. If so, we can just continue as
-	 * we assume that the ODB has a complete graph.
-	 */
-	if (idx->odb && git_odb_exists(idx->odb, &object->cached.oid))
-		return 0;
-
-	switch (obj->type) {
-		case GIT_OBJECT_TREE:
-		{
-			git_tree *tree = (git_tree *) object;
-			git_tree_entry *entry;
-			size_t i;
-
-			git_array_foreach(tree->entries, i, entry)
-				if (add_expected_oid(idx, &entry->oid) < 0)
-					goto out;
-
-			break;
-		}
-		case GIT_OBJECT_COMMIT:
-		{
-			git_commit *commit = (git_commit *) object;
-			git_oid *parent_oid;
-			size_t i;
-
-			git_array_foreach(commit->parent_ids, i, parent_oid)
-				if (add_expected_oid(idx, parent_oid) < 0)
-					goto out;
-
-			if (add_expected_oid(idx, &commit->tree_id) < 0)
-				goto out;
-
-			break;
-		}
-		case GIT_OBJECT_TAG:
-		{
-			git_tag *tag = (git_tag *) object;
-
-			if (add_expected_oid(idx, &tag->target) < 0)
-				goto out;
-
-			break;
-		}
-		case GIT_OBJECT_BLOB:
-		default:
-			break;
-	}
-
-out:
-	git_object_free(object);
-
-	return error;
-}
-
-static int store_object(git_indexer *idx)
-{
-	int i, error;
-	git_oid oid;
-	struct entry *entry;
-	off64_t entry_size;
-	struct git_pack_entry *pentry;
-	off64_t entry_start = idx->entry_start;
-
-	entry = git__calloc(1, sizeof(*entry));
-	GIT_ERROR_CHECK_ALLOC(entry);
-
-	pentry = git__calloc(1, sizeof(struct git_pack_entry));
-	GIT_ERROR_CHECK_ALLOC(pentry);
-
-	memset(&oid, 0, sizeof(git_oid));
-
-	if (git_hash_final(oid.id, &idx->hash_ctx)) {
-		git__free(pentry);
-		goto on_error;
-	}
-
-	oid.type = idx->oid_type;
-
-	entry_size = idx->off - entry_start;
-	if (entry_start > UINT31_MAX) {
-		entry->offset = UINT32_MAX;
-		entry->offset_long = entry_start;
-	} else {
-		entry->offset = (uint32_t)entry_start;
-	}
-
-	if (idx->do_verify) {
-		git_rawobj rawobj = {
-		    idx->entry_data.ptr,
-		    idx->entry_data.size,
-		    idx->entry_type
-		};
-
-		if ((error = check_object_connectivity(idx, &rawobj)) < 0)
-			goto on_error;
-	}
-
-	git_oid_cpy(&pentry->id, &oid);
-	pentry->offset = entry_start;
-
-	if (git_pack_oidmap_contains(&idx->pack->idx_cache, &pentry->id)) {
-		const char *idstr = git_oid_tostr_s(&pentry->id);
-
-		if (!idstr)
-			git_error_set(GIT_ERROR_INDEXER, "failed to parse object id");
-		else
-			git_error_set(GIT_ERROR_INDEXER, "duplicate object %s found in pack", idstr);
-
-		git__free(pentry);
-		goto on_error;
-	}
-
-	if ((error = git_pack_oidmap_put(&idx->pack->idx_cache, &pentry->id, pentry)) < 0) {
-		git__free(pentry);
-		git_error_set_oom();
-		goto on_error;
-	}
-
-	git_oid_cpy(&entry->oid, &oid);
-
-	if (crc_object(&entry->crc, &idx->pack->mwf, entry_start, entry_size) < 0)
-		goto on_error;
-
-	/* Add the object to the list */
-	if (git_vector_insert(&idx->objects, entry) < 0)
-		goto on_error;
-
-	for (i = oid.id[0]; i < 256; ++i) {
-		idx->fanout[i]++;
-	}
-
-	return 0;
-
-on_error:
-	git__free(entry);
-
-	return -1;
-}
-
-GIT_INLINE(bool) has_entry(git_indexer *idx, git_oid *id)
-{
-	return git_pack_oidmap_contains(&idx->pack->idx_cache, id);
-}
-
-static int save_entry(git_indexer *idx, struct entry *entry, struct git_pack_entry *pentry, off64_t entry_start)
-{
-	int i;
-
-	if (entry_start > UINT31_MAX) {
-		entry->offset = UINT32_MAX;
-		entry->offset_long = entry_start;
-	} else {
-		entry->offset = (uint32_t)entry_start;
-	}
-
-	pentry->offset = entry_start;
-
-	if (git_pack_oidmap_contains(&idx->pack->idx_cache, &pentry->id) ||
-	    git_pack_oidmap_put(&idx->pack->idx_cache, &pentry->id, pentry) < 0) {
-		git_error_set(GIT_ERROR_INDEXER, "cannot insert object into pack");
+	git_indexer_options opts = GIT_INDEXER_OPTIONS_INIT;
+	git_packfile_parser_options parser_opts = {0};
+	git_indexer *indexer;
+
+	GIT_ASSERT_ARG(out);
+	GIT_ASSERT_ARG(path);
+
+	if (in_opts)
+		memcpy(&opts, in_opts, sizeof(opts));
+
+	if (opts.oid_type)
+		GIT_ASSERT_ARG(git_oid_type_is_valid(opts.oid_type));
+
+	indexer = git__calloc(1, sizeof(git_indexer));
+	GIT_ERROR_CHECK_ALLOC(indexer);
+
+	indexer->oid_type = opts.oid_type ? opts.oid_type : GIT_OID_DEFAULT;
+	indexer->odb = opts.odb;
+	indexer->progress_cb = opts.progress_cb;
+	indexer->payload =
+#ifndef GIT_DEPRECATE_HARD
+		opts.progress_cb_payload ? opts.progress_cb_payload :
+#endif
+		opts.payload;
+	indexer->mode = opts.mode ? opts.mode : GIT_PACK_FILE_MODE;
+	indexer->do_verify = opts.verify;
+	indexer->do_fsync = !!git_repository__fsync_gitdir;
+	indexer->no_background_start = !git_indexer__background;
+	indexer->packfile_fd = -1;
+
+	git_str_init(&indexer->base_path, 0);
+	git_str_init(&indexer->packfile_path, 0);
+
+	parser_opts.packfile_header = parse_packfile_header;
+	parser_opts.object_start = parse_object_start;
+	parser_opts.object_complete = parse_object_complete;
+	parser_opts.delta_start = parse_delta_start;
+	parser_opts.delta_complete = parse_delta_complete;
+	parser_opts.packfile_complete = parse_packfile_complete;
+	parser_opts.skip_object_ids = 1;
+	parser_opts.callback_data = indexer;
+
+	if (git_packfile_parser_new(&indexer->parser, indexer->oid_type, &parser_opts) < 0 ||
+	    git_str_joinpath(&indexer->base_path, path, "pack") < 0 ||
+	    (indexer->packfile_fd = git_futils_mktmp(&indexer->packfile_path,
+			indexer->base_path.ptr, indexer->mode)) < 0) {
+		git_indexer_free(indexer);
 		return -1;
 	}
 
-	/* Add the object to the list */
-	if (git_vector_insert(&idx->objects, entry) < 0)
-		return -1;
-
-	for (i = entry->oid.id[0]; i < 256; ++i) {
-		idx->fanout[i]++;
-	}
-
+	*out = indexer;
 	return 0;
 }
 
-static int hash_and_save(git_indexer *idx, git_rawobj *obj, off64_t entry_start)
+void git_indexer__set_fsync(git_indexer *indexer, int do_fsync)
 {
-	git_object_id_options id_opts = GIT_OBJECT_ID_OPTIONS_INIT;
-	git_oid oid;
-	size_t entry_size;
-	struct entry *entry;
-	struct git_pack_entry *pentry = NULL;
-
-	entry = git__calloc(1, sizeof(*entry));
-	GIT_ERROR_CHECK_ALLOC(entry);
-
-	id_opts.object_type = obj->type;
-	id_opts.oid_type = idx->oid_type;
-
-	if (git_object_id_from_buffer(&oid, obj->data, obj->len, &id_opts) < 0) {
-		git_error_set(GIT_ERROR_INDEXER, "failed to hash object");
-		goto on_error;
-	}
-
-	pentry = git__calloc(1, sizeof(struct git_pack_entry));
-	GIT_ERROR_CHECK_ALLOC(pentry);
-
-	git_oid_cpy(&pentry->id, &oid);
-	git_oid_cpy(&entry->oid, &oid);
-	entry->crc = crc32(0L, Z_NULL, 0);
-
-	entry_size = (size_t)(idx->off - entry_start);
-	if (crc_object(&entry->crc, &idx->pack->mwf, entry_start, entry_size) < 0)
-		goto on_error;
-
-	return save_entry(idx, entry, pentry, entry_start);
-
-on_error:
-	git__free(pentry);
-	git__free(entry);
-	git__free(obj->data);
-	return -1;
+	indexer->do_fsync = !!do_fsync;
 }
 
-static int do_progress_callback(git_indexer *idx, git_indexer_progress *stats)
+void git_indexer__set_limits(
+	git_indexer *indexer,
+	unsigned int threads,
+	size_t memory_limit,
+	size_t stream_delay)
 {
-	if (idx->progress_cb)
-		return git_error_set_after_callback_function(
-			idx->progress_cb(stats, idx->payload),
-			"indexer progress");
-	return 0;
+	indexer->threads = threads;
+	indexer->memory_limit = memory_limit;
+	indexer->stream_delay = stream_delay;
 }
 
-/* Hash everything but the checksum trailer */
-static void hash_partially(git_indexer *idx, const uint8_t *data, size_t size)
+const char *git_indexer_name(const git_indexer *indexer)
 {
-	size_t to_expell, to_keep;
-	size_t oid_size = git_oid_size(idx->oid_type);
-
-	if (size == 0)
-		return;
-
-	/*
-	 * Easy case, dump the buffer and the data minus the trailing
-	 * checksum (SHA1 or SHA256).
-	 */
-	if (size >= oid_size) {
-		git_hash_update(&idx->trailer, idx->inbuf, idx->inbuf_len);
-		git_hash_update(&idx->trailer, data, size - oid_size);
-
-		data += size - oid_size;
-		memcpy(idx->inbuf, data, oid_size);
-		idx->inbuf_len = oid_size;
-		return;
-	}
-
-	/* We can just append */
-	if (idx->inbuf_len + size <= oid_size) {
-		memcpy(idx->inbuf + idx->inbuf_len, data, size);
-		idx->inbuf_len += size;
-		return;
-	}
-
-	/* We need to partially drain the buffer and then append */
-	to_keep   = oid_size - size;
-	to_expell = idx->inbuf_len - to_keep;
-
-	git_hash_update(&idx->trailer, idx->inbuf, to_expell);
-
-	memmove(idx->inbuf, idx->inbuf + to_expell, to_keep);
-	memcpy(idx->inbuf + to_keep, data, size);
-	idx->inbuf_len += size - to_expell;
+	return indexer->trailer_name;
 }
 
-#if defined(NO_MMAP) || !defined(GIT_WIN32)
-
-static int write_at(git_indexer *idx, const void *data, off64_t offset, size_t size)
+#ifndef GIT_DEPRECATE_HARD
+const git_oid *git_indexer_hash(const git_indexer *indexer)
 {
-	size_t remaining_size = size;
-	const char *ptr = (const char *)data;
-
-	/* Handle data size larger that ssize_t */
-	while (remaining_size > 0) {
-		ssize_t nb;
-		HANDLE_EINTR(nb, p_pwrite(idx->pack->mwf.fd, (void *)ptr,
-					  remaining_size, offset));
-		if (nb <= 0)
-			return -1;
-
-		ptr += nb;
-		offset += nb;
-		remaining_size -= nb;
-	}
-
-	return 0;
+	return &indexer->trailer_oid;
 }
-
-static int append_to_pack(git_indexer *idx, const void *data, size_t size)
-{
-	if (write_at(idx, data, idx->pack->mwf.size, size) < 0) {
-		git_error_set(GIT_ERROR_OS, "cannot extend packfile '%s'", idx->pack->pack_name);
-		return -1;
-	}
-
-	return 0;
-}
-
-#else
-
-/*
- * Windows may keep different views to a networked file for the mmap- and
- * open-accessed versions of a file, so any writes done through
- * `write(2)`/`pwrite(2)` may not be reflected on the data that `mmap(2)` is
- * able to read.
- */
-
-static int write_at(git_indexer *idx, const void *data, off64_t offset, size_t size)
-{
-	git_file fd = idx->pack->mwf.fd;
-	size_t mmap_alignment;
-	size_t page_offset;
-	off64_t page_start;
-	unsigned char *map_data;
-	git_map map;
-	int error;
-
-	GIT_ASSERT_ARG(data);
-	GIT_ASSERT_ARG(size);
-
-	if ((error = git__mmap_alignment(&mmap_alignment)) < 0)
-		return error;
-
-	/* the offset needs to be at the mmap boundary for the platform */
-	page_offset = offset % mmap_alignment;
-	page_start = offset - page_offset;
-
-	if ((error = p_mmap(&map, page_offset + size, GIT_PROT_WRITE, GIT_MAP_SHARED, fd, page_start)) < 0)
-		return error;
-
-	map_data = (unsigned char *)map.data;
-	memcpy(map_data + page_offset, data, size);
-	p_munmap(&map);
-
-	return 0;
-}
-
-static int append_to_pack(git_indexer *idx, const void *data, size_t size)
-{
-	off64_t new_size;
-	size_t mmap_alignment;
-	size_t page_offset;
-	off64_t page_start;
-	off64_t current_size = idx->pack->mwf.size;
-	int error;
-
-	if (!size)
-		return 0;
-
-	if ((error = git__mmap_alignment(&mmap_alignment)) < 0)
-		return error;
-
-	/* Write a single byte to force the file system to allocate space now or
-	 * report an error, since we can't report errors when writing using mmap.
-	 * Round the size up to the nearest page so that we only need to perform file
-	 * I/O when we add a page, instead of whenever we write even a single byte. */
-	new_size = current_size + size;
-	page_offset = new_size % mmap_alignment;
-	page_start = new_size - page_offset;
-
-	if (p_pwrite(idx->pack->mwf.fd, data, 1, page_start + mmap_alignment - 1) < 0) {
-		git_error_set(GIT_ERROR_OS, "cannot extend packfile '%s'", idx->pack->pack_name);
-		return -1;
-	}
-
-	return write_at(idx, data, idx->pack->mwf.size, size);
-}
-
 #endif
 
-static int read_stream_object(git_indexer *idx, git_indexer_progress *stats)
+static int write_at(
+	git_indexer *indexer,
+	const void *_data,
+	size_t len,
+	git_object_size_t position)
 {
-	git_packfile_stream *stream = &idx->stream;
-	off64_t entry_start = idx->off;
-	size_t oid_size, entry_size;
-	git_object_t type;
-	git_mwindow *w = NULL;
-	int error;
+	const unsigned char *data = _data;
+	ssize_t written;
 
-	oid_size = git_oid_size(idx->oid_type);
+	while (len > 0) {
+		HANDLE_EINTR(written, p_pwrite(indexer->packfile_fd,
+			data, min(len, INT_MAX), (off64_t)position));
 
-	if (idx->pack->mwf.size <= idx->off + (long long)oid_size)
-		return GIT_EBUFS;
-
-	if (!idx->have_stream) {
-		error = git_packfile_unpack_header(&entry_size, &type, idx->pack, &w, &idx->off);
-		if (error == GIT_EBUFS) {
-			idx->off = entry_start;
-			return error;
-		}
-		if (error < 0)
-			return error;
-
-		git_mwindow_close(&w);
-
-		if (entry_size > git_indexer__max_object_size) {
-			git_error_set(GIT_ERROR_INDEXER, "object too large");
+		if (written <= 0) {
+			git_error_set(GIT_ERROR_OS, "could not write packfile '%s'",
+				indexer->packfile_path.ptr);
 			return -1;
 		}
 
-		idx->entry_start = entry_start;
-		git_hash_init(&idx->hash_ctx);
-		git_str_clear(&idx->entry_data);
-
-		if (type == GIT_PACKFILE_REF_DELTA || type == GIT_PACKFILE_OFS_DELTA) {
-			error = advance_delta_offset(idx, type);
-			if (error == GIT_EBUFS) {
-				idx->off = entry_start;
-				return error;
-			}
-			if (error < 0)
-				return error;
-
-			idx->have_delta = 1;
-		} else {
-			idx->have_delta = 0;
-
-			error = hash_header(&idx->hash_ctx, entry_size, type);
-			if (error < 0)
-				return error;
-		}
-
-		idx->have_stream = 1;
-		idx->entry_type = type;
-
-		error = git_packfile_stream_open(stream, idx->pack, idx->off);
-		if (error < 0)
-			return error;
+		data += written;
+		len -= written;
+		position += written;
 	}
-
-	if (idx->have_delta) {
-		error = read_object_stream(idx, stream);
-	} else {
-		error = hash_object_stream(idx, stream);
-	}
-
-	idx->off = stream->curpos;
-	if (error == GIT_EBUFS)
-		return error;
-
-	/* We want to free the stream reasorces no matter what here */
-	idx->have_stream = 0;
-	git_packfile_stream_dispose(stream);
-
-	if (error < 0)
-		return error;
-
-	if (idx->have_delta) {
-		error = store_delta(idx);
-	} else {
-		error = store_object(idx);
-	}
-
-	if (error < 0)
-		return error;
-
-	if (!idx->have_delta) {
-		stats->indexed_objects++;
-	}
-	stats->received_objects++;
-
-	if ((error = do_progress_callback(idx, stats)) != 0)
-		return error;
 
 	return 0;
 }
 
-int git_indexer_append(git_indexer *idx, const void *data, size_t size, git_indexer_progress *stats)
+static int append_data(git_indexer *indexer, const void *data, size_t len)
 {
+	if (write_at(indexer, data, len, indexer->packfile_size) < 0)
+		return -1;
+
+	indexer->packfile_size += len;
+	return 0;
+}
+
+int git_indexer_append(
+	git_indexer *indexer,
+	const void *data,
+	size_t len,
+	git_indexer_progress *stats)
+{
+	int error;
+
+	GIT_ASSERT_ARG(indexer && (!len || data));
+
+	if (append_data(indexer, data, len) < 0)
+		return -1;
+
+	/*
+	 * A transport may account for all the data that it receives, including
+	 * any protocol overhead, in the stats that it gives us. Respect that,
+	 * so that the number of bytes that we report doesn't go backward. It
+	 * may already include data that we haven't been given yet, so compare
+	 * it to the size of the packfile instead of adding to it.
+	 */
+	if (stats && stats->received_bytes > indexer->progress.received_bytes)
+		indexer->progress.received_bytes = stats->received_bytes;
+
+	if (indexer->packfile_size > indexer->progress.received_bytes)
+		indexer->progress.received_bytes = (size_t)indexer->packfile_size;
+
+	/* We won't be able to continue after an error, so stop any threads. */
+	if ((error = git_packfile_parser_parse(indexer->parser, data, len)) != 0)
+		git_packfile_resolver_stop(indexer->resolver);
+
+	if (stats)
+		memcpy(stats, &indexer->progress, sizeof(git_indexer_progress));
+
+	return error;
+}
+
+/* Thin packs */
+
+static int insert_thin_base(git_indexer *indexer, const git_oid *base_id)
+{
+	git_packfile_entry entry = {0};
+	git_odb_object *base = NULL;
+	unsigned char header[64];
+	size_t header_len;
+	git_str deflated = GIT_STR_INIT;
+	uint32_t crc;
+	int error;
+
+	if ((error = git_odb_read(&base, indexer->odb, base_id)) < 0)
+		return error;
+
+	entry.position = indexer->packfile_size;
+	entry.size = git_odb_object_size(base);
+	entry.type = (uint8_t)git_odb_object_type(base);
+
+	if ((error = git_packfile__object_header(&header_len, header,
+			git_odb_object_size(base), git_odb_object_type(base))) < 0 ||
+	    (error = git_zstream_deflatebuf(&deflated,
+			git_odb_object_data(base), git_odb_object_size(base))) < 0 ||
+	    (error = append_data(indexer, header, header_len)) < 0 ||
+	    (error = append_data(indexer, deflated.ptr, deflated.size)) < 0)
+		goto done;
+
+	crc = git__crc32_update(0, header, header_len);
+	crc = git__crc32_update(crc,
+		(const unsigned char *)deflated.ptr, deflated.size);
+
+	entry.header_size = (uint8_t)header_len;
+	entry.compressed_size = header_len + deflated.size;
+	entry.crc32 = crc;
+
+	if ((error = git_packfile_resolver_add(indexer->resolver, &entry, NULL, 0)) < 0)
+		goto done;
+
+	indexer->progress.local_objects++;
+	indexer->has_thin_entries = 1;
+
+done:
+	git_str_dispose(&deflated);
+	git_odb_object_free(base);
+	return error;
+}
+
+/* Update the header with the number of objects we added, and rehash. */
+static int finalize_thin_pack(git_indexer *indexer)
+{
+	git_hash_algorithm_t hash_type = git_oid_algorithm(indexer->oid_type);
+	struct git_pack_header header;
+	git_hash_ctx hash_ctx;
+	git_object_size_t position = 0;
+	unsigned char *buf;
+	ssize_t read_len;
 	int error = -1;
-	struct git_pack_header *hdr = &idx->hdr;
-	git_mwindow_file *mwf = &idx->pack->mwf;
 
-	GIT_ASSERT_ARG(idx);
-	GIT_ASSERT_ARG(data);
-	GIT_ASSERT_ARG(stats);
-
-	if ((error = append_to_pack(idx, data, size)) < 0)
-		return error;
-
-	hash_partially(idx, data, (int)size);
-
-	/* Make sure we set the new size of the pack */
-	idx->pack->mwf.size += size;
-
-	if (!idx->parsed_header) {
-		unsigned int total_objects;
-
-		if ((unsigned)idx->pack->mwf.size < sizeof(struct git_pack_header))
-			return 0;
-
-		if ((error = parse_header(&idx->hdr, idx->pack)) < 0)
-			return error;
-
-		idx->parsed_header = 1;
-		idx->nr_objects = ntohl(hdr->hdr_entries);
-		idx->off = sizeof(struct git_pack_header);
-
-		if (idx->nr_objects <= git_indexer__max_objects) {
-			total_objects = (unsigned int)idx->nr_objects;
-		} else {
-			git_error_set(GIT_ERROR_INDEXER, "too many objects");
-			return -1;
-		}
-
-		idx->pack->has_cache = 1;
-		if (git_vector_init(&idx->objects, total_objects, objects_cmp) < 0)
-			return -1;
-
-		if (git_vector_init(&idx->deltas, total_objects / 2, NULL) < 0)
-			return -1;
-
-		stats->total_objects = total_objects;
-		stats->indexed_objects = 0;
-		stats->received_objects = 0;
-		stats->local_objects = 0;
-		stats->total_deltas = 0;
-		stats->indexed_deltas = 0;
-
-		if ((error = do_progress_callback(idx, stats)) != 0)
-			return error;
+	if (indexer->progress.local_objects > UINT32_MAX - indexer->entries) {
+		git_error_set(GIT_ERROR_INDEXER, "too many objects");
+		return -1;
 	}
 
-	/* Now that we have data in the pack, let's try to parse it */
+	header.hdr_signature = htonl(PACK_SIGNATURE);
+	header.hdr_version = htonl(indexer->version);
+	header.hdr_entries = htonl(indexer->entries + indexer->progress.local_objects);
 
-	/* As the file grows any windows we try to use will be out of date */
-	if ((error = git_mwindow_free_all(mwf)) < 0)
-		goto on_error;
+	if (write_at(indexer, &header, sizeof(header), 0) < 0 ||
+	    git_hash_ctx_init(&hash_ctx, hash_type) < 0)
+		return -1;
 
-	while (stats->indexed_objects < idx->nr_objects) {
-		if ((error = read_stream_object(idx, stats)) != 0) {
-			if (error == GIT_EBUFS)
-				break;
-			else
-				goto on_error;
+	buf = git__malloc(READ_CHUNK_SIZE);
+	GIT_ERROR_CHECK_ALLOC(buf);
+
+	while (position < indexer->packfile_size) {
+		HANDLE_EINTR(read_len, p_pread(indexer->packfile_fd, buf,
+			(size_t)min(indexer->packfile_size - position, READ_CHUNK_SIZE),
+			(off64_t)position));
+
+		if (read_len <= 0) {
+			git_error_set(GIT_ERROR_OS, "could not read packfile to rehash");
+			goto done;
 		}
+
+		if (git_hash_update(&hash_ctx, buf, read_len) < 0)
+			goto done;
+
+		position += read_len;
 	}
 
-	return 0;
+	if (git_hash_final(indexer->trailer, &hash_ctx) < 0)
+		goto done;
 
-on_error:
-	git_mwindow_free_all(mwf);
+	error = append_data(indexer, indexer->trailer, git_hash_size(hash_type));
+
+done:
+	git_hash_ctx_cleanup(&hash_ctx);
+	git__free(buf);
 	return error;
 }
 
-static int index_path(git_str *path, git_indexer *idx, const char *suffix)
+static int resolve_objects(git_indexer *indexer)
 {
-	const char prefix[] = "pack-";
-	size_t slash = (size_t)path->size;
-
-	/* search backwards for '/' */
-	while (slash > 0 && path->ptr[slash - 1] != '/')
-		slash--;
-
-	if (git_str_grow(path, slash + 1 + strlen(prefix) +
-		git_oid_hexsize(idx->oid_type) + strlen(suffix) + 1) < 0)
-		return -1;
-
-	git_str_truncate(path, slash);
-	git_str_puts(path, prefix);
-	git_str_puts(path, idx->name);
-	git_str_puts(path, suffix);
-
-	return git_str_oom(path) ? -1 : 0;
-}
-
-/**
- * Rewind the packfile by the trailer, as we might need to fix the
- * packfile by injecting objects at the tail and must overwrite it.
- */
-static int seek_back_trailer(git_indexer *idx)
-{
-	idx->pack->mwf.size -= git_oid_size(idx->oid_type);
-	return git_mwindow_free_all(&idx->pack->mwf);
-}
-
-static int inject_object(git_indexer *idx, git_oid *id)
-{
-	git_odb_object *obj = NULL;
-	struct entry *entry = NULL;
-	struct git_pack_entry *pentry = NULL;
-	unsigned char empty_checksum[GIT_HASH_MAX_SIZE] = {0};
-	unsigned char hdr[64];
-	git_str buf = GIT_STR_INIT;
-	off64_t entry_start;
-	const void *data;
-	size_t len, hdr_len;
-	size_t checksum_size;
+	size_t hash_len = git_oid_size(indexer->oid_type);
+	const git_oid *base_id;
+	size_t iter, added, missing;
 	int error;
 
-	checksum_size = git_hash_size(indexer_hash_algorithm(idx));
+	/*
+	 * Anything that we add will overwrite the trailer. We'll write a new
+	 * one if we do.
+	 */
+	indexer->packfile_size -= hash_len;
 
-	if ((error = seek_back_trailer(idx)) < 0)
-		goto cleanup;
-
-	entry_start = idx->pack->mwf.size;
-
-	if ((error = git_odb_read(&obj, idx->odb, id)) < 0) {
-		git_error_set(GIT_ERROR_INDEXER, "missing delta bases");
-		goto cleanup;
-	}
-
-	data = git_odb_object_data(obj);
-	len = git_odb_object_size(obj);
-
-	entry = git__calloc(1, sizeof(*entry));
-	GIT_ERROR_CHECK_ALLOC(entry);
-
-	entry->crc = crc32(0L, Z_NULL, 0);
-
-	/* Write out the object header */
-	if ((error = git_packfile__object_header(&hdr_len, hdr, len, git_odb_object_type(obj))) < 0 ||
-	    (error = append_to_pack(idx, hdr, hdr_len)) < 0)
-		goto cleanup;
-
-	idx->pack->mwf.size += hdr_len;
-	entry->crc = crc32(entry->crc, hdr, (uInt)hdr_len);
-
-	if ((error = git_zstream_deflatebuf(&buf, data, len)) < 0)
-		goto cleanup;
-
-	/* And then the compressed object */
-	if ((error = append_to_pack(idx, buf.ptr, buf.size)) < 0)
-		goto cleanup;
-
-	idx->pack->mwf.size += buf.size;
-	entry->crc = htonl(crc32(entry->crc, (unsigned char *)buf.ptr, (uInt)buf.size));
-	git_str_dispose(&buf);
-
-	/* Write a fake trailer so the pack functions play ball */
-
-	if ((error = append_to_pack(idx, empty_checksum, checksum_size)) < 0)
-		goto cleanup;
-
-	idx->pack->mwf.size += git_oid_size(idx->oid_type);
-
-	pentry = git__calloc(1, sizeof(struct git_pack_entry));
-	GIT_ERROR_CHECK_ALLOC(pentry);
-
-	git_oid_cpy(&pentry->id, id);
-	git_oid_cpy(&entry->oid, id);
-	idx->off = entry_start + hdr_len + len;
-
-	error = save_entry(idx, entry, pentry, entry_start);
-
-cleanup:
-	if (error) {
-		git__free(entry);
-		git__free(pentry);
-	}
-
-	git_odb_object_free(obj);
-	return error;
-}
-
-static int fix_thin_pack(git_indexer *idx, git_indexer_progress *stats)
-{
-	int error, found_ref_delta = 0;
-	unsigned int i;
-	struct delta_info *delta;
-	size_t size;
-	git_object_t type;
-	git_mwindow *w = NULL;
-	off64_t curpos = 0;
-	unsigned char *base_info;
-	unsigned int left = 0;
-	git_oid base;
-
-	GIT_ASSERT(git_vector_length(&idx->deltas) > 0);
-
-	if (idx->odb == NULL) {
-		git_error_set(GIT_ERROR_INDEXER, "cannot fix a thin pack without an ODB");
-		return -1;
-	}
-
-	/* Loop until we find the first REF delta */
-	git_vector_foreach(&idx->deltas, i, delta) {
-		if (!delta)
-			continue;
-
-		curpos = delta->delta_off;
-		error = git_packfile_unpack_header(&size, &type, idx->pack, &w, &curpos);
-		if (error < 0)
+	while (true) {
+		if ((error = git_packfile_resolver_resolve(indexer->resolver)) != 0)
 			return error;
 
-		if (type == GIT_PACKFILE_REF_DELTA) {
-			found_ref_delta = 1;
-			break;
-		}
-	}
-
-	if (!found_ref_delta) {
-		git_error_set(GIT_ERROR_INDEXER, "no REF_DELTA found, cannot inject object");
-		return -1;
-	}
-
-	/* curpos now points to the base information, which is an OID */
-	base_info = git_mwindow_open(&idx->pack->mwf, &w, curpos, git_oid_size(idx->oid_type), &left);
-	if (base_info == NULL) {
-		git_error_set(GIT_ERROR_INDEXER, "failed to map delta information");
-		return -1;
-	}
-
-	git_oid_from_raw(&base, base_info, idx->oid_type);
-	git_mwindow_close(&w);
-
-	if (has_entry(idx, &base))
-		return 0;
-
-	if (inject_object(idx, &base) < 0)
-		return -1;
-
-	stats->local_objects++;
-
-	return 0;
-}
-
-static int resolve_deltas(git_indexer *idx, git_indexer_progress *stats)
-{
-	unsigned int i;
-	int error;
-	struct delta_info *delta;
-	int progressed = 0, non_null = 0, progress_cb_result;
-
-	while (idx->deltas.length > 0) {
-		progressed = 0;
-		non_null = 0;
-		git_vector_foreach(&idx->deltas, i, delta) {
-			git_rawobj obj = {0};
-
-			if (!delta)
-				continue;
-
-			non_null = 1;
-			idx->off = delta->delta_off;
-			if ((error = git_packfile_unpack(&obj, idx->pack, &idx->off)) < 0) {
-				if (error == GIT_PASSTHROUGH) {
-					/* We have not seen the base object, we'll try again later. */
-					continue;
-				}
+		/*
+		 * If there are deltas without bases, then this is a thin pack.
+		 * A base that isn't in our object database may itself be a
+		 * delta that we can resolve in the next iteration.
+		 */
+		for (iter = added = missing = 0;
+		     git_packfile_resolver_next_missing(&base_id, &iter, indexer->resolver) == 0;
+		     missing++) {
+			if (!indexer->odb) {
+				git_error_set(GIT_ERROR_INDEXER,
+					"cannot fix a thin pack without an object database");
 				return -1;
 			}
 
-			if (idx->do_verify && check_object_connectivity(idx, &obj) < 0)
-				/* TODO: error? continue? */
-				continue;
-
-			if (hash_and_save(idx, &obj, delta->delta_off) < 0)
-				continue;
-
-			git__free(obj.data);
-			stats->indexed_objects++;
-			stats->indexed_deltas++;
-			progressed = 1;
-			if ((progress_cb_result = do_progress_callback(idx, stats)) < 0)
-				return progress_cb_result;
-
-			/* remove from the list */
-			git_vector_set(NULL, &idx->deltas, i, NULL);
-			git__free(delta);
+			if ((error = insert_thin_base(indexer, base_id)) == 0)
+				added++;
+			else if (error != GIT_ENOTFOUND)
+				return error;
 		}
 
-		/* if none were actually set, we're done */
-		if (!non_null)
+		if (!missing)
 			break;
 
-		if (!progressed && (fix_thin_pack(idx, stats) < 0)) {
+		if (!added) {
+			git_error_set(GIT_ERROR_INDEXER,
+				"packfile is missing %" PRIuZ " delta base%s",
+				missing, missing != 1 ? "s" : "");
+			return -1;
+		}
+
+		git_error_clear();
+	}
+
+	if (git_packfile_resolver_resolved(indexer->resolver) !=
+			(size_t)indexer->entries + indexer->progress.local_objects) {
+		git_error_set(GIT_ERROR_INDEXER, "packfile has unresolved deltas");
+		return -1;
+	}
+
+	if (indexer->has_thin_entries)
+		return finalize_thin_pack(indexer);
+
+	indexer->packfile_size += hash_len;
+	return 0;
+}
+
+/* Index */
+
+GIT_INLINE(const git_oid *) entry_id(
+	git_packfile_resolver *resolver,
+	uint32_t entry_idx)
+{
+	return &git_packfile_resolver_entry(resolver, entry_idx)->id;
+}
+
+static int index_entry_cmp(const void *_a, const void *_b, void *payload)
+{
+	git_packfile_resolver *resolver = payload;
+	const struct index_entry *a = _a, *b = _b;
+	int cmp;
+
+	if (a->prefix != b->prefix)
+		return (a->prefix < b->prefix) ? -1 : 1;
+
+	if ((cmp = git_oid__cmp(entry_id(resolver, a->entry_idx),
+			entry_id(resolver, b->entry_idx))) != 0)
+		return cmp;
+
+	return (a->entry_idx < b->entry_idx) ? -1 : (a->entry_idx > b->entry_idx);
+}
+
+GIT_INLINE(uint32_t) index_prefix(const git_oid *id)
+{
+	uint32_t prefix;
+
+	memcpy(&prefix, id->id, sizeof(uint32_t));
+	return ntohl(prefix);
+}
+
+static int sort_index(git_indexer *indexer)
+{
+	git_packfile_resolver *resolver = indexer->resolver;
+	struct index_entry *index;
+	size_t entries_len = git_packfile_resolver_entrycount(resolver), i;
+
+	index = git__mallocarray(max(entries_len, 1), sizeof(struct index_entry));
+	GIT_ERROR_CHECK_ALLOC(index);
+
+	indexer->index = index;
+	indexer->index_len = entries_len;
+
+	for (i = 0; i < entries_len; i++) {
+		index[i].prefix = index_prefix(entry_id(resolver, (uint32_t)i));
+		index[i].entry_idx = (uint32_t)i;
+	}
+
+	git__qsort_r(index, entries_len, sizeof(struct index_entry),
+		index_entry_cmp, resolver);
+
+	/*
+	 * Packfiles should not have duplicates, but we may have added a base
+	 * that turned out to be in the packfile as well.
+	 */
+	for (i = 1; i < entries_len; i++) {
+		if (index[i].prefix == index[i - 1].prefix &&
+		    index[i].entry_idx < indexer->entries &&
+		    git_oid_equal(entry_id(resolver, index[i].entry_idx),
+				entry_id(resolver, index[i - 1].entry_idx))) {
+			git_error_set(GIT_ERROR_INDEXER,
+				"duplicate object %s found in pack",
+				git_oid_tostr_s(entry_id(resolver, index[i].entry_idx)));
 			return -1;
 		}
 	}
@@ -1186,297 +862,323 @@ static int resolve_deltas(git_indexer *idx, git_indexer_progress *stats)
 	return 0;
 }
 
-static int update_header_and_rehash(git_indexer *idx, git_indexer_progress *stats)
+static bool index_contains(git_indexer *indexer, const git_oid *id)
 {
-	void *ptr;
-	size_t chunk = 1024*1024;
-	off64_t hashed = 0;
-	git_mwindow *w = NULL;
-	git_mwindow_file *mwf;
-	unsigned int left;
+	uint32_t prefix = index_prefix(id);
+	size_t start = 0, end = indexer->index_len, mid;
 
-	mwf = &idx->pack->mwf;
+	while (start < end) {
+		mid = start + (end - start) / 2;
 
-	git_hash_init(&idx->trailer);
-
-
-	/* Update the header to include the number of local objects we injected */
-	idx->hdr.hdr_entries = htonl(stats->total_objects + stats->local_objects);
-	if (write_at(idx, &idx->hdr, 0, sizeof(struct git_pack_header)) < 0)
-		return -1;
-
-	/*
-	 * We now use the same technique as before to determine the
-	 * hash. We keep reading up to the end and let
-	 * hash_partially() keep the existing trailer out of the
-	 * calculation.
-	 */
-	if (git_mwindow_free_all(mwf) < 0)
-		return -1;
-
-	idx->inbuf_len = 0;
-	while (hashed < mwf->size) {
-		ptr = git_mwindow_open(mwf, &w, hashed, chunk, &left);
-		if (ptr == NULL)
-			return -1;
-
-		hash_partially(idx, ptr, left);
-		hashed += left;
-
-		git_mwindow_close(&w);
+		if (indexer->index[mid].prefix < prefix)
+			start = mid + 1;
+		else
+			end = mid;
 	}
 
-	return 0;
+	for (; start < indexer->index_len &&
+	       indexer->index[start].prefix == prefix; start++) {
+		if (git_oid_equal(entry_id(indexer->resolver,
+				indexer->index[start].entry_idx), id))
+			return true;
+	}
+
+	return false;
 }
 
-int git_indexer_commit(git_indexer *idx, git_indexer_progress *stats)
+/*
+ * We assume that the object database has the complete graph for each object
+ * that it contains, so a missing object is only a problem if it's referenced
+ * by a new object. This is uncommon, and requires loading the objects again.
+ */
+static int find_new_references(
+	struct referenced_ids *new_references,
+	git_indexer *indexer)
 {
-	git_mwindow *w = NULL;
-	unsigned int i, long_offsets = 0, left;
+	const git_packfile_entry *entry;
+	size_t entries_len, data_len, i;
+	void *data;
 	int error;
-	struct git_pack_idx_header hdr;
-	git_str filename = GIT_STR_INIT;
-	struct entry *entry;
-	unsigned char checksum[GIT_HASH_MAX_SIZE];
-	git_filebuf index_file = {0};
-	void *packfile_trailer;
-	size_t checksum_size;
-	int filebuf_hash;
-	bool mismatch;
 
-	if (!idx->parsed_header) {
-		git_error_set(GIT_ERROR_INDEXER, "incomplete pack header");
-		return -1;
-	}
+	entries_len = git_packfile_resolver_entrycount(indexer->resolver);
 
-	checksum_size = git_hash_size(indexer_hash_algorithm(idx));
-	filebuf_hash = git_filebuf_hash_flags(indexer_hash_algorithm(idx));
-	GIT_ASSERT(checksum_size);
+	for (i = 0; i < entries_len; i++) {
+		entry = git_packfile_resolver_entry(indexer->resolver, i);
 
-	/* Test for this before resolve_deltas(), as it plays with idx->off */
-	if (idx->off + (ssize_t)checksum_size < idx->pack->mwf.size) {
-		git_error_set(GIT_ERROR_INDEXER, "unexpected data at the end of the pack");
-		return -1;
-	}
-	if (idx->off + (ssize_t)checksum_size > idx->pack->mwf.size) {
-		git_error_set(GIT_ERROR_INDEXER, "missing trailer at the end of the pack");
-		return -1;
-	}
-
-	packfile_trailer = git_mwindow_open(&idx->pack->mwf, &w, idx->pack->mwf.size - checksum_size, checksum_size, &left);
-	if (packfile_trailer == NULL) {
-		git_mwindow_close(&w);
-		goto on_error;
-	}
-
-	/* Compare the packfile trailer as it was sent to us and what we calculated */
-	git_hash_final(checksum, &idx->trailer);
-	mismatch = !!memcmp(checksum, packfile_trailer, checksum_size);
-	git_mwindow_close(&w);
-
-	if (mismatch) {
-		git_error_set(GIT_ERROR_INDEXER, "packfile trailer mismatch");
-		return -1;
-	}
-
-	/* Freeze the number of deltas */
-	stats->total_deltas = stats->total_objects - stats->indexed_objects;
-
-	if ((error = resolve_deltas(idx, stats)) < 0)
-		return error;
-
-	if (stats->indexed_objects != stats->total_objects) {
-		git_error_set(GIT_ERROR_INDEXER, "early EOF");
-		return -1;
-	}
-
-	if (stats->local_objects > 0) {
-		if (update_header_and_rehash(idx, stats) < 0)
-			return -1;
-
-		git_hash_final(checksum, &idx->trailer);
-		write_at(idx, checksum, idx->pack->mwf.size - checksum_size, checksum_size);
-	}
-
-	/*
-	 * Is the resulting graph fully connected or are we still
-	 * missing some objects? In the second case, we can
-	 * bail out due to an incomplete and thus corrupt
-	 * packfile.
-	 */
-	if (git_indexer_oidmap_size(&idx->expected_oids) > 0) {
-		git_error_set(GIT_ERROR_INDEXER, "packfile is missing %"PRIuZ" objects",
-			(size_t)git_indexer_oidmap_size(&idx->expected_oids));
-		return -1;
-	}
-
-	git_vector_sort(&idx->objects);
-
-	/* Use the trailer hash as the pack file name to ensure
-	 * files with different contents have different names */
-	memcpy(idx->checksum, checksum, checksum_size);
-	if (git_hash_fmt(idx->name, checksum, checksum_size) < 0)
-		return -1;
-
-	git_str_sets(&filename, idx->pack->pack_name);
-	git_str_shorten(&filename, strlen("pack"));
-	git_str_puts(&filename, "idx");
-	if (git_str_oom(&filename))
-		return -1;
-
-	if (git_filebuf_open(&index_file, filename.ptr,
-		filebuf_hash | (idx->do_fsync ? GIT_FILEBUF_FSYNC : 0),
-		idx->mode) < 0)
-		goto on_error;
-
-	/* Write out the header */
-	hdr.idx_signature = htonl(PACK_IDX_SIGNATURE);
-	hdr.idx_version = htonl(2);
-	git_filebuf_write(&index_file, &hdr, sizeof(hdr));
-
-	/* Write out the fanout table */
-	for (i = 0; i < 256; ++i) {
-		uint32_t n = htonl(idx->fanout[i]);
-		git_filebuf_write(&index_file, &n, sizeof(n));
-	}
-
-	/* Write out the object names (SHA-1 hashes) */
-	git_vector_foreach(&idx->objects, i, entry) {
-		git_filebuf_write(&index_file, &entry->oid.id, git_oid_size(idx->oid_type));
-	}
-
-	/* Write out the CRC32 values */
-	git_vector_foreach(&idx->objects, i, entry) {
-		git_filebuf_write(&index_file, &entry->crc, sizeof(uint32_t));
-	}
-
-	/* Write out the offsets */
-	git_vector_foreach(&idx->objects, i, entry) {
-		uint32_t n;
-
-		if (entry->offset == UINT32_MAX)
-			n = htonl(0x80000000 | long_offsets++);
-		else
-			n = htonl(entry->offset);
-
-		git_filebuf_write(&index_file, &n, sizeof(uint32_t));
-	}
-
-	/* Write out the long offsets */
-	git_vector_foreach(&idx->objects, i, entry) {
-		uint32_t split[2];
-
-		if (entry->offset != UINT32_MAX)
+		if (entry->resolved_type == GIT_OBJECT_BLOB ||
+		    git_odb_exists_ext(indexer->odb, &entry->id,
+				GIT_ODB_LOOKUP_NO_REFRESH))
 			continue;
 
-		split[0] = htonl(entry->offset_long >> 32);
-		split[1] = htonl(entry->offset_long & 0xffffffff);
+		if (git_packfile_resolver_load(&data, &data_len,
+				indexer->resolver, i) < 0)
+			return -1;
 
-		git_filebuf_write(&index_file, &split, sizeof(uint32_t) * 2);
+		error = add_references(new_references, indexer,
+			entry, data, data_len);
+		git__free(data);
+
+		if (error < 0)
+			return error;
 	}
 
-	/* Write out the packfile trailer to the index */
-	if (git_filebuf_write(&index_file, checksum, checksum_size) < 0)
-		goto on_error;
-
-	/* Write out the hash of the idx */
-	if (git_filebuf_hash(checksum, &index_file) < 0)
-		goto on_error;
-
-	git_filebuf_write(&index_file, checksum, checksum_size);
-
-	/* Figure out what the final name should be */
-	if (index_path(&filename, idx, ".idx") < 0)
-		goto on_error;
-
-	/* Commit file */
-	if (git_filebuf_commit_at(&index_file, filename.ptr) < 0)
-		goto on_error;
-
-	if (git_mwindow_free_all(&idx->pack->mwf) < 0)
-		goto on_error;
-
-#if !defined(NO_MMAP) && defined(GIT_WIN32)
-	/*
-	 * Some non-Windows remote filesystems fail when truncating files if the
-	 * file permissions change after opening the file (done by p_mkstemp).
-	 *
-	 * Truncation is only needed when mmap is used to undo rounding up to next
-	 * page_size in append_to_pack.
-	 */
-	if (p_ftruncate(idx->pack->mwf.fd, idx->pack->mwf.size) < 0) {
-		git_error_set(GIT_ERROR_OS, "failed to truncate pack file '%s'", idx->pack->pack_name);
-		return -1;
-	}
-#endif
-
-	if (idx->do_fsync && p_fsync(idx->pack->mwf.fd) < 0) {
-		git_error_set(GIT_ERROR_OS, "failed to fsync packfile");
-		goto on_error;
-	}
-
-	/* We need to close the descriptor here so Windows doesn't choke on commit_at */
-	if (p_close(idx->pack->mwf.fd) < 0) {
-		git_error_set(GIT_ERROR_OS, "failed to close packfile");
-		goto on_error;
-	}
-
-	idx->pack->mwf.fd = -1;
-
-	if (index_path(&filename, idx, ".pack") < 0)
-		goto on_error;
-
-	/* And don't forget to rename the packfile to its new place. */
-	if (p_rename(idx->pack->pack_name, git_str_cstr(&filename)) < 0)
-		goto on_error;
-
-	/* And fsync the parent directory if we're asked to. */
-	if (idx->do_fsync &&
-		git_futils_fsync_parent(git_str_cstr(&filename)) < 0)
-		goto on_error;
-
-	idx->pack_committed = 1;
-
-	git_str_dispose(&filename);
 	return 0;
-
-on_error:
-	git_mwindow_free_all(&idx->pack->mwf);
-	git_filebuf_cleanup(&index_file);
-	git_str_dispose(&filename);
-	return -1;
 }
 
-void git_indexer_free(git_indexer *idx)
+static int check_connectivity(git_indexer *indexer)
 {
-	struct git_pack_entry *pentry;
-	git_oid *id;
-	git_hashmap_iter_t iter = GIT_HASHMAP_ITER_INIT;
+	struct referenced_ids missing = {{0}}, new_references = {{0}};
+	const git_oid *id;
+	size_t missing_cnt, i;
+	git_hashmap_iter_t iter;
+	int error = -1;
 
-	if (idx == NULL)
+	if (referenced_ids_init(&missing) < 0 ||
+	    referenced_ids_init(&new_references) < 0)
+		goto done;
+
+	for (i = 0; i < indexer->referenced_len; i++) {
+		iter = GIT_HASHMAP_ITER_INIT;
+
+		while (git_indexer_oidset_iterate(&iter, &id, &indexer->referenced[i].ids) == 0) {
+			if (index_contains(indexer, id) ||
+			    git_indexer_oidset_contains(&missing.ids, id) ||
+			    (indexer->odb && git_odb_exists(indexer->odb, id)))
+				continue;
+
+			if (add_referenced_id(&missing, id) < 0)
+				goto done;
+		}
+	}
+
+	missing_cnt = git_indexer_oidset_size(&missing.ids);
+
+	if (missing_cnt > 0 && indexer->odb) {
+		if (find_new_references(&new_references, indexer) < 0)
+			goto done;
+
+		iter = GIT_HASHMAP_ITER_INIT;
+
+		while (git_indexer_oidset_iterate(&iter, &id, &missing.ids) == 0) {
+			if (!git_indexer_oidset_contains(&new_references.ids, id))
+				missing_cnt--;
+		}
+	}
+
+	if (missing_cnt > 0) {
+		git_error_set(GIT_ERROR_INDEXER,
+			"packfile is missing %" PRIuZ " object%s",
+			missing_cnt, missing_cnt != 1 ? "s" : "");
+		goto done;
+	}
+
+	error = 0;
+
+done:
+	referenced_ids_dispose(&missing);
+	referenced_ids_dispose(&new_references);
+	return error;
+}
+
+static int write_index(git_filebuf *index_file, git_indexer *indexer)
+{
+	const git_packfile_entry *entry;
+	struct git_pack_idx_header header;
+	unsigned char checksum[GIT_HASH_MAX_SIZE];
+	uint32_t fanout[256] = {0}, long_offsets = 0, value, long_value[2];
+	size_t oid_size, i;
+
+	oid_size = git_oid_size(indexer->oid_type);
+
+	header.idx_signature = htonl(PACK_IDX_SIGNATURE);
+	header.idx_version = htonl(2);
+
+	if (git_filebuf_write(index_file, &header, sizeof(header)) < 0)
+		return -1;
+
+	/* Fanout table */
+	for (i = 0; i < indexer->index_len; i++)
+		fanout[indexer->index[i].prefix >> 24]++;
+
+	for (i = 0; i < 256; i++) {
+		if (i > 0)
+			fanout[i] += fanout[i - 1];
+
+		value = htonl(fanout[i]);
+
+		if (git_filebuf_write(index_file, &value, sizeof(value)) < 0)
+			return -1;
+	}
+
+	/* Object IDs */
+	for (i = 0; i < indexer->index_len; i++) {
+		entry = git_packfile_resolver_entry(indexer->resolver,
+			indexer->index[i].entry_idx);
+
+		if (git_filebuf_write(index_file, entry->id.id, oid_size) < 0)
+			return -1;
+	}
+
+	/* CRC32s */
+	for (i = 0; i < indexer->index_len; i++) {
+		entry = git_packfile_resolver_entry(indexer->resolver,
+			indexer->index[i].entry_idx);
+		value = htonl(entry->crc32);
+
+		if (git_filebuf_write(index_file, &value, sizeof(value)) < 0)
+			return -1;
+	}
+
+	/* Small (31-bit) offsets, or a position in the table of long offsets */
+	for (i = 0; i < indexer->index_len; i++) {
+		entry = git_packfile_resolver_entry(indexer->resolver,
+			indexer->index[i].entry_idx);
+
+		if (entry->position > 0x7fffffff)
+			value = htonl(0x80000000 | long_offsets++);
+		else
+			value = htonl((uint32_t)entry->position);
+
+		if (git_filebuf_write(index_file, &value, sizeof(value)) < 0)
+			return -1;
+	}
+
+	/* Long offsets */
+	for (i = 0; long_offsets > 0 && i < indexer->index_len; i++) {
+		entry = git_packfile_resolver_entry(indexer->resolver,
+			indexer->index[i].entry_idx);
+
+		if (entry->position <= 0x7fffffff)
+			continue;
+
+		long_value[0] = htonl((uint32_t)(entry->position >> 32));
+		long_value[1] = htonl((uint32_t)(entry->position & 0xffffffff));
+
+		if (git_filebuf_write(index_file, long_value, sizeof(long_value)) < 0)
+			return -1;
+	}
+
+	if (git_filebuf_write(index_file, indexer->trailer, oid_size) < 0 ||
+	    git_filebuf_hash(checksum, index_file) < 0 ||
+	    git_filebuf_write(index_file, checksum, oid_size) < 0)
+		return -1;
+
+	return 0;
+}
+
+/* Write the index, and move it and the packfile to their final locations. */
+static int commit_files(git_indexer *indexer)
+{
+	git_filebuf index_file = GIT_FILEBUF_INIT;
+	git_str packfile_path = GIT_STR_INIT, index_path = GIT_STR_INIT;
+	int flags, fd, error = -1;
+
+	flags = git_filebuf_hash_flags(git_oid_algorithm(indexer->oid_type)) |
+		(indexer->do_fsync ? GIT_FILEBUF_FSYNC : 0);
+
+	if (git_str_printf(&packfile_path, "%s-%s.pack",
+			indexer->base_path.ptr, indexer->trailer_name) < 0 ||
+	    git_str_printf(&index_path, "%s-%s.idx",
+			indexer->base_path.ptr, indexer->trailer_name) < 0 ||
+	    git_filebuf_open(&index_file, index_path.ptr, flags, indexer->mode) < 0 ||
+	    write_index(&index_file, indexer) < 0)
+		goto done;
+
+	if (indexer->do_fsync && p_fsync(indexer->packfile_fd) < 0) {
+		git_error_set(GIT_ERROR_OS, "failed to fsync packfile");
+		goto done;
+	}
+
+	/* We need to close the descriptor since Windows cannot rename open files */
+	fd = indexer->packfile_fd;
+	indexer->packfile_fd = -1;
+
+	if (p_close(fd) < 0) {
+		git_error_set(GIT_ERROR_OS, "failed to close packfile");
+		goto done;
+	}
+
+	/*
+	 * Move the packfile first; the packfile is discovered by its index, so
+	 * the index should not exist without it. Committing the index will also
+	 * fsync the directory that they're both in.
+	 */
+	if (p_rename(indexer->packfile_path.ptr, packfile_path.ptr) < 0) {
+		git_error_set(GIT_ERROR_OS, "failed to rename packfile to '%s'",
+			packfile_path.ptr);
+		goto done;
+	}
+
+	indexer->committed = 1;
+
+	error = git_filebuf_commit(&index_file);
+
+done:
+	git_filebuf_cleanup(&index_file);
+	git_str_dispose(&packfile_path);
+	git_str_dispose(&index_path);
+	return error;
+}
+
+int git_indexer_commit(git_indexer *indexer, git_indexer_progress *stats)
+{
+	int error;
+
+	GIT_ASSERT_ARG(indexer);
+	GIT_ASSERT(!indexer->committed);
+
+	if (!git_packfile_parser_complete(indexer->parser)) {
+		git_error_set(GIT_ERROR_INDEXER, "incomplete packfile");
+		error = -1;
+		goto done;
+	}
+
+	if ((error = resolve_objects(indexer)) != 0 ||
+	    (error = sort_index(indexer)) < 0)
+		goto done;
+
+	if (indexer->do_verify && (error = check_connectivity(indexer)) < 0)
+		goto done;
+
+	if ((error = git_oid_from_raw(&indexer->trailer_oid,
+			indexer->trailer, indexer->oid_type)) < 0 ||
+	    (error = git_hash_fmt(indexer->trailer_name,
+			indexer->trailer, git_oid_size(indexer->oid_type))) < 0)
+		goto done;
+
+	error = commit_files(indexer);
+
+done:
+	if (stats)
+		memcpy(stats, &indexer->progress, sizeof(git_indexer_progress));
+
+	return error;
+}
+
+void git_indexer_free(git_indexer *indexer)
+{
+	size_t i;
+
+	if (!indexer)
 		return;
 
-	if (idx->have_stream)
-		git_packfile_stream_dispose(&idx->stream);
+	/* The threads use the packfile and the referenced IDs. */
+	git_packfile_resolver_stop(indexer->resolver);
 
-	git_vector_dispose_deep(&idx->objects);
+	if (indexer->packfile_fd >= 0)
+		p_close(indexer->packfile_fd);
 
-	while (git_pack_oidmap_iterate(&iter, NULL, &pentry, &idx->pack->idx_cache) == 0)
-		git__free(pentry);
+	if (!indexer->committed && indexer->packfile_path.size > 0)
+		p_unlink(indexer->packfile_path.ptr);
 
-	git_pack_oidmap_dispose(&idx->pack->idx_cache);
+	for (i = 0; i < indexer->referenced_len; i++)
+		referenced_ids_dispose(&indexer->referenced[i]);
 
-	git_vector_dispose_deep(&idx->deltas);
-
-	git_packfile_free(idx->pack, !idx->pack_committed);
-
-	iter = GIT_HASHMAP_ITER_INIT;
-	while (git_indexer_oidmap_iterate(&iter, NULL, &id, &idx->expected_oids) == 0)
-		git__free(id);
-
-	git_hash_ctx_cleanup(&idx->trailer);
-	git_hash_ctx_cleanup(&idx->hash_ctx);
-	git_str_dispose(&idx->entry_data);
-	git_indexer_oidmap_dispose(&idx->expected_oids);
-	git__free(idx);
+	git__free(indexer->referenced);
+	git__free(indexer->index);
+	git_packfile_resolver_free(indexer->resolver);
+	git_packfile_parser_free(indexer->parser);
+	git_str_dispose(&indexer->packfile_path);
+	git_str_dispose(&indexer->base_path);
+	git__free(indexer);
 }

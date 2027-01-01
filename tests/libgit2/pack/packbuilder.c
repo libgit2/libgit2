@@ -96,7 +96,7 @@ static int feed_indexer(void *ptr, size_t len, void *payload)
 
 void test_pack_packbuilder__create_pack(void)
 {
-	git_indexer_progress stats;
+	git_indexer_progress stats = { 0 };
 	git_str buf = GIT_STR_INIT, path = GIT_STR_INIT;
 
 	seed_packbuilder();
@@ -217,12 +217,12 @@ void test_pack_packbuilder__does_not_fsync_by_default(void)
 }
 
 /* We fsync the packfile and index.  On non-Windows, we also fsync
- * the parent directories.
+ * the parent directory.
  */
 #ifdef GIT_WIN32
 static int expected_fsyncs = 2;
 #else
-static int expected_fsyncs = 4;
+static int expected_fsyncs = 3;
 #endif
 
 void test_pack_packbuilder__fsync_global_setting(void)

@@ -57,6 +57,35 @@ int git_object__from_raw(
 	git_oid_t oid_type)
 {
 	git_object_id_options id_opts = GIT_OBJECT_ID_OPTIONS_INIT;
+	git_oid id;
+	int error;
+
+	GIT_ASSERT_ARG(object_out);
+	*object_out = NULL;
+
+	if (git_object__size(object_type) == 0) {
+		git_error_set(GIT_ERROR_INVALID, "the requested type is invalid");
+		return GIT_ENOTFOUND;
+	}
+
+	id_opts.object_type = object_type;
+	id_opts.oid_type = oid_type;
+
+	if ((error = git_object_id_from_buffer(&id, data, size, &id_opts)) < 0)
+		return error;
+
+	return git_object__from_raw_with_id(object_out, &id,
+		data, size, object_type, oid_type);
+}
+
+int git_object__from_raw_with_id(
+	git_object **object_out,
+	const git_oid *id,
+	const char *data,
+	size_t size,
+	git_object_t object_type,
+	git_oid_t oid_type)
+{
 	git_object_def *def;
 	git_object *object;
 	size_t object_size;
@@ -64,9 +93,6 @@ int git_object__from_raw(
 
 	GIT_ASSERT_ARG(object_out);
 	*object_out = NULL;
-
-	id_opts.object_type = object_type;
-	id_opts.oid_type = oid_type;
 
 	/* Validate type match */
 	if (object_type != GIT_OBJECT_BLOB &&
@@ -87,10 +113,7 @@ int git_object__from_raw(
 	GIT_ERROR_CHECK_ALLOC(object);
 	object->cached.flags = GIT_CACHE_STORE_PARSED;
 	object->cached.type = object_type;
-
-	if ((error = git_object_id_from_buffer(&object->cached.oid,
-			data, size, &id_opts)) < 0)
-		return error;
+	git_oid_cpy(&object->cached.oid, id);
 
 	/* Parse raw object data */
 	def = &git_objects_table[object_type];
@@ -658,7 +681,7 @@ static int id_from_fd(
 	git_object_id_options *opts)
 {
 	size_t hdr_len;
-	char hdr[64], buffer[GIT_BUFSIZE_FILEIO];
+	char hdr[GIT_OBJECT_HEADER_MAX_LEN], buffer[GIT_BUFSIZE_FILEIO];
 	git_hash_ctx ctx;
 	git_hash_algorithm_t algorithm;
 	ssize_t read_len = 0;
@@ -844,7 +867,7 @@ static int id_from_buffer(
 	const git_object_id_options *opts)
 {
 	git_str_vec vec[2];
-	char header[64];
+	char header[GIT_OBJECT_HEADER_MAX_LEN];
 	size_t hdrlen;
 	git_hash_algorithm_t algorithm;
 	int error;
