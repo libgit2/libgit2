@@ -59,10 +59,23 @@ typedef struct {
 
 typedef struct {
 	/*
-	 * The packfile. Entries must be written to it before they're added, and
-	 * this must remain open until the resolver is stopped or freed.
+	 * Read exactly `len` bytes of the compressed contents of an entry,
+	 * beginning `offset` bytes after the entry's header. Entries must be
+	 * readable before they're added, and until the resolver is stopped or
+	 * freed. An entry is always read in order, from the beginning.
+	 * Returns 0, or a negative error code.
+	 *
+	 * This is called from many threads at once; `worker_idx` is unique
+	 * among the concurrent callers, and less than
+	 * `git_packfile_resolver_threads`.
 	 */
-	int fd;
+	int (*read_entry)(
+		void *buf,
+		size_t len,
+		const git_packfile_entry *entry,
+		git_object_size_t offset,
+		size_t worker_idx,
+		void *callback_data);
 
 	/* Number of entries in the packfile, excluding any added bases. */
 	uint32_t entries;

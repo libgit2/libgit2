@@ -58,6 +58,14 @@ typedef struct {
 		uint32_t compressed_crc,
 		void *data);
 
+	/*
+	 * Called with the compressed contents of each object or delta, exactly
+	 * as they are in the packfile, excluding the entry's header. This is
+	 * called between the start and complete callbacks. An entry may be
+	 * split across several calls.
+	 */
+	int (*entry_data)(const void *raw_data, size_t len, void *data);
+
 	/* Called when the packfile is completely parsed. */
 	int (*packfile_complete)(
 		const unsigned char *checksum,

@@ -227,6 +227,39 @@ static int referenced_ids_init(struct referenced_ids *referenced)
 /* Resolver callbacks */
 
 /* This is called by many threads at once. */
+static int read_entry(
+	void *_buf,
+	size_t len,
+	const git_packfile_entry *entry,
+	git_object_size_t offset,
+	size_t worker_idx,
+	void *idx)
+{
+	git_indexer *indexer = (git_indexer *)idx;
+	git_object_size_t position = entry->position + entry->header_size + offset;
+	unsigned char *buf = _buf;
+	ssize_t read_len;
+
+	GIT_UNUSED(worker_idx);
+
+	while (len > 0) {
+		HANDLE_EINTR(read_len, p_pread(indexer->packfile_fd,
+			buf, len, (off64_t)position));
+
+		if (read_len <= 0) {
+			git_error_set(GIT_ERROR_OS, "could not read packfile");
+			return -1;
+		}
+
+		buf += read_len;
+		len -= read_len;
+		position += read_len;
+	}
+
+	return 0;
+}
+
+/* This is called by many threads at once. */
 static int object_resolved(
 	const git_packfile_entry *entry,
 	const void *data,
@@ -280,7 +313,7 @@ static int parse_packfile_header(
 	resolver_opts.memory_limit = indexer->memory_limit;
 	resolver_opts.stream_delay = indexer->stream_delay;
 	resolver_opts.no_background_start = indexer->no_background_start;
-	resolver_opts.fd = indexer->packfile_fd;
+	resolver_opts.read_entry = read_entry;
 	resolver_opts.entries = entries;
 	resolver_opts.object_resolved = indexer->do_verify ? object_resolved : NULL;
 	resolver_opts.progress = resolver_progress;

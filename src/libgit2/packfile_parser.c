@@ -329,6 +329,11 @@ static int parse_data(
 	parser->current_compressed_crc = git__crc32_update(
 		parser->current_compressed_crc, data, consumed);
 
+	if (consumed && parser->opts.entry_data &&
+	    (error = parser->opts.entry_data(data, consumed,
+			parser->opts.callback_data)) != 0)
+		return error;
+
 	*out = consumed;
 	return 0;
 }

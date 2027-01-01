@@ -71,3 +71,106 @@ void test_pack_parser__indexer_entire_file(void)
 
 	index_file((size_t)filesize * 2);
 }
+
+/* Compare the entry data to what's in the packfile. */
+struct entry_data {
+	git_str packfile;
+	git_object_size_t position;
+	git_object_size_t header_size;
+	git_object_size_t len;
+	size_t entries;
+};
+
+static int entry_object_start(git_object_size_t position, uint16_t header_size,
+	git_object_t type, git_object_size_t size, void *payload)
+{
+	struct entry_data *data = payload;
+
+	GIT_UNUSED(type);
+	GIT_UNUSED(size);
+
+	data->position = position;
+	data->header_size = header_size;
+	data->len = 0;
+	return 0;
+}
+
+static int entry_delta_start(git_object_size_t position, git_object_t type,
+	uint16_t header_size, git_object_size_t size, git_oid *delta_ref,
+	git_object_size_t delta_offset, void *payload)
+{
+	GIT_UNUSED(delta_ref);
+	GIT_UNUSED(delta_offset);
+
+	return entry_object_start(position, header_size, type, size, payload);
+}
+
+static int entry_data(const void *raw, size_t len, void *payload)
+{
+	struct entry_data *data = payload;
+	git_object_size_t position = data->position + data->header_size + data->len;
+
+	cl_assert(len > 0 && position + len <= data->packfile.size);
+	cl_assert_equal_i(0, memcmp(data->packfile.ptr + position, raw, len));
+
+	data->len += len;
+	return 0;
+}
+
+static int entry_delta_complete(git_object_size_t compressed_size,
+	uint32_t crc, void *payload)
+{
+	struct entry_data *data = payload;
+
+	GIT_UNUSED(crc);
+
+	cl_assert(compressed_size == data->header_size + data->len);
+	data->entries++;
+	return 0;
+}
+
+static int entry_object_complete(git_object_size_t compressed_size,
+	uint32_t crc, git_oid *id, void *payload)
+{
+	GIT_UNUSED(id);
+
+	return entry_delta_complete(compressed_size, crc, payload);
+}
+
+static void assert_entry_data(size_t chunk_len)
+{
+	git_packfile_parser_options opts = {0};
+	git_packfile_parser *parser;
+	struct entry_data data = { GIT_STR_INIT };
+	size_t position, len;
+
+	cl_git_pass(git_futils_readbuffer(&data.packfile, packfile_path.ptr));
+
+	opts.object_start = entry_object_start;
+	opts.object_complete = entry_object_complete;
+	opts.delta_start = entry_delta_start;
+	opts.delta_complete = entry_delta_complete;
+	opts.entry_data = entry_data;
+	opts.callback_data = &data;
+
+	cl_git_pass(git_packfile_parser_new(&parser, GIT_OID_SHA1, &opts));
+
+	for (position = 0; position < data.packfile.size; position += len) {
+		len = min(chunk_len, data.packfile.size - position);
+		cl_git_pass(git_packfile_parser_parse(parser,
+			data.packfile.ptr + position, len));
+	}
+
+	cl_assert(git_packfile_parser_complete(parser));
+	cl_assert_equal_sz(1628, data.entries);
+
+	git_packfile_parser_free(parser);
+	git_str_dispose(&data.packfile);
+}
+
+void test_pack_parser__entry_data(void)
+{
+	assert_entry_data(1);
+	assert_entry_data(1021);
+	assert_entry_data(SIZE_MAX);
+}

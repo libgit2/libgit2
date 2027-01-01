@@ -211,6 +211,7 @@ int git_packfile_resolver_new(
 
 	GIT_ASSERT_ARG(out);
 	GIT_ASSERT_ARG(opts);
+	GIT_ASSERT_ARG(opts->read_entry);
 
 	resolver = git__calloc(1, sizeof(git_packfile_resolver));
 	GIT_ERROR_CHECK_ALLOC(resolver);
@@ -302,7 +303,6 @@ static int ref_delta_cmp(const void *_a, const void *_b, void *payload)
 		(a->entry_idx > b->entry_idx);
 }
 
-
 static int object_data_new(
 	struct object_data **out,
 	struct resolver_worker *worker,
@@ -361,31 +361,6 @@ static void object_data_release(
 	git__free(unused);
 }
 
-
-static int read_packfile(
-	git_packfile_resolver *resolver,
-	unsigned char *buf,
-	size_t len,
-	git_object_size_t position)
-{
-	ssize_t read_len;
-
-	while (len > 0) {
-		HANDLE_EINTR(read_len, p_pread(resolver->opts.fd, buf, len, (off64_t)position));
-
-		if (read_len <= 0) {
-			git_error_set(GIT_ERROR_OS, "could not read packfile");
-			return -1;
-		}
-
-		buf += read_len;
-		len -= read_len;
-		position += read_len;
-	}
-
-	return 0;
-}
-
 /*
  * Inflate an entry in the packfile, either into the given buffer -
  * which must be large enough for it - or, if there is none, into the
@@ -396,14 +371,14 @@ static int inflate_entry(
 	struct resolver_worker *worker,
 	const git_packfile_entry *entry)
 {
-	git_object_size_t position, end, remain;
+	git_packfile_resolver *resolver = worker->resolver;
+	git_object_size_t offset = 0, compressed_len, remain;
 	size_t read_len, chunk_len, last_input_len;
 	unsigned char *hash_buf = NULL;
 	int error = -1;
 
-	position = entry->position + entry->header_size;
+	compressed_len = entry->compressed_size - entry->header_size;
 	remain = entry->size;
-	end = entry->position + entry->compressed_size;
 
 	if (!out) {
 		hash_buf = git__malloc(READ_CHUNK_SIZE);
@@ -414,16 +389,22 @@ static int inflate_entry(
 
 	do {
 		if (!worker->zstream.in_len) {
-			if (position >= end)
+			if (offset >= compressed_len)
 				goto corrupt;
 
-			read_len = (size_t)min(end - position, READ_CHUNK_SIZE);
+			read_len = (size_t)min(compressed_len - offset, READ_CHUNK_SIZE);
 
-			if (read_packfile(worker->resolver, worker->read_buf, read_len, position) < 0 ||
-			    git_zstream_set_input(&worker->zstream, worker->read_buf, read_len) < 0)
+			if ((error = resolver->opts.read_entry(worker->read_buf,
+					read_len, entry, offset, worker->idx,
+					resolver->opts.callback_data)) < 0)
 				goto done;
 
-			position += read_len;
+			error = -1;
+
+			if (git_zstream_set_input(&worker->zstream, worker->read_buf, read_len) < 0)
+				goto done;
+
+			offset += read_len;
 		}
 
 		last_input_len = worker->zstream.in_len;
@@ -471,6 +452,7 @@ static int apply_delta(
 {
 	struct object_data *result = NULL;
 	size_t base_len, result_len;
+	int error;
 
 	if (!git__is_sizet(entry->size)) {
 		git_error_set(GIT_ERROR_INDEXER, "delta is too large");
@@ -490,8 +472,8 @@ static int apply_delta(
 		worker->delta_buf_len = (size_t)entry->size;
 	}
 
-	if (inflate_entry(worker->delta_buf, worker, entry) < 0)
-		return -1;
+	if ((error = inflate_entry(worker->delta_buf, worker, entry)) < 0)
+		return error;
 
 	if (git_delta_read_header(&base_len, &result_len,
 			worker->delta_buf, (size_t)entry->size) < 0 ||
@@ -536,7 +518,7 @@ static int load_object(
 	git_array_t(uint32_t) deltas = GIT_ARRAY_INIT;
 	struct object_data *object = NULL, *base;
 	uint32_t *delta_idx;
-	int error = -1;
+	int error;
 
 	while (entry->base_idx != GIT_PACKFILE_NO_ENTRY) {
 		delta_idx = git_array_alloc(deltas);
@@ -547,8 +529,8 @@ static int load_object(
 		entry = get_entry(resolver, entry_idx);
 	}
 
-	if (object_data_new(&object, worker, entry->size) < 0 ||
-	    inflate_entry(object->data, worker, entry) < 0)
+	if ((error = object_data_new(&object, worker, entry->size)) < 0 ||
+	    (error = inflate_entry(object->data, worker, entry)) < 0)
 		goto on_error;
 
 	while ((delta_idx = git_array_pop(deltas)) != NULL) {
@@ -570,7 +552,7 @@ static int load_object(
 on_error:
 	object_data_release(worker, object);
 	git_array_clear(deltas);
-	return -1;
+	return error;
 }
 
 
@@ -653,6 +635,7 @@ static int hash_object(
 {
 	char header[GIT_OBJECT_HEADER_MAX_LEN];
 	size_t header_len;
+	int error;
 
 	git_oid_clear(&entry->id, worker->resolver->oid_type);
 
@@ -666,8 +649,8 @@ static int hash_object(
 		if (git_hash_update(&worker->hash_ctx, object->data, object->len) < 0)
 			return -1;
 	} else {
-		if (inflate_entry(NULL, worker, entry) < 0)
-			return -1;
+		if ((error = inflate_entry(NULL, worker, entry)) < 0)
+			return error;
 	}
 
 	return git_hash_final(entry->id.id, &worker->hash_ctx);
@@ -739,6 +722,7 @@ static int resolve_root(struct resolver_worker *worker, uint32_t entry_idx)
 	git_packfile_entry *entry = get_entry(resolver, entry_idx);
 	struct object_data *object = NULL;
 	bool in_memory = true;
+	int error;
 
 	/* Don't load large blobs unless we already know that we'll need them. */
 	if (entry->type == GIT_OBJECT_BLOB && entry->size > STREAM_THRESHOLD) {
@@ -752,10 +736,10 @@ static int resolve_root(struct resolver_worker *worker, uint32_t entry_idx)
 	}
 
 	if (in_memory &&
-	    (object_data_new(&object, worker, entry->size) < 0 ||
-	     inflate_entry(object->data, worker, entry) < 0)) {
+	    ((error = object_data_new(&object, worker, entry->size)) < 0 ||
+	     (error = inflate_entry(object->data, worker, entry)) < 0)) {
 		object_data_release(worker, object);
-		return -1;
+		return error;
 	}
 
 	return resolve_object(worker, entry_idx, (git_object_t)entry->type, object);
@@ -779,8 +763,8 @@ static int resolve_delta(struct resolver_worker *worker)
 	}
 
 	if (!node->data &&
-	    load_object(&node->data, worker, node->entry_idx) < 0)
-		return -1;
+	    (error = load_object(&node->data, worker, node->entry_idx)) < 0)
+		return error;
 
 	delta = get_entry(resolver, delta_idx);
 	type = (git_object_t)get_entry(resolver, node->entry_idx)->resolved_type;

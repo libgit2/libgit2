@@ -6,6 +6,7 @@
 #include "indexer.h"
 #include "odb.h"
 #include "pack.h"
+#include "packfile_resolver.h"
 #include "posix.h"
 #include "zstream.h"
 
@@ -931,4 +932,81 @@ void test_pack_resolver__too_many_objects(void)
 
 	git_indexer__max_objects = 1;
 	assert_append_fails(SIZE_MAX);
+}
+
+/* Read from the packfile in memory; fail for the entry at this position */
+static git_object_size_t unreadable_position;
+
+static int read_entry_cb(
+	void *buf,
+	size_t len,
+	const git_packfile_entry *entry,
+	git_object_size_t offset,
+	size_t worker_idx,
+	void *payload)
+{
+	GIT_UNUSED(worker_idx);
+	GIT_UNUSED(payload);
+
+	if (entry->position == unreadable_position) {
+		git_error_set(GIT_ERROR_ODB, "could not read entry");
+		return GIT_ELOCKED;
+	}
+
+	memcpy(buf, pack.ptr + entry->position + entry->header_size + offset, len);
+	return 0;
+}
+
+/* The caller should get the error that reading gave, wherever it happens. */
+void test_pack_resolver__read_error(void)
+{
+	git_packfile_resolver_options opts = {0};
+	git_packfile_resolver *resolver;
+	git_packfile_entry entries[3];
+	size_t header_len, i, j;
+	unsigned char header[64];
+
+	memset(entries, 0, sizeof(entries));
+
+	append_random_blob(CONTENT_LEN);
+	entries[1].position = pack.size;
+	append_offset_delta(0);
+	entries[2].position = pack.size;
+	append_random_blob(5 * 1024 * 1024);
+
+	entries[0].position = objects.ptr[0].position;
+	entries[0].type = entries[2].type = GIT_OBJECT_BLOB;
+	entries[0].size = CONTENT_LEN;
+	entries[2].size = 5 * 1024 * 1024;
+
+	/* The delta: two lengths, an insert and a copy; its offset is 2 bytes */
+	entries[1].type = GIT_PACKFILE_OFS_DELTA;
+	entries[1].size = 2 + 2 + 1 + INSERT_LEN + 4;
+
+	for (i = 0; i < 3; i++) {
+		cl_git_pass(git_packfile__object_header(&header_len, header,
+			(size_t)entries[i].size, entries[i].type));
+		entries[i].header_size = (uint8_t)(header_len + (i == 1 ? 2 : 0));
+		entries[i].compressed_size =
+			(i < 2 ? entries[i + 1].position : pack.size) - entries[i].position;
+	}
+
+	opts.read_entry = read_entry_cb;
+	opts.entries = 3;
+
+	/* The final time, nothing fails */
+	for (i = 0; i <= 3; i++) {
+		unreadable_position = (i < 3) ? entries[i].position : 0;
+
+		cl_git_pass(git_packfile_resolver_new(&resolver, GIT_OID_SHA1, &opts));
+
+		for (j = 0; j < 3; j++)
+			cl_git_pass(git_packfile_resolver_add(resolver,
+				&entries[j], NULL, entries[0].position));
+
+		cl_assert_equal_i(i < 3 ? GIT_ELOCKED : 0,
+			git_packfile_resolver_resolve(resolver));
+
+		git_packfile_resolver_free(resolver);
+	}
 }
