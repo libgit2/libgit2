@@ -72,6 +72,12 @@ void test_refs_foreachglob__retrieve_partially_named_references(void)
 	assert_retrieval("*test*", 4);
 }
 
+void test_refs_foreachglob__match_names_before_the_wildcard(void)
+{
+	/* The '2' in br2 sorts before both '?' and '['. */
+	assert_retrieval("refs/heads/br?", 1);
+	assert_retrieval("refs/heads/br[0-9]", 1);
+}
 
 static int interrupt_cb(const char *reference_name, void *payload)
 {
