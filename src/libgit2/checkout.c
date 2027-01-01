@@ -228,13 +228,15 @@ GIT_INLINE(bool) is_filemode_changed(git_filemode_t a, git_filemode_t b, int res
 
 /*
  * The stat data of a "skip worktree" entry is never refreshed, so a new
- * mode or new stat data is a local change.
+ * mode or new stat data is a local change.  The stat data of a racy
+ * entry can't show a change, so its content is compared.
  */
 static bool checkout_skip_worktree_is_changed(
 	checkout_data *data,
 	const git_index_entry *ie,
 	const git_index_entry *wditem)
 {
+	git_oid oid;
 	int trust_ctime = 0;
 
 	if (!data->skip_worktree || ie == NULL ||
@@ -245,9 +247,22 @@ static bool checkout_skip_worktree_is_changed(
 			data->repo, GIT_CONFIGMAP_TRUSTCTIME) < 0)
 		git_error_clear();
 
-	return is_filemode_changed(ie->mode, wditem->mode,
+	if (is_filemode_changed(ie->mode, wditem->mode,
 			data->respect_filemode, data->can_symlink) ||
-		!git_index_entry_stat_eq(ie, wditem, trust_ctime != 0);
+	    !git_index_entry_stat_eq(ie, wditem, trust_ctime != 0))
+		return true;
+
+	if (!git_index_entry_newer_than_index(ie, data->index))
+		return false;
+
+	/* a file that can't be read is kept */
+	if (git_diff__oid_for_entry(&oid, data->diff, wditem,
+			wditem->mode, NULL) < 0) {
+		git_error_clear();
+		return true;
+	}
+
+	return !git_oid_equal(&oid, &ie->id);
 }
 
 static bool checkout_is_workdir_modified(

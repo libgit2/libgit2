@@ -2051,3 +2051,85 @@ void test_checkout_tree__target_directory_keeps_skip_worktree_stat(void)
 	checkout_rev("br2", GIT_CHECKOUT_SAFE);
 	assert_branch_file("br2:branch_file.txt", BR2_BRANCH_FILE_ID);
 }
+
+#define RACY_LOCAL_CONTENT "hi\nbyx!\n"
+
+/*
+ * Makes branch_file.txt a racy "skip worktree" entry, then changes the
+ * file's content but not its size or mtime.  core.trustctime is false,
+ * so only the content shows the change.
+ */
+static void skip_and_rewrite_racy_branch_file(void)
+{
+	git_index *index;
+	time_t mtime = time(NULL) + 1000;
+
+	reset_hard_to(g_repo, "master");
+	cl_repo_set_bool(g_repo, "core.trustctime", false);
+	set_file_mtime("testrepo/branch_file.txt", mtime);
+
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_add_bypath(index, "branch_file.txt"));
+	set_skip_worktree(index, "branch_file.txt", true);
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+
+	cl_git_rewritefile("testrepo/branch_file.txt", RACY_LOCAL_CONTENT);
+	set_file_mtime("testrepo/branch_file.txt", mtime);
+}
+
+static void assert_racy_local_change_kept(void)
+{
+	cl_assert_equal_file(RACY_LOCAL_CONTENT, 0, "testrepo/branch_file.txt");
+	assert_repo_index_entry(g_repo, "branch_file.txt",
+		MASTER_BRANCH_FILE_ID, GIT_FILEMODE_BLOB, true);
+}
+
+void test_checkout_tree__force_keeps_racy_modified_skip_worktree_file(void)
+{
+	skip_and_rewrite_racy_branch_file();
+
+	cl_git_pass(git_checkout_head(g_repo, &g_opts));
+	assert_racy_local_change_kept();
+
+	reset_hard_to(g_repo, "HEAD");
+	assert_racy_local_change_kept();
+}
+
+void test_checkout_tree__force_conflicts_on_racy_modified_skip_worktree_file(void)
+{
+	skip_and_rewrite_racy_branch_file();
+
+	assert_checkout_conflicts("br2");
+	assert_racy_local_change_kept();
+}
+
+void test_checkout_tree__conflicts_on_racy_skip_worktree_file_that_matches_target(void)
+{
+	/* the file matches the target, but not its index entry */
+	git_object *master;
+	git_tree *target;
+	git_tree_update update;
+	git_oid tree_id;
+
+	skip_and_rewrite_racy_branch_file();
+
+	memset(&update, 0, sizeof(update));
+	update.action = GIT_TREE_UPDATE_UPSERT;
+	update.filemode = GIT_FILEMODE_BLOB;
+	update.path = "branch_file.txt";
+	cl_git_pass(git_blob_create_from_buffer(&update.id, g_repo,
+		RACY_LOCAL_CONTENT, strlen(RACY_LOCAL_CONTENT)));
+	cl_git_pass(git_revparse_single(&master, g_repo, "master^{tree}"));
+	cl_git_pass(git_tree_create_updated(&tree_id, g_repo,
+		(git_tree *)master, 1, &update));
+	cl_git_pass(git_tree_lookup(&target, g_repo, &tree_id));
+
+	g_opts.checkout_strategy = GIT_CHECKOUT_SAFE;
+	cl_git_fail_with(GIT_ECONFLICT,
+		git_checkout_tree(g_repo, (git_object *)target, &g_opts));
+	assert_racy_local_change_kept();
+
+	git_tree_free(target);
+	git_object_free(master);
+}
