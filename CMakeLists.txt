@@ -53,12 +53,18 @@ option(DEPRECATE_HARD          "Do not include deprecated functions in the libra
 
 # Compilation options
 # Default to c99 on Android Studio for compatibility; c90 everywhere else
+#
+# The standard is applied per target (see src/libgit2 and src/util) instead of
+# through CMAKE_C_STANDARD / CMAKE_C_EXTENSIONS. Those are cache variables, so
+# setting them here leaked into the parent project and into every other
+# subproject, which then failed to compile; it also made the feature checks
+# below run in strict C90 mode, where the POSIX structures they look for are
+# not visible. See #7162.
 if("${CMAKE_SYSTEM_NAME}" STREQUAL "Android")
-   set(CMAKE_C_STANDARD        "99" CACHE STRING "The C standard to compile against")
+   set(LIBGIT2_C_STANDARD       "99")
 else()
-   set(CMAKE_C_STANDARD        "90" CACHE STRING "The C standard to compile against")
+   set(LIBGIT2_C_STANDARD       "90")
 endif()
-option(CMAKE_C_EXTENSIONS      "Whether compiler extensions are supported"             OFF)
 option(ENABLE_WERROR           "Enable compilation with -Werror"                       OFF)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
