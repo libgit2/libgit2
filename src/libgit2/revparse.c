@@ -8,6 +8,7 @@
 #include "common.h"
 
 #include "str.h"
+#include "array.h"
 #include "tree.h"
 #include "refdb.h"
 #include "regexp.h"
@@ -686,12 +687,115 @@ static int ensure_left_hand_identifier_is_not_known_yet(git_object *object, git_
 	return GIT_EINVALIDSPEC;
 }
 
-static int revparse(
+typedef struct {
+	size_t start, end;
+} revparse_message_span;
+
+typedef git_array_t(revparse_message_span) revparse_message_spans;
+
+/*
+ * Locate message patterns by peeling suffixes from the end of a revision
+ * span. A pattern may contain closing braces (including repetitions and
+ * bracket expressions); the next closing brace is not its delimiter.
+ * Record only message spans, leaving evaluation of all operators to the
+ * usual forward parser.
+ */
+static int collect_message_spans(
+	revparse_message_spans *spans,
+	const char *spec,
+	const char *end)
+{
+	const char *p;
+
+	while (end > spec) {
+		p = end;
+		while (p > spec && git__isdigit(p[-1]))
+			p--;
+
+		if (p > spec && (p[-1] == '^' || p[-1] == '~')) {
+			end = p - 1;
+			continue;
+		}
+
+		if (end[-1] != '}')
+			break;
+
+		for (p = end - 1; p > spec; p--)
+			if (*p == '{' && p[-1] == '^')
+				break;
+
+		if (p == spec)
+			break;
+
+		if (p[1] == '/') {
+			revparse_message_span *span = git_array_alloc(*spans);
+			GIT_ERROR_CHECK_ALLOC(span);
+			span->start = p - spec - 1;
+			span->end = end - spec - 1;
+		}
+
+		end = p - 1;
+	}
+
+	/*
+	 * The remaining identifier may contain reflog syntax, but no
+	 * unconsumed peel, ancestor, range or tree-context operator.
+	 */
+	if (end == spec || !git_array_size(*spans))
+		return GIT_EINVALIDSPEC;
+
+	for (p = spec; p < end; p++) {
+		if (*p == '@' && p + 1 < end && p[1] == '{') {
+			if (!(p = memchr(p + 2, '}', end - (p + 2))))
+				return GIT_EINVALIDSPEC;
+		} else if (*p == '^' || *p == '~' || *p == ':' ||
+			   (*p == '.' && p + 1 < end && p[1] == '.')) {
+			return GIT_EINVALIDSPEC;
+		}
+	}
+
+	return 0;
+}
+
+/*
+ * Tree context begins at the first colon outside revision braces.
+ * Also distinguish actual message selectors from apparent selectors
+ * in the literal path.
+ */
+static const char *message_context(bool *scoped, const char *spec)
+{
+	const char *p;
+	size_t depth = 0;
+
+	*scoped = false;
+
+	if (!strstr(spec, "^{/"))
+		return NULL;
+
+	for (p = spec; *p; p++) {
+		if ((*p == '^' || *p == '@') && p[1] == '{') {
+			if (!depth && *p == '^' && p[2] == '/')
+				*scoped = true;
+			depth++;
+			p++;
+		} else if (depth && *p == '}') {
+			depth--;
+		} else if (!depth && *p == ':') {
+			return p;
+		}
+	}
+
+	return NULL;
+}
+
+static int revparse_with_messages(
 	git_object **object_out,
 	git_reference **reference_out,
 	size_t *identifier_len_out,
 	git_repository *repo,
-	const char *spec)
+	const char *spec,
+	const revparse_message_span *messages,
+	size_t message_count)
 {
 	size_t pos = 0, identifier_len = 0;
 	int error = -1, n;
@@ -702,11 +806,6 @@ static int revparse(
 
 	bool should_return_reference = true;
 	bool parsed = false;
-
-	GIT_ASSERT_ARG(object_out);
-	GIT_ASSERT_ARG(reference_out);
-	GIT_ASSERT_ARG(repo);
-	GIT_ASSERT_ARG(spec);
 
 	*object_out = NULL;
 	*reference_out = NULL;
@@ -722,8 +821,25 @@ static int revparse(
 			if (spec[pos+1] == '{') {
 				git_object *temp_object = NULL;
 
-				if ((error = extract_curly_braces_content(&buf, spec, &pos)) < 0)
+				if (messages && spec[pos+2] == '/') {
+					const revparse_message_span *span;
+
+					if (!message_count || messages[message_count - 1].start != pos) {
+						error = GIT_EINVALIDSPEC;
+						goto cleanup;
+					}
+
+					span = &messages[message_count - 1];
+
+					if ((error = git_str_set(&buf, spec + pos + 2,
+						span->end - pos - 2)) < 0)
+						goto cleanup;
+
+					pos = span->end + 1;
+					message_count--;
+				} else if ((error = extract_curly_braces_content(&buf, spec, &pos)) < 0) {
 					goto cleanup;
+				}
 
 				if ((error = handle_caret_curly_syntax(&temp_object, base_rev, git_str_cstr(&buf))) < 0)
 					goto cleanup;
@@ -833,6 +949,11 @@ static int revparse(
 		}
 	}
 
+	if (message_count) {
+		error = GIT_EINVALIDSPEC;
+		goto cleanup;
+	}
+
 	if ((error = ensure_base_rev_loaded(&base_rev, &reference, spec, identifier_len, repo, false)) < 0)
 		goto cleanup;
 
@@ -857,6 +978,60 @@ cleanup:
 	}
 
 	git_str_dispose(&buf);
+	return error;
+}
+
+static int revparse(
+	git_object **object_out,
+	git_reference **reference_out,
+	size_t *identifier_len_out,
+	git_repository *repo,
+	const char *spec)
+{
+	revparse_message_spans spans = GIT_ARRAY_INIT;
+	const char *colon;
+	bool scoped;
+	int error;
+
+	GIT_ASSERT_ARG(object_out);
+	GIT_ASSERT_ARG(reference_out);
+	GIT_ASSERT_ARG(repo);
+	GIT_ASSERT_ARG(spec);
+
+	colon = message_context(&scoped, spec);
+	if (!scoped)
+		return revparse_with_messages(object_out, reference_out,
+			identifier_len_out, repo, spec, NULL, 0);
+
+	*object_out = NULL;
+	*reference_out = NULL;
+
+	error = collect_message_spans(&spans, spec, spec + strlen(spec));
+	if (!error)
+		error = revparse_with_messages(object_out, reference_out,
+			identifier_len_out, repo, spec, spans.ptr, spans.size);
+
+	/*
+	 * A complete core expression takes precedence over tree context.
+	 * If it cannot resolve, try the core span before the path instead.
+	 * Do not retry unrelated errors such as allocation failures.
+	 */
+	if ((error == GIT_EINVALIDSPEC || error == GIT_ENOTFOUND) && colon) {
+		git_array_clear(spans);
+		git_error_clear();
+
+		error = collect_message_spans(&spans, spec, colon);
+		if (!error)
+			error = revparse_with_messages(object_out, reference_out,
+				identifier_len_out, repo, spec, spans.ptr, spans.size);
+	}
+
+	git_array_clear(spans);
+
+	if (error == GIT_EINVALIDSPEC)
+		git_error_set(GIT_ERROR_INVALID,
+			"failed to parse revision specifier - Invalid pattern '%s'", spec);
+
 	return error;
 }
 
