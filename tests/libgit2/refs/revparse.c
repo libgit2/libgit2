@@ -296,6 +296,20 @@ void test_refs_revparse__upstream(void)
 	test_object("refs/heads/master@{u}", "be3563ae3f795b2b4353bcce3a527ad0a4f7f644");
 }
 
+void test_refs_revparse__upstream_case(void)
+{
+	test_object("master@{UPSTREAM}", "be3563ae3f795b2b4353bcce3a527ad0a4f7f644");
+	test_object("@{U}", "be3563ae3f795b2b4353bcce3a527ad0a4f7f644");
+	test_object("refs/heads/master@{UpStReAm}",
+		"be3563ae3f795b2b4353bcce3a527ad0a4f7f644");
+	test_object("master@{UPSTREAM}^1", "9fd738e8f7967c078dceed8190330fc8648ee56a");
+	test_object("@{U}@{0}", "be3563ae3f795b2b4353bcce3a527ad0a4f7f644");
+	test_object_and_ref("master@{Upstream}",
+		"be3563ae3f795b2b4353bcce3a527ad0a4f7f644",
+		"refs/remotes/test/master");
+	assert_invalid_single_spec("e90810b@{U}");
+}
+
 void test_refs_revparse__ordinal(void)
 {
 	assert_invalid_single_spec("master@{-2}");
