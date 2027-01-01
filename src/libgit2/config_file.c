@@ -521,8 +521,31 @@ int git_config_backend_from_file(git_config_backend **out, const char *path)
 	return 0;
 }
 
+/*
+ * Git expands a leading `%(prefix)/` to its installation prefix,
+ * unless the rest is an absolute path, in which case `%(prefix)/`
+ * is simply removed. We don't know Git's installation prefix, so
+ * we only handle the absolute case.
+ */
+static const char *skip_install_prefix(const char *path)
+{
+	const char *rest;
+
+	if (git__prefixcmp(path, "%(prefix)/") != 0)
+		return path;
+
+	rest = path + CONST_STRLEN("%(prefix)/");
+
+	if (git_fs_path_is_dirsep(rest[0]) || git_fs_path_is_absolute(rest))
+		return rest;
+
+	return path;
+}
+
 static int included_path(git_str *out, const char *dir, const char *path)
 {
+	path = skip_install_prefix(path);
+
 	/* From the user's home */
 	if (path[0] == '~' && path[1] == '/')
 		return git_sysdir_expand_homedir_file(out, &path[1]);
@@ -608,6 +631,8 @@ static int do_match_gitdir(
 {
 	git_str pattern = GIT_STR_INIT, gitdir = GIT_STR_INIT;
 	int error;
+
+	condition = skip_install_prefix(condition);
 
 	if (condition[0] == '.' && git_fs_path_is_dirsep(condition[1])) {
 		git_fs_path_dirname_r(&pattern, cfg_file);
