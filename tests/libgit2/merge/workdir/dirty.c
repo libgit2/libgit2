@@ -3,6 +3,7 @@
 #include "merge.h"
 #include "index.h"
 #include "../merge_helpers.h"
+#include "index/skip_worktree_helpers.h"
 #include "posix.h"
 
 #define TEST_REPO_PATH "merge-resolve"
@@ -86,7 +87,7 @@ static void set_core_autocrlf_to(git_repository *repo, bool value)
 	git_config_free(cfg);
 }
 
-static int merge_branch(void)
+static int merge_branch_with_strategy(unsigned int strategy)
 {
 	git_oid their_oids[1];
 	git_annotated_commit *their_head;
@@ -94,6 +95,7 @@ static int merge_branch(void)
 	git_checkout_options checkout_opts = GIT_CHECKOUT_OPTIONS_INIT;
 	int error;
 
+	checkout_opts.checkout_strategy = strategy;
 	cl_git_pass(git_oid_from_string(&their_oids[0], MERGE_BRANCH_OID, GIT_OID_SHA1));
 	cl_git_pass(git_annotated_commit_lookup(&their_head, repo, &their_oids[0]));
 
@@ -102,6 +104,11 @@ static int merge_branch(void)
 	git_annotated_commit_free(their_head);
 
 	return error;
+}
+
+static int merge_branch(void)
+{
+	return merge_branch_with_strategy(GIT_CHECKOUT_SAFE);
 }
 
 static void write_files(char *files[])
@@ -347,4 +354,264 @@ void test_merge_workdir_dirty__honors_cache(void)
 
 	for (i = 0, files = affected[i]; files[0]; files = affected[++i])
 		cl_git_pass(merge_differently_filtered_files(files));
+}
+
+/*
+ * git_reset doesn't refresh the stat data of unchanged files, and a
+ * skip-worktree entry is only compared by its stat data
+ */
+static void refresh_and_skip_worktree(const char *path)
+{
+	cl_git_pass(git_index_read(repo_index, true));
+	cl_git_pass(git_index_add_bypath(repo_index, path));
+	set_skip_worktree(repo_index, path, true);
+	cl_git_pass(git_index_write(repo_index));
+}
+
+static void skip_worktree_at_head(const char *path)
+{
+	reset_hard_to(repo, "HEAD");
+	refresh_and_skip_worktree(path);
+}
+
+static void reset_and_skip_worktree(const char *path, const char *content)
+{
+	git_str full = GIT_STR_INIT;
+
+	skip_worktree_at_head(path);
+
+	cl_git_pass(git_str_joinpath(&full, TEST_REPO_PATH, path));
+	if (content)
+		cl_git_rewritefile(full.ptr, content);
+	else
+		cl_must_pass(p_unlink(full.ptr));
+	git_str_dispose(&full);
+}
+
+#define CHANGED_IN_BRANCH_BASE_ID "ab6c44a2e84492ad4b41bb6bac87353e9d02ac8b"
+#define CHANGED_IN_BRANCH_ID "4eb04c9e79e88f6640d01ff5b25ca2a60764f216"
+
+static void assert_skip_worktree_merge_disallowed(void)
+{
+	cl_git_fail_with(GIT_ECONFLICT, merge_branch_with_strategy(
+		GIT_CHECKOUT_SAFE | GIT_CHECKOUT_ALLOW_CONFLICTS));
+	assert_repo_index_entry(repo, "changed-in-branch.txt",
+		CHANGED_IN_BRANCH_BASE_ID, GIT_FILEMODE_BLOB, true);
+	cl_assert(!git_fs_path_exists(TEST_REPO_PATH "/.git/MERGE_HEAD"));
+}
+
+static void assert_skip_worktree_file_merged(void)
+{
+	cl_assert_equal_file(CHANGED_IN_BRANCH_FILE, 0,
+		TEST_REPO_PATH "/changed-in-branch.txt");
+	assert_repo_index_entry(repo, "changed-in-branch.txt",
+		CHANGED_IN_BRANCH_ID, GIT_FILEMODE_BLOB, true);
+}
+
+void test_merge_workdir_dirty__affected_dirty_skip_worktree_file_disallowed(void)
+{
+	unsigned int status;
+
+	reset_and_skip_worktree("changed-in-branch.txt", "local\n");
+
+	assert_skip_worktree_merge_disallowed();
+	cl_assert_equal_file("local\n", 0, TEST_REPO_PATH "/changed-in-branch.txt");
+
+	cl_git_pass(git_status_file(&status, repo, "changed-in-branch.txt"));
+	cl_assert_equal_i(GIT_STATUS_CURRENT, status);
+}
+
+void test_merge_workdir_dirty__dirty_skip_worktree_and_assume_unchanged_file_disallowed(void)
+{
+	const git_index_entry *existing;
+	git_index_entry entry;
+
+	reset_and_skip_worktree("changed-in-branch.txt", "local\n");
+
+	cl_assert((existing = git_index_get_bypath(repo_index,
+		"changed-in-branch.txt", 0)) != NULL);
+	memcpy(&entry, existing, sizeof(entry));
+	entry.flags |= GIT_INDEX_ENTRY_VALID;
+	cl_git_pass(git_index_add(repo_index, &entry));
+	cl_git_pass(git_index_write(repo_index));
+
+	assert_skip_worktree_merge_disallowed();
+	cl_assert_equal_file("local\n", 0, TEST_REPO_PATH "/changed-in-branch.txt");
+}
+
+void test_merge_workdir_dirty__missing_skip_worktree_file_allowed(void)
+{
+	reset_and_skip_worktree("changed-in-branch.txt", NULL);
+
+	cl_git_pass(merge_branch());
+	assert_skip_worktree_file_merged();
+}
+
+void test_merge_workdir_dirty__skip_worktree_file_with_new_stat_disallowed(void)
+{
+	git_str content = GIT_STR_INIT;
+
+	cl_git_pass(git_futils_readbuffer(&content,
+		TEST_REPO_PATH "/changed-in-branch.txt"));
+	reset_and_skip_worktree("changed-in-branch.txt", content.ptr);
+
+	set_file_mtime(TEST_REPO_PATH "/changed-in-branch.txt", 1000000000);
+
+	assert_skip_worktree_merge_disallowed();
+	cl_assert_equal_file(content.ptr, 0,
+		TEST_REPO_PATH "/changed-in-branch.txt");
+	git_str_dispose(&content);
+}
+
+void test_merge_workdir_dirty__clean_skip_worktree_file_allowed(void)
+{
+	skip_worktree_at_head("changed-in-branch.txt");
+
+	cl_git_pass(merge_branch());
+	assert_skip_worktree_file_merged();
+}
+
+void test_merge_workdir_dirty__skip_worktree_file_without_stat_data_disallowed(void)
+{
+	/* an entry that was never checked out has no stat data */
+	git_index_entry entry;
+
+	reset_hard_to(repo, "HEAD");
+	cl_git_pass(git_index_read(repo_index, true));
+
+	memset(&entry, 0, sizeof(entry));
+	entry.mode = GIT_FILEMODE_BLOB;
+	entry.path = "changed-in-branch.txt";
+	cl_git_pass(git_oid_from_string(&entry.id, CHANGED_IN_BRANCH_BASE_ID,
+		GIT_OID_SHA1));
+	cl_git_pass(git_index_add(repo_index, &entry));
+	set_skip_worktree(repo_index, "changed-in-branch.txt", true);
+	cl_git_pass(git_index_write(repo_index));
+
+	assert_skip_worktree_merge_disallowed();
+}
+
+void test_merge_workdir_dirty__skip_worktree_file_with_new_mode_disallowed(void)
+{
+	if (!cl_is_chmod_supported())
+		cl_skip();
+
+	cl_repo_set_bool(repo, "core.filemode", true);
+	skip_worktree_at_head("changed-in-branch.txt");
+	make_executable(repo, "changed-in-branch.txt");
+
+	assert_skip_worktree_merge_disallowed();
+}
+
+void test_merge_workdir_dirty__skip_worktree_file_with_new_mode_allowed_without_filemode(void)
+{
+	if (!cl_is_chmod_supported())
+		cl_skip();
+
+	cl_repo_set_bool(repo, "core.filemode", false);
+	skip_worktree_at_head("changed-in-branch.txt");
+	make_executable(repo, "changed-in-branch.txt");
+
+	cl_git_pass(merge_branch());
+	cl_assert_equal_file(CHANGED_IN_BRANCH_FILE, 0,
+		TEST_REPO_PATH "/changed-in-branch.txt");
+}
+
+void test_merge_workdir_dirty__skip_worktree_file_replaced_by_folder_disallowed(void)
+{
+	skip_worktree_at_head("changed-in-branch.txt");
+	cl_must_pass(p_unlink(TEST_REPO_PATH "/changed-in-branch.txt"));
+	cl_must_pass(p_mkdir(TEST_REPO_PATH "/changed-in-branch.txt", 0777));
+	cl_git_mkfile(TEST_REPO_PATH "/changed-in-branch.txt/inner", "x\n");
+
+	assert_skip_worktree_merge_disallowed();
+	cl_assert(git_fs_path_isfile(
+		TEST_REPO_PATH "/changed-in-branch.txt/inner"));
+}
+
+void test_merge_workdir_dirty__skip_worktree_file_replaced_by_symlink_disallowed(void)
+{
+	if (!git_fs_path_supports_symlinks(TEST_REPO_PATH "/test"))
+		cl_skip();
+
+	cl_repo_set_bool(repo, "core.symlinks", true);
+	skip_worktree_at_head("changed-in-branch.txt");
+	cl_must_pass(p_unlink(TEST_REPO_PATH "/changed-in-branch.txt"));
+	cl_must_pass(p_symlink("unchanged.txt",
+		TEST_REPO_PATH "/changed-in-branch.txt"));
+
+	assert_skip_worktree_merge_disallowed();
+	cl_assert(git_fs_path_islink(TEST_REPO_PATH "/changed-in-branch.txt"));
+}
+
+void test_merge_workdir_dirty__skip_worktree_file_under_a_file_disallowed(void)
+{
+	/* lstat of dir/nested.txt fails with ENOTDIR, not ENOENT */
+	git_oid theirs;
+	git_annotated_commit *their_head;
+	git_merge_options merge_opts = GIT_MERGE_OPTIONS_INIT;
+	git_checkout_options checkout_opts = GIT_CHECKOUT_OPTIONS_INIT;
+
+	reset_hard_to(repo, "HEAD");
+	cl_must_pass(p_mkdir(TEST_REPO_PATH "/dir", 0777));
+	cl_git_mkfile(TEST_REPO_PATH "/dir/nested.txt", "base\n");
+	cl_git_pass(git_index_add_bypath(repo_index, "dir/nested.txt"));
+	cl_git_pass(git_index_write(repo_index));
+	cl_repo_commit_from_index(NULL, repo, NULL, 0, "base");
+
+	cl_git_rewritefile(TEST_REPO_PATH "/dir/nested.txt", "theirs\n");
+	cl_git_pass(git_index_add_bypath(repo_index, "dir/nested.txt"));
+	cl_git_pass(git_index_write(repo_index));
+	cl_repo_commit_from_index(&theirs, repo, NULL, 0, "theirs");
+
+	reset_hard_to(repo, "HEAD~1");
+	skip_worktree_at_head("dir/nested.txt");
+	cl_git_pass(git_futils_rmdir_r(TEST_REPO_PATH "/dir", NULL,
+		GIT_RMDIR_REMOVE_FILES));
+	cl_git_mkfile(TEST_REPO_PATH "/dir", "a file\n");
+
+	checkout_opts.checkout_strategy =
+		GIT_CHECKOUT_SAFE | GIT_CHECKOUT_ALLOW_CONFLICTS;
+	cl_git_pass(git_annotated_commit_lookup(&their_head, repo, &theirs));
+	cl_git_fail_with(GIT_ECONFLICT, git_merge(repo,
+		(const git_annotated_commit **)&their_head, 1,
+		&merge_opts, &checkout_opts));
+	git_annotated_commit_free(their_head);
+
+	assert_repo_index_entry(repo, "dir/nested.txt",
+		"df967b96a579e45a18b8251732d16804b2e56a55", GIT_FILEMODE_BLOB,
+		true);
+	cl_assert_equal_file("a file\n", 0, TEST_REPO_PATH "/dir");
+	cl_assert(!git_fs_path_exists(TEST_REPO_PATH "/.git/MERGE_HEAD"));
+}
+
+void test_merge_workdir_dirty__racy_crlf_skip_worktree_file_allowed(void)
+{
+	/*
+	 * the content of a racy entry is hashed only to compare it, so
+	 * core.safecrlf doesn't stop the merge
+	 */
+	git_str lf = GIT_STR_INIT, crlf = GIT_STR_INIT;
+
+	reset_hard_to(repo, "HEAD");
+	cl_git_pass(git_futils_readbuffer(&lf,
+		TEST_REPO_PATH "/changed-in-branch.txt"));
+	cl_git_pass(git_str_lf_to_crlf(&crlf, &lf));
+	cl_git_rewritefile(TEST_REPO_PATH "/changed-in-branch.txt", crlf.ptr);
+	set_file_mtime(TEST_REPO_PATH "/changed-in-branch.txt",
+		time(NULL) + 1000);
+
+	cl_repo_set_string(repo, "core.autocrlf", "input");
+	refresh_and_skip_worktree("changed-in-branch.txt");
+	cl_repo_set_bool(repo, "core.safecrlf", true);
+
+	assert_repo_index_entry(repo, "changed-in-branch.txt",
+		CHANGED_IN_BRANCH_BASE_ID, GIT_FILEMODE_BLOB, true);
+
+	cl_git_pass(merge_branch());
+	cl_assert_equal_file(CHANGED_IN_BRANCH_FILE, 0,
+		TEST_REPO_PATH "/changed-in-branch.txt");
+
+	git_str_dispose(&lf);
+	git_str_dispose(&crlf);
 }

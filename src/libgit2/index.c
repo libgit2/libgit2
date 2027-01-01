@@ -3400,12 +3400,13 @@ static int write_index(
 
 	*checksum_size = git_hash_size(git_oid_algorithm(index->oid_type));
 
-	if (index->version <= INDEX_VERSION_NUMBER_EXT)  {
-		is_extended = is_index_extended(index);
+	/* every version needs the entries' extended flag set */
+	is_extended = is_index_extended(index);
+
+	if (index->version <= INDEX_VERSION_NUMBER_EXT)
 		index_version_number = is_extended ? INDEX_VERSION_NUMBER_EXT : INDEX_VERSION_NUMBER_LB;
-	} else {
+	else
 		index_version_number = index->version;
-	}
 
 	header.signature = htonl(INDEX_HEADER_SIG);
 	header.version = htonl(index_version_number);
@@ -3492,12 +3493,15 @@ static int read_tree_cb(
 	if (data->old_entries != NULL &&
 		!index_find_in_entries(
 			&pos, data->old_entries, data->entry_cmp, path.ptr, 0, 0) &&
-		(old_entry = git_vector_get(data->old_entries, pos)) != NULL &&
-		entry->mode == old_entry->mode &&
-		git_oid_equal(&entry->id, &old_entry->id))
+		(old_entry = git_vector_get(data->old_entries, pos)) != NULL)
 	{
-		index_entry_cpy(entry, old_entry);
-		entry->flags_extended = 0;
+		if (entry->mode == old_entry->mode &&
+		    git_oid_equal(&entry->id, &old_entry->id))
+			index_entry_cpy(entry, old_entry);
+
+		/* keep "skip worktree", even when the content changes */
+		entry->flags_extended = old_entry->flags_extended &
+			GIT_INDEX_ENTRY_SKIP_WORKTREE;
 	}
 
 	index_entry_adjust_namemask(entry, path.size);

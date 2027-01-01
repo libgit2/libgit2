@@ -115,6 +115,12 @@ Diff with non-work & workdir iterators
 Note: if there is a corresponding entry in the old tree, then a working
 directory item won't be ignored (i.e. no Bi or Ti for tracked items).
 
+Note: the skip-worktree bit (see "Skip-Worktree Files" below) is only
+in the index, so it doesn't affect a diff from a tree.  In a diff from
+the index to the working directory, as status uses, a file with the bit
+is unmodified in rows 5-8.  In row 8, the files in the folder are
+untracked.
+
 
 Now, expand this to three iterators: a baseline tree, a target tree, and
 an actual working directory tree:
@@ -229,3 +235,82 @@ Some slightly unusual circumstances:
 
 Cases 3, 17, 24, 26, and 29 are all considered conflicts even though
 none of them will require making any updates to the working directory.
+
+
+Skip-Worktree Files
+===================
+
+The skip-worktree bit marks an index entry whose file isn't expected in
+the working directory, for example because it is outside a sparse
+checkout.  The table below shows how the bit changes the blob cases.
+Trees come after the table.
+
+A file with the bit is "clean" when its type, its executable bit (if
+`core.filemode` is true) and its stat data match its index entry, and
+"changed" otherwise.  Checkout and merge don't read the content of a
+clean file, except when its entry is racy (not older than the index
+file): then they hash the file and compare its content instead.  Git
+never refreshes the stat data of these entries, so a changed file
+can have the same content as its index entry.
+
+|       | base | target | workdir | without the bit | with the bit                               |
+|-------|------|--------|---------|-----------------|--------------------------------------------|
+| 8     |   B1 |      x | x       | SAFE+MISSING    | no change                                  |
+| 9/10  |   B1 |      x | B1/B2   | SAFE/FORCEABLE  | clean: delete; changed: CONFLICT           |
+| 12    |   B1 |     B1 | x       | DIRTY           | no change and no DIRTY notification        |
+| 13    |   B1 |     B2 | x       | SAFE+MISSING    | write B2, even without RECREATE_MISSING    |
+| 14/15 |   B1 |     B1 | B1/B2   | SAFE/DIRTY      | no change                                  |
+| 16-18 |   B1 |     B2 | B1-B3   | SAFE/FORCEABLE  | clean: write B2; changed: CONFLICT         |
+| 22/23 |   B1 |     T1 | B1/B2   | SAFE/FORCEABLE  | clean: delete, write T1; changed: CONFLICT |
+
+With the bit, the result depends on whether the file is clean or
+changed, not on which workdir content the row shows.  FORCE doesn't
+change any result in this table, and checkout never overwrites or
+removes a changed file that has the bit.
+
+The table assumes that the index entry has the baseline's content,
+which is the usual case.  A clean file counts as having its index
+entry's content, so when that differs from the baseline, the file
+follows the "without the bit" column for that content.  For example,
+with base B1, target B1 and a clean file whose index entry is B2, the
+file is case 15 (DIRTY), so FORCE writes B1.
+
+The bit is set on files, never on folders.  When the base or the target
+has a tree, checkout handles each file in it as its own blob case.  For
+example, in case 37 (T1 to T2, workdir T1), a clean file `p/f` with the
+bit that changes from B1 to B2 is case 16 for `p/f`, so checkout writes
+it.  A file that is only in the base tree is case 8, 9 or 10.  A file
+that is only in the target tree is a new path, so it doesn't have the
+bit.
+
+| tree case | blob case for each file with the bit  |
+|-----------|---------------------------------------|
+| 25        | 8                                     |
+| 27        | 9/10                                  |
+| 28, 31    | 8, 9/10; the new blob doesn't get it  |
+| 32        | 12                                    |
+| 34        | 14/15                                 |
+| 35        | 12/13                                 |
+| 37        | 14-18                                 |
+
+* When checkout writes the index entry for a path, the entry keeps the
+  bit.  New paths, such as the files of the new tree in case 22, don't
+  get it.
+* With `target_directory`, checkout ignores the bit, because the stat
+  data in the index describes the repository's working directory, not
+  the target folder.  The index entries keep their bits.
+* Not handled yet: git also checks the bit when the working directory
+  has an item of another type in the way.  That is a folder where a
+  file with the bit is (cases 11, 19, 20 and 24), or a file where the
+  folder of a file with the bit is (cases 26, 29, 30, 33 and 36).  In
+  these cases git conflicts or makes no change, even with FORCE, but
+  libgit2 ignores the bit.
+
+Merge checks the working directory before it writes the result.  A file
+with the bit that the merge changes is a conflict when it is changed by
+the rules above, or when a file is where one of its parent folders
+should be.
+
+Status and `git_diff_index_to_workdir` don't compare a file with the
+bit with the working directory: missing, changed or replaced by a
+folder, it is unmodified.

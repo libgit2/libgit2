@@ -7,6 +7,7 @@
 #include "path.h"
 #include "status.h"
 #include "../diff/diff_helpers.h"
+#include "index/skip_worktree_helpers.h"
 #include "../checkout/checkout_helpers.h"
 #include "git2/sys/diff.h"
 
@@ -1386,4 +1387,44 @@ void test_status_worktree__skip_hash(void)
 	cl_git_pass(git_repository_index(&index, repo));
 	cl_git_pass(git_index_read(index, true));
 	git_index_free(index);
+}
+
+/* https://github.com/libgit2/libgit2/issues/5813 */
+void test_status_worktree__missing_skip_worktree_file_is_unmodified(void)
+{
+	git_repository *repo = cl_git_sandbox_init("status");
+	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
+	git_status *list;
+	const git_status_entry *entry;
+	git_index *index;
+	char *path = "current_file";
+	unsigned int status;
+	size_t i;
+
+	cl_git_pass(git_repository_index(&index, repo));
+	set_skip_worktree(index, "current_file", true);
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+	cl_git_pass(p_unlink("status/current_file"));
+
+	cl_git_pass(git_status_workdir(&list, repo, NULL));
+	for (i = 0; i < git_status_entrycount(list); i++) {
+		entry = git_status_byindex(list, i);
+		cl_assert(entry->index_to_workdir == NULL ||
+			strcmp(entry->index_to_workdir->old_file.path,
+				"current_file") != 0);
+	}
+	git_status_free(list);
+
+	opts.flags = GIT_STATUS_INCLUDE_UNMODIFIED;
+	opts.pathspec.count = 1;
+	opts.pathspec.strings = &path;
+	cl_git_pass(git_status_workdir(&list, repo, &opts));
+	cl_assert_equal_sz(1, git_status_entrycount(list));
+	cl_assert_equal_i(GIT_STATUS_CURRENT,
+		git_status_byindex(list, 0)->status);
+	git_status_free(list);
+
+	cl_git_pass(git_status_file(&status, repo, "current_file"));
+	cl_assert_equal_i(GIT_STATUS_CURRENT, status);
 }

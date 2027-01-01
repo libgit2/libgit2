@@ -36,6 +36,7 @@ typedef struct {
 	/* the index to update with refreshed stat information, if any */
 	git_index *index;
 	bool index_updated;
+	bool check_skip_worktree;
 } git_diff_generated;
 
 static git_diff_delta *diff_delta__alloc(
@@ -167,7 +168,9 @@ static int diff_delta__from_one(
 	if (DIFF_FLAG_IS_SET(diff, GIT_DIFF_REVERSE))
 		has_old = !has_old;
 
-	if ((entry->flags & GIT_INDEX_ENTRY_VALID) != 0)
+	if ((entry->flags & GIT_INDEX_ENTRY_VALID) != 0 &&
+	    !(diff->check_skip_worktree &&
+	      git_index_entry_is_skip_worktree(entry)))
 		return 0;
 
 	if (status == GIT_DELTA_IGNORED &&
@@ -837,12 +840,18 @@ static int maybe_modified(
 			git_index_entry_is_conflict(nitem)) {
 		status = GIT_DELTA_CONFLICTED;
 
-	/* support "assume unchanged" (poorly, b/c we still stat everything) */
-	} else if ((oitem->flags & GIT_INDEX_ENTRY_VALID) != 0) {
+	/*
+	 * support "assume unchanged" (poorly, b/c we still stat everything);
+	 * a "skip worktree" entry is still checked when that is asked for
+	 */
+	} else if ((oitem->flags & GIT_INDEX_ENTRY_VALID) != 0 &&
+		!(diff->check_skip_worktree &&
+		  git_index_entry_is_skip_worktree(oitem))) {
 		status = GIT_DELTA_UNMODIFIED;
 
 	/* support "skip worktree" index bit */
-	} else if ((oitem->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0) {
+	} else if (git_index_entry_is_skip_worktree(oitem) &&
+		new_is_workdir && !diff->check_skip_worktree) {
 		status = GIT_DELTA_UNMODIFIED;
 
 	/* if basic type of file changed, then split into delete and add */
@@ -875,6 +884,11 @@ static int maybe_modified(
 	} else if (git_oid_is_zero(&nitem->id) && new_is_workdir) {
 		bool use_ctime =
 			((diff->diffcaps & GIT_DIFFCAPS_TRUST_CTIME) != 0);
+		/*
+		 * the stat data of a "skip worktree" entry is never refreshed,
+		 * so new stat data is a change; only a racy entry is read
+		 */
+		bool stat_only = git_index_entry_is_skip_worktree(oitem);
 		git_index *index = git_iterator_index(info->new_iter);
 
 		status = GIT_DELTA_UNMODIFIED;
@@ -889,16 +903,14 @@ static int maybe_modified(
 		 */
 		else if (omode != nmode || oitem->file_size != nitem->file_size) {
 			status = GIT_DELTA_MODIFIED;
-			modified_uncertain =
+			modified_uncertain = !stat_only &&
 				(oitem->file_size <= 0 && nitem->file_size > 0);
 		}
-		else if (!git_index_time_eq(&oitem->mtime, &nitem->mtime) ||
-			(use_ctime && !git_index_time_eq(&oitem->ctime, &nitem->ctime)) ||
-			oitem->ino != nitem->ino ||
-			oitem->uid != nitem->uid ||
-			oitem->gid != nitem->gid ||
-			git_index_entry_newer_than_index(nitem, index))
-		{
+		else if (!git_index_entry_stat_eq(oitem, nitem, use_ctime)) {
+			status = GIT_DELTA_MODIFIED;
+			modified_uncertain = !stat_only;
+		}
+		else if (git_index_entry_newer_than_index(nitem, index)) {
 			status = GIT_DELTA_MODIFIED;
 			modified_uncertain = true;
 		}
@@ -1291,15 +1303,63 @@ static int handle_unmatched_new_item(
 	return iterator_advance(&info->nitem, info->new_iter);
 }
 
+/* ENOTDIR (a file where a parent folder was) is a change, not missing */
+static int skip_worktree_file_is_missing(
+	bool *missing,
+	git_diff_generated *diff,
+	const git_index_entry *entry)
+{
+	git_str path = GIT_STR_INIT;
+	struct stat st;
+	int error;
+
+	if ((error = git_repository_workdir_path(&path, diff->base.repo,
+			entry->path)) < 0)
+		return error;
+
+	*missing = (p_lstat_posixly(path.ptr, &st) < 0 && errno == ENOENT);
+
+	git_str_dispose(&path);
+	return 0;
+}
+
 static int handle_unmatched_old_item(
 	git_diff_generated *diff, diff_in_progress *info)
 {
 	git_delta_t delta_type = GIT_DELTA_DELETED;
+	const char *matched_pathspec;
+	bool missing = true;
 	int error;
 
 	/* update delta_type if this item is conflicted */
 	if (git_index_entry_is_conflict(info->oitem))
 		delta_type = GIT_DELTA_CONFLICTED;
+
+	/*
+	 * a "skip worktree" file is not expected in the workdir, so it is
+	 * unmodified, not deleted, when it is missing
+	 */
+	else if (info->new_iter->type == GIT_ITERATOR_WORKDIR &&
+		 git_index_entry_is_skip_worktree(info->oitem)) {
+		if (!diff_pathspec_match(&matched_pathspec, diff, info->oitem))
+			return iterator_advance(&info->oitem, info->old_iter);
+
+		if (diff->check_skip_worktree &&
+		    (error = skip_worktree_file_is_missing(&missing, diff,
+				info->oitem)) < 0)
+			return error;
+
+		if (missing) {
+			if ((error = diff_delta__from_two(diff,
+					GIT_DELTA_UNMODIFIED,
+					info->oitem, info->oitem->mode,
+					info->oitem, info->oitem->mode,
+					NULL, matched_pathspec)) < 0)
+				return error;
+
+			return iterator_advance(&info->oitem, info->old_iter);
+		}
+	}
 
 	if ((error = diff_delta__from_one(diff, delta_type, info->oitem, NULL)) < 0)
 		return error;
@@ -1438,12 +1498,13 @@ static int diff_write_index(git_diff *d)
 	return 0;
 }
 
-int git_diff__from_iterators(
+static int diff_from_iterators(
 	git_diff **out,
 	git_repository *repo,
 	git_iterator *old_iter,
 	git_iterator *new_iter,
-	const git_diff_options *opts)
+	const git_diff_options *opts,
+	bool check_skip_worktree)
 {
 	git_diff_generated *diff;
 	diff_in_progress info = {0};
@@ -1454,6 +1515,8 @@ int git_diff__from_iterators(
 
 	diff = diff_generated_alloc(repo, old_iter, new_iter);
 	GIT_ERROR_CHECK_ALLOC(diff);
+
+	diff->check_skip_worktree = check_skip_worktree;
 
 	info.repo = repo;
 	info.old_iter = old_iter;
@@ -1534,6 +1597,16 @@ cleanup:
 		git_submodule_cache_free(info.submodule_cache);
 
 	return error;
+}
+
+int git_diff__from_iterators(
+	git_diff **out,
+	git_repository *repo,
+	git_iterator *old_iter,
+	git_iterator *new_iter,
+	const git_diff_options *opts)
+{
+	return diff_from_iterators(out, repo, old_iter, new_iter, opts, false);
 }
 
 static int diff_prepare_iterator_opts(char **prefix, git_iterator_options *a, int aflags,
@@ -1674,11 +1747,12 @@ out:
 	return error;
 }
 
-int git_diff_index_to_workdir(
+int git_diff__index_to_workdir(
 	git_diff **out,
 	git_repository *repo,
 	git_index *index,
-	const git_diff_options *opts)
+	const git_diff_options *opts,
+	bool check_skip_worktree)
 {
 	git_iterator_options a_opts = GIT_ITERATOR_OPTIONS_INIT,
 		b_opts = GIT_ITERATOR_OPTIONS_INIT;
@@ -1699,7 +1773,8 @@ int git_diff_index_to_workdir(
 						&b_opts, GIT_ITERATOR_DONT_AUTOEXPAND, opts)) < 0 ||
 	    (error = git_iterator_for_index(&a, repo, index, &a_opts)) < 0 ||
 	    (error = git_iterator_for_workdir(&b, repo, index, NULL, &b_opts)) < 0 ||
-	    (error = git_diff__from_iterators(&diff, repo, a, b, opts)) < 0)
+	    (error = diff_from_iterators(&diff, repo, a, b, opts,
+			check_skip_worktree)) < 0)
 		goto out;
 
 	if ((error = diff_write_index(diff)) < 0)
@@ -1714,6 +1789,15 @@ out:
 	git__free(prefix);
 
 	return error;
+}
+
+int git_diff_index_to_workdir(
+	git_diff **out,
+	git_repository *repo,
+	git_index *index,
+	const git_diff_options *opts)
+{
+	return git_diff__index_to_workdir(out, repo, index, opts, false);
 }
 
 int git_diff_tree_to_workdir(

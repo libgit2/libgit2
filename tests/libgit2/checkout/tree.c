@@ -1,5 +1,6 @@
 #include "clar_libgit2.h"
 #include "checkout_helpers.h"
+#include "index/skip_worktree_helpers.h"
 
 #include "git2/checkout.h"
 #include "repository.h"
@@ -1766,4 +1767,508 @@ void test_checkout_tree__dry_run(void)
 	cl_assert_equal_i(ct.n_updates, 2);
 
 	git_object_free(obj);
+}
+
+#define MASTER_BRANCH_FILE_ID "3697d64be941a53d4ae8f6a271e4e3fa56b022cc"
+#define BR2_BRANCH_FILE_ID "45b983be36b73c0788dc9cbcb76cbb80fc7bb057"
+
+static void skip_branch_file_on_master(int32_t ctime)
+{
+	git_index *index;
+
+	reset_hard_to(g_repo, "master");
+	assert_status_entrycount(g_repo, 0);
+
+	cl_git_pass(git_repository_index(&index, g_repo));
+	set_skip_worktree(index, "branch_file.txt", true);
+	if (ctime)
+		set_index_entry_ctime(index, "branch_file.txt", ctime);
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+}
+
+static void skip_and_remove_branch_file(void)
+{
+	skip_branch_file_on_master(0);
+	cl_must_pass(p_unlink("testrepo/branch_file.txt"));
+}
+
+static void skip_and_rewrite_branch_file(const char *content)
+{
+	skip_branch_file_on_master(0);
+	cl_git_rewritefile("testrepo/branch_file.txt", content);
+}
+
+static void blob_content(git_str *out, const char *spec)
+{
+	git_object *blob;
+
+	cl_git_pass(git_revparse_single(&blob, g_repo, spec));
+	cl_git_pass(git_str_put(out,
+		git_blob_rawcontent((git_blob *)blob),
+		(size_t)git_blob_rawsize((git_blob *)blob)));
+	git_object_free(blob);
+}
+
+static void assert_branch_file(const char *spec, const char *id)
+{
+	git_str content = GIT_STR_INIT;
+
+	blob_content(&content, spec);
+	cl_assert_equal_file(content.ptr, content.size,
+		"testrepo/branch_file.txt");
+	assert_repo_index_entry(g_repo, "branch_file.txt", id,
+		GIT_FILEMODE_BLOB, true);
+	git_str_dispose(&content);
+}
+
+static void checkout_rev(const char *rev, unsigned int strategy)
+{
+	cl_git_pass(git_revparse_single(&g_object, g_repo, rev));
+	g_opts.checkout_strategy = strategy;
+	cl_git_pass(git_checkout_tree(g_repo, g_object, &g_opts));
+	git_object_free(g_object);
+	g_object = NULL;
+}
+
+void test_checkout_tree__force_does_not_recreate_skip_worktree_file(void)
+{
+	skip_and_remove_branch_file();
+
+	cl_git_pass(git_checkout_head(g_repo, &g_opts));
+
+	cl_assert(!git_fs_path_exists("testrepo/branch_file.txt"));
+	assert_repo_index_entry(g_repo, "branch_file.txt",
+		MASTER_BRANCH_FILE_ID, GIT_FILEMODE_BLOB, true);
+	assert_status_entrycount(g_repo, 0);
+}
+
+void test_checkout_tree__reset_hard_does_not_recreate_skip_worktree_file(void)
+{
+	skip_and_remove_branch_file();
+
+	reset_hard_to(g_repo, "HEAD");
+
+	cl_assert(!git_fs_path_exists("testrepo/branch_file.txt"));
+	assert_repo_index_entry(g_repo, "branch_file.txt",
+		MASTER_BRANCH_FILE_ID, GIT_FILEMODE_BLOB, true);
+	assert_status_entrycount(g_repo, 0);
+}
+
+void test_checkout_tree__changed_skip_worktree_file_is_written(void)
+{
+	skip_and_remove_branch_file();
+
+	checkout_rev("br2", GIT_CHECKOUT_SAFE);
+
+	assert_branch_file("br2:branch_file.txt", BR2_BRANCH_FILE_ID);
+}
+
+void test_checkout_tree__clean_skip_worktree_file_is_updated(void)
+{
+	skip_branch_file_on_master(0);
+
+	checkout_rev("br2", GIT_CHECKOUT_SAFE);
+
+	assert_branch_file("br2:branch_file.txt", BR2_BRANCH_FILE_ID);
+}
+
+void test_checkout_tree__force_overwrites_skip_worktree_file_that_matches_index(void)
+{
+	/* git_checkout_tree doesn't move HEAD, so the index is ahead of it */
+	skip_branch_file_on_master(0);
+	checkout_rev("br2", GIT_CHECKOUT_SAFE);
+
+	checkout_rev("HEAD", GIT_CHECKOUT_FORCE);
+	assert_branch_file("master:branch_file.txt", MASTER_BRANCH_FILE_ID);
+
+	checkout_rev("br2", GIT_CHECKOUT_SAFE);
+	reset_hard_to(g_repo, "master");
+	assert_branch_file("master:branch_file.txt", MASTER_BRANCH_FILE_ID);
+}
+
+void test_checkout_tree__clean_skip_worktree_file_is_removed(void)
+{
+	git_index *index;
+
+	/* packed-test doesn't have branch_file.txt */
+	skip_branch_file_on_master(0);
+
+	checkout_rev("packed-test", GIT_CHECKOUT_SAFE);
+
+	cl_assert(!git_fs_path_exists("testrepo/branch_file.txt"));
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_assert(git_index_get_bypath(index, "branch_file.txt", 0) == NULL);
+	git_index_free(index);
+}
+
+static void assert_local_change_kept(void)
+{
+	cl_assert_equal_file("local\n", 0, "testrepo/branch_file.txt");
+	assert_repo_index_entry(g_repo, "branch_file.txt",
+		MASTER_BRANCH_FILE_ID, GIT_FILEMODE_BLOB, true);
+}
+
+void test_checkout_tree__force_keeps_modified_skip_worktree_file(void)
+{
+	skip_and_rewrite_branch_file("local\n");
+
+	cl_git_pass(git_checkout_head(g_repo, &g_opts));
+	assert_local_change_kept();
+
+	reset_hard_to(g_repo, "HEAD");
+	assert_local_change_kept();
+}
+
+static void assert_checkout_conflicts(const char *rev)
+{
+	cl_git_pass(git_revparse_single(&g_object, g_repo, rev));
+
+	g_opts.checkout_strategy = GIT_CHECKOUT_SAFE;
+	cl_git_fail_with(GIT_ECONFLICT,
+		git_checkout_tree(g_repo, g_object, &g_opts));
+	g_opts.checkout_strategy = GIT_CHECKOUT_FORCE;
+	cl_git_fail_with(GIT_ECONFLICT,
+		git_checkout_tree(g_repo, g_object, &g_opts));
+	cl_git_fail_with(GIT_ECONFLICT,
+		git_reset(g_repo, g_object, GIT_RESET_HARD, NULL));
+
+	git_object_free(g_object);
+	g_object = NULL;
+	assert_on_branch(g_repo, "master");
+}
+
+void test_checkout_tree__force_conflicts_on_modified_skip_worktree_file(void)
+{
+	skip_and_rewrite_branch_file("local\n");
+
+	assert_checkout_conflicts("br2");
+	assert_local_change_kept();
+}
+
+void test_checkout_tree__force_conflicts_on_removing_modified_skip_worktree_file(void)
+{
+	skip_and_rewrite_branch_file("local\n");
+
+	assert_checkout_conflicts("packed-test");
+	assert_local_change_kept();
+}
+
+void test_checkout_tree__conflicts_on_skip_worktree_file_with_new_stat(void)
+{
+	git_str content = GIT_STR_INIT;
+
+	blob_content(&content, "master:branch_file.txt");
+	skip_and_rewrite_branch_file(content.ptr);
+	set_file_mtime("testrepo/branch_file.txt", 1000000000);
+
+	cl_git_pass(git_checkout_head(g_repo, &g_opts));
+	assert_branch_file("master:branch_file.txt", MASTER_BRANCH_FILE_ID);
+
+	assert_checkout_conflicts("br2");
+	assert_branch_file("master:branch_file.txt", MASTER_BRANCH_FILE_ID);
+	git_str_dispose(&content);
+}
+
+void test_checkout_tree__conflicts_on_skip_worktree_file_with_new_ctime(void)
+{
+	/* core.trustctime is true by default */
+	skip_branch_file_on_master(1000000000);
+
+	assert_checkout_conflicts("br2");
+	assert_branch_file("master:branch_file.txt", MASTER_BRANCH_FILE_ID);
+}
+
+void test_checkout_tree__ignores_skip_worktree_ctime_without_trustctime(void)
+{
+	skip_branch_file_on_master(1000000000);
+	cl_repo_set_bool(g_repo, "core.trustctime", false);
+
+	checkout_rev("br2", GIT_CHECKOUT_SAFE);
+
+	assert_branch_file("br2:branch_file.txt", BR2_BRANCH_FILE_ID);
+}
+
+void test_checkout_tree__conflicts_on_skip_worktree_file_with_new_mode(void)
+{
+	if (!cl_is_chmod_supported())
+		cl_skip();
+
+	skip_branch_file_on_master(0);
+	cl_repo_set_bool(g_repo, "core.filemode", true);
+	make_executable(g_repo, "branch_file.txt");
+
+	assert_checkout_conflicts("br2");
+	assert_branch_file("master:branch_file.txt", MASTER_BRANCH_FILE_ID);
+}
+
+void test_checkout_tree__target_directory_keeps_skip_worktree_bit(void)
+{
+	skip_and_remove_branch_file();
+
+	g_opts.target_directory = "alternative";
+	checkout_rev("master", GIT_CHECKOUT_FORCE);
+
+	cl_assert(git_fs_path_exists("alternative/branch_file.txt"));
+	cl_assert(!git_fs_path_exists("testrepo/branch_file.txt"));
+	assert_repo_index_entry(g_repo, "branch_file.txt",
+		MASTER_BRANCH_FILE_ID, GIT_FILEMODE_BLOB, true);
+}
+
+void test_checkout_tree__target_directory_ignores_skip_worktree_stat(void)
+{
+	/* the stat data in the index is for testrepo/, not alternative/ */
+	git_str content = GIT_STR_INIT;
+
+	skip_and_remove_branch_file();
+
+	g_opts.target_directory = "alternative";
+	checkout_rev("master",
+		GIT_CHECKOUT_FORCE | GIT_CHECKOUT_DONT_UPDATE_INDEX);
+	set_file_mtime("alternative/branch_file.txt", 1000000000);
+
+	checkout_rev("br2",
+		GIT_CHECKOUT_SAFE | GIT_CHECKOUT_DONT_UPDATE_INDEX);
+
+	blob_content(&content, "br2:branch_file.txt");
+	cl_assert_equal_file(content.ptr, content.size,
+		"alternative/branch_file.txt");
+	cl_assert(!git_fs_path_exists("testrepo/branch_file.txt"));
+	assert_repo_index_entry(g_repo, "branch_file.txt",
+		MASTER_BRANCH_FILE_ID, GIT_FILEMODE_BLOB, true);
+	git_str_dispose(&content);
+}
+
+void test_checkout_tree__target_directory_keeps_skip_worktree_stat(void)
+{
+	/* the export's stat data would make testrepo/'s file look changed */
+	skip_branch_file_on_master(0);
+
+	g_opts.target_directory = "alternative";
+	checkout_rev("master", GIT_CHECKOUT_FORCE);
+	g_opts.target_directory = NULL;
+
+	checkout_rev("br2", GIT_CHECKOUT_SAFE);
+	assert_branch_file("br2:branch_file.txt", BR2_BRANCH_FILE_ID);
+}
+
+#define RACY_LOCAL_CONTENT "hi\nbyx!\n"
+
+/*
+ * Makes branch_file.txt a racy "skip worktree" entry, then changes the
+ * file's content but not its size or mtime.  core.trustctime is false,
+ * so only the content shows the change.
+ */
+static void skip_and_rewrite_racy_branch_file(void)
+{
+	git_index *index;
+	time_t mtime = time(NULL) + 1000;
+
+	reset_hard_to(g_repo, "master");
+	cl_repo_set_bool(g_repo, "core.trustctime", false);
+	set_file_mtime("testrepo/branch_file.txt", mtime);
+
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_add_bypath(index, "branch_file.txt"));
+	set_skip_worktree(index, "branch_file.txt", true);
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+
+	cl_git_rewritefile("testrepo/branch_file.txt", RACY_LOCAL_CONTENT);
+	set_file_mtime("testrepo/branch_file.txt", mtime);
+}
+
+static void assert_racy_local_change_kept(void)
+{
+	cl_assert_equal_file(RACY_LOCAL_CONTENT, 0, "testrepo/branch_file.txt");
+	assert_repo_index_entry(g_repo, "branch_file.txt",
+		MASTER_BRANCH_FILE_ID, GIT_FILEMODE_BLOB, true);
+}
+
+void test_checkout_tree__force_keeps_racy_modified_skip_worktree_file(void)
+{
+	skip_and_rewrite_racy_branch_file();
+
+	cl_git_pass(git_checkout_head(g_repo, &g_opts));
+	assert_racy_local_change_kept();
+
+	reset_hard_to(g_repo, "HEAD");
+	assert_racy_local_change_kept();
+}
+
+void test_checkout_tree__force_conflicts_on_racy_modified_skip_worktree_file(void)
+{
+	skip_and_rewrite_racy_branch_file();
+
+	assert_checkout_conflicts("br2");
+	assert_racy_local_change_kept();
+}
+
+void test_checkout_tree__conflicts_on_racy_skip_worktree_file_that_matches_target(void)
+{
+	/* the file matches the target, but not its index entry */
+	git_object *master;
+	git_tree *target;
+	git_tree_update update;
+	git_oid tree_id;
+
+	skip_and_rewrite_racy_branch_file();
+
+	memset(&update, 0, sizeof(update));
+	update.action = GIT_TREE_UPDATE_UPSERT;
+	update.filemode = GIT_FILEMODE_BLOB;
+	update.path = "branch_file.txt";
+	cl_git_pass(git_blob_create_from_buffer(&update.id, g_repo,
+		RACY_LOCAL_CONTENT, strlen(RACY_LOCAL_CONTENT)));
+	cl_git_pass(git_revparse_single(&master, g_repo, "master^{tree}"));
+	cl_git_pass(git_tree_create_updated(&tree_id, g_repo,
+		(git_tree *)master, 1, &update));
+	cl_git_pass(git_tree_lookup(&target, g_repo, &tree_id));
+
+	g_opts.checkout_strategy = GIT_CHECKOUT_SAFE;
+	cl_git_fail_with(GIT_ECONFLICT,
+		git_checkout_tree(g_repo, (git_object *)target, &g_opts));
+	assert_racy_local_change_kept();
+
+	git_tree_free(target);
+	git_object_free(master);
+}
+
+void test_checkout_tree__index_v4_keeps_skip_worktree_bit(void)
+{
+	git_index *index;
+
+	skip_branch_file_on_master(0);
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_set_version(index, 4));
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+
+	checkout_rev("br2", GIT_CHECKOUT_SAFE);
+	assert_branch_file("br2:branch_file.txt", BR2_BRANCH_FILE_ID);
+}
+
+void test_checkout_tree__target_directory_of_workdir_keeps_skip_worktree_file(void)
+{
+	/* the workdir given as the target directory is still the workdir */
+	skip_and_rewrite_branch_file("local\n");
+
+	g_opts.target_directory = "testrepo";
+	cl_git_pass(git_checkout_head(g_repo, &g_opts));
+	assert_local_change_kept();
+}
+
+#define STAGED_CONTENT "staged\n"
+
+/*
+ * Stages new content for branch_file.txt, marks it "skip worktree" and
+ * removes the file.
+ */
+static void skip_and_remove_staged_branch_file(const char *content)
+{
+	git_index *index;
+
+	reset_hard_to(g_repo, "master");
+	cl_git_rewritefile("testrepo/branch_file.txt", content);
+
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_add_bypath(index, "branch_file.txt"));
+	set_skip_worktree(index, "branch_file.txt", true);
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+
+	cl_must_pass(p_unlink("testrepo/branch_file.txt"));
+}
+
+void test_checkout_tree__conflicts_on_missing_skip_worktree_file_with_staged_change(void)
+{
+	git_oid staged_id;
+
+	skip_and_remove_staged_branch_file(STAGED_CONTENT);
+	cl_git_pass(git_blob_create_from_buffer(&staged_id, g_repo,
+		STAGED_CONTENT, strlen(STAGED_CONTENT)));
+
+	cl_git_pass(git_revparse_single(&g_object, g_repo, "br2"));
+	g_opts.checkout_strategy = GIT_CHECKOUT_SAFE;
+	cl_git_fail_with(GIT_ECONFLICT,
+		git_checkout_tree(g_repo, g_object, &g_opts));
+
+	cl_assert(!git_fs_path_exists("testrepo/branch_file.txt"));
+	assert_repo_index_entry(g_repo, "branch_file.txt",
+		git_oid_tostr_s(&staged_id), GIT_FILEMODE_BLOB, true);
+}
+
+void test_checkout_tree__force_replaces_missing_skip_worktree_file_with_staged_change(void)
+{
+	skip_and_remove_staged_branch_file(STAGED_CONTENT);
+
+	checkout_rev("br2", GIT_CHECKOUT_FORCE);
+
+	assert_branch_file("br2:branch_file.txt", BR2_BRANCH_FILE_ID);
+}
+
+void test_checkout_tree__missing_skip_worktree_file_staged_as_target_is_updated(void)
+{
+	git_str content = GIT_STR_INIT;
+
+	blob_content(&content, "br2:branch_file.txt");
+	skip_and_remove_staged_branch_file(content.ptr);
+	git_str_dispose(&content);
+
+	checkout_rev("br2", GIT_CHECKOUT_SAFE);
+
+	assert_repo_index_entry(g_repo, "branch_file.txt",
+		BR2_BRANCH_FILE_ID, GIT_FILEMODE_BLOB, true);
+}
+
+/* Makes a tree from master with a folder in place of branch_file.txt. */
+static void branch_file_as_folder_tree(git_tree **out)
+{
+	git_object *master;
+	git_treebuilder *builder;
+	git_oid blob_id, folder_id, tree_id;
+
+	cl_git_pass(git_blob_create_from_buffer(&blob_id, g_repo,
+		"tracked\n", strlen("tracked\n")));
+	cl_git_pass(git_treebuilder_new(&builder, g_repo, NULL));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, "tracked.txt",
+		&blob_id, GIT_FILEMODE_BLOB));
+	cl_git_pass(git_treebuilder_write(&folder_id, builder));
+	git_treebuilder_free(builder);
+
+	cl_git_pass(git_revparse_single(&master, g_repo, "master^{tree}"));
+	cl_git_pass(git_treebuilder_new(&builder, g_repo, (git_tree *)master));
+	cl_git_pass(git_treebuilder_insert(NULL, builder, "branch_file.txt",
+		&folder_id, GIT_FILEMODE_TREE));
+	cl_git_pass(git_treebuilder_write(&tree_id, builder));
+	git_treebuilder_free(builder);
+
+	cl_git_pass(git_tree_lookup(out, g_repo, &tree_id));
+	git_object_free(master);
+}
+
+void test_checkout_tree__keeps_untracked_folder_in_place_of_skip_worktree_file(void)
+{
+	git_tree *target;
+
+	skip_and_remove_branch_file();
+	cl_must_pass(p_mkdir("testrepo/branch_file.txt", 0777));
+	cl_git_mkfile("testrepo/branch_file.txt/untracked.txt", "untracked\n");
+	branch_file_as_folder_tree(&target);
+
+	g_opts.checkout_strategy = GIT_CHECKOUT_SAFE;
+	cl_git_fail_with(GIT_ECONFLICT,
+		git_checkout_tree(g_repo, (git_object *)target, &g_opts));
+	cl_assert_equal_file("untracked\n", 0,
+		"testrepo/branch_file.txt/untracked.txt");
+
+	g_opts.checkout_strategy = GIT_CHECKOUT_FORCE;
+	cl_git_fail_with(GIT_ECONFLICT,
+		git_checkout_tree(g_repo, (git_object *)target, &g_opts));
+	cl_assert_equal_file("untracked\n", 0,
+		"testrepo/branch_file.txt/untracked.txt");
+	assert_repo_index_entry(g_repo, "branch_file.txt",
+		MASTER_BRANCH_FILE_ID, GIT_FILEMODE_BLOB, true);
+
+	git_tree_free(target);
 }
