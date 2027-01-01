@@ -823,3 +823,50 @@ void test_diff_tree__typechange_trees_with_empty_tree_in_between(void)
 	git_tree_free(subdir);
 	git_str_dispose(&raw);
 }
+
+void test_diff_tree__pathspec_with_unmodified_sibling(void)
+{
+	const char *old_paths[] = {
+		"dir/same/a", "same\n",
+		"dir/sub.txt", "old\n",
+		"dir/sub/b", "old\n",
+		"dir/sub/deep/c", "old\n",
+		"dir/sub/same/d", "same\n",
+		"other/e", "old\n",
+		NULL
+	};
+	const char *new_paths[] = {
+		"dir/same/a", "same\n",
+		"dir/sub.txt", "new\n",
+		"dir/sub/b", "new\n",
+		"dir/sub/deep/c", "new\n",
+		"dir/sub/same/d", "same\n",
+		"other/e", "new\n",
+		NULL
+	};
+	uint32_t flags[] = { GIT_DIFF_NORMAL, GIT_DIFF_DISABLE_PATHSPEC_MATCH };
+	char *pathspec = "dir/sub";
+	size_t i;
+
+	g_repo = cl_git_sandbox_init("empty_standard_repo");
+
+	a = create_tree(old_paths);
+	b = create_tree(new_paths);
+
+	opts.pathspec.strings = &pathspec;
+	opts.pathspec.count = 1;
+
+	for (i = 0; i < ARRAY_SIZE(flags); i++) {
+		opts.flags = flags[i];
+		cl_git_pass(git_diff_tree_to_tree(&diff, g_repo, a, b, &opts));
+
+		cl_assert_equal_i(2, git_diff_num_deltas(diff));
+		cl_assert_equal_i(GIT_DELTA_MODIFIED, git_diff_get_delta(diff, 0)->status);
+		cl_assert_equal_s("dir/sub/b", git_diff_get_delta(diff, 0)->new_file.path);
+		cl_assert_equal_i(GIT_DELTA_MODIFIED, git_diff_get_delta(diff, 1)->status);
+		cl_assert_equal_s("dir/sub/deep/c", git_diff_get_delta(diff, 1)->new_file.path);
+
+		git_diff_free(diff);
+		diff = NULL;
+	}
+}
