@@ -99,3 +99,20 @@ void test_mailmap_basic__name_matching(void)
 	cl_assert_equal_s(name, "Other Name That Doesn't Match");
 	cl_assert_equal_s(email, "yetanotheremail@foo.com");
 }
+
+void test_mailmap_basic__case_insensitive_matching(void)
+{
+	const char *name, *email;
+
+	cl_git_pass(git_mailmap_resolve(
+		&name, &email, mailmap, "OTHER NAME", "YetAnotherEmail@foo.com"));
+	cl_assert_equal_s(name, "OTHER NAME");
+	cl_assert_equal_s(email, "email@foo.com");
+
+	cl_git_pass(git_mailmap_add_entry(mailmap, "New Name", "New@foo.com",
+		"other name", "YETANOTHEREMAIL@foo.com"));
+	cl_git_pass(git_mailmap_resolve(
+		&name, &email, mailmap, "Other Name", "yetanotheremail@foo.com"));
+	cl_assert_equal_s(name, "New Name");
+	cl_assert_equal_s(email, "New@foo.com");
+}
