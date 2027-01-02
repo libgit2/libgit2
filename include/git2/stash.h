@@ -41,13 +41,15 @@ typedef enum {
 
 	/**
 	 * All untracked files are also stashed and then cleaned up
-	 * from the working directory
+	 * from the working directory.  When `paths` is set, only the
+	 * untracked files it names are stashed and cleaned up.
 	 */
 	GIT_STASH_INCLUDE_UNTRACKED = (1 << 1),
 
 	/**
 	 * All ignored files are also stashed and then cleaned up from
-	 * the working directory
+	 * the working directory.  When `paths` is set, only the ignored
+	 * files it names are stashed and cleaned up.
 	 */
 	GIT_STASH_INCLUDE_IGNORED = (1 << 2),
 
@@ -98,7 +100,11 @@ typedef struct git_stash_save_options {
 	/** Optional description along with the stashed state. */
 	const char *message;
 
-	/** Optional paths that control which files are stashed. */
+	/**
+	 * Optional paths that control which files are stashed.  When
+	 * set, only these files are reset in the index and the working
+	 * directory after stashing; other files keep their changes.
+	 */
 	git_strarray paths;
 } git_stash_save_options;
 
