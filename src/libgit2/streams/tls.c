@@ -13,6 +13,7 @@
 #include "streams/mbedtls.h"
 #include "streams/openssl.h"
 #include "streams/stransport.h"
+#include "streams/networkframework.h"
 #include "streams/schannel.h"
 
 int git_tls_stream_new(git_stream **out, const char *host, const char *port)
@@ -30,6 +31,8 @@ int git_tls_stream_new(git_stream **out, const char *host, const char *port)
 	} else if (error == GIT_ENOTFOUND) {
 #if defined(GIT_HTTPS_SECURETRANSPORT)
 		init = git_stransport_stream_new;
+#elif defined(GIT_HTTPS_NETWORKFRAMEWORK)
+		init = git_networkframework_stream_new;
 #elif defined(GIT_HTTPS_OPENSSL) || \
       defined(GIT_HTTPS_OPENSSL_DYNAMIC)
 		init = git_openssl_stream_new;
@@ -63,6 +66,8 @@ int git_tls_stream_wrap(git_stream **out, git_stream *in, const char *host)
 	} else {
 #if defined(GIT_HTTPS_SECURETRANSPORT)
 		wrap = git_stransport_stream_wrap;
+#elif defined(GIT_HTTPS_NETWORKFRAMEWORK)
+		wrap = git_networkframework_stream_wrap;
 #elif defined(GIT_HTTPS_OPENSSL) || \
       defined(GIT_HTTPS_OPENSSL_DYNAMIC)
 		wrap = git_openssl_stream_wrap;

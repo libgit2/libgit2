@@ -110,6 +110,8 @@ void test_core_features__backends(void)
 	cl_assert_equal_s("mbedtls", https);
 #elif defined(GIT_HTTPS_SECURETRANSPORT)
 	cl_assert_equal_s("securetransport", https);
+#elif defined(GIT_HTTPS_NETWORKFRAMEWORK)
+	cl_assert_equal_s("networkframework", https);
 #elif defined(GIT_HTTPS_SCHANNEL)
 	cl_assert_equal_s("schannel", https);
 #elif defined(GIT_HTTPS_WINHTTP)

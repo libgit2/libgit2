@@ -21,7 +21,7 @@
 #include "git2/sys/credential.h"
 #include "net.h"
 #include "stream.h"
-#include "streams/socket.h"
+#include "streams/http.h"
 #include "streams/tls.h"
 #include "auth.h"
 #include "httpparser.h"
@@ -954,17 +954,24 @@ static int setup_hosts(
 	return 0;
 }
 
-GIT_INLINE(int) server_create_stream(git_http_server *server)
+GIT_INLINE(int) server_create_stream(git_http_server *server, bool proxy)
 {
 	git_net_url *url = &server->url;
+	int encrypted;
 
-	if (strcasecmp(url->scheme, "https") == 0)
-		return git_tls_stream_new(&server->stream, url->host, url->port);
-	else if (strcasecmp(url->scheme, "http") == 0)
-		return git_socket_stream_new(&server->stream, url->host, url->port);
+	if (strcasecmp(url->scheme, "https") == 0) {
+		encrypted = 1;
+	} else if (strcasecmp(url->scheme, "http") == 0) {
+		encrypted = 0;
+	} else {
+		git_error_set(GIT_ERROR_HTTP, "unknown http scheme '%s'", url->scheme);
+		return -1;
+	}
 
-	git_error_set(GIT_ERROR_HTTP, "unknown http scheme '%s'", url->scheme);
-	return -1;
+	if (proxy)
+		return git_http_proxy_stream_new(&server->stream, encrypted, url->host, url->port);
+
+	return git_http_stream_new(&server->stream, encrypted, url->host, url->port);
 }
 
 GIT_INLINE(void) save_early_response(
@@ -989,7 +996,7 @@ static int proxy_connect(
 		git_trace(GIT_TRACE_DEBUG, "Connecting to proxy %s port %s",
 			  client->proxy.url.host, client->proxy.url.port);
 
-		if ((error = server_create_stream(&client->proxy)) < 0 ||
+		if ((error = server_create_stream(&client->proxy, true)) < 0 ||
 		    (error = server_connect_stream(&client->proxy,
 			client->opts.proxy_certificate_check_cb,
 			client->opts.proxy_certificate_check_payload)) < 0)
@@ -1041,10 +1048,14 @@ static int server_connect(git_http_client *client)
 
 	client->current_server = SERVER;
 
-	if (client->proxy.stream)
+	if (client->proxy.stream) {
 		error = git_tls_stream_wrap(&client->server.stream, client->proxy.stream, url->host);
-	else
-		error = server_create_stream(&client->server);
+
+		/* The proxy's stream is now a tunnel and can't be reused. */
+		client->proxy_connected = 0;
+	} else {
+		error = server_create_stream(&client->server, false);
+	}
 
 	if (error < 0)
 		goto done;
