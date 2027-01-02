@@ -49,7 +49,7 @@ GIT_EXTERN(int) git_commit_lookup(
  *
  * @see git_object_lookup_prefix
  *
- * @param commit pointer to the looked up commit
+ * @param[out] commit pointer to the looked up commit
  * @param repo the repo to use when locating the commit.
  * @param id identity of the commit to locate. If the object is
  *		an annotated tag it will be peeled back to the commit.
@@ -297,7 +297,7 @@ GIT_EXTERN(const git_oid *) git_commit_parent_id(
  * Passing `0` as the generation number returns another instance of the
  * base commit itself.
  *
- * @param ancestor Pointer where to store the ancestor commit
+ * @param[out] ancestor Pointer where to store the ancestor commit
  * @param commit a previously loaded commit.
  * @param n the requested generation
  * @return 0 on success; GIT_ENOTFOUND if no matching ancestor exists
