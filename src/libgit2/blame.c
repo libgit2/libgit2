@@ -621,6 +621,7 @@ int git_blame_buffer(
 	git_diff_options diffopts = GIT_DIFF_OPTIONS_INIT;
 	size_t i;
 	git_blame_hunk *hunk;
+	int error;
 
 	diffopts.context_lines = 0;
 
@@ -640,9 +641,12 @@ int git_blame_buffer(
 	}
 
 	/* Diff to the reference blob */
-	git_diff_blob_to_buffer(reference->final_blob, blame->path,
+	if ((error = git_diff_blob_to_buffer(reference->final_blob, blame->path,
 		buffer, buffer_len, blame->path, &diffopts,
-		NULL, NULL, buffer_hunk_cb, buffer_line_cb, blame);
+		NULL, NULL, buffer_hunk_cb, buffer_line_cb, blame)) < 0) {
+		git_blame_free(blame);
+		return error;
+	}
 
 	*out = blame;
 	return 0;
