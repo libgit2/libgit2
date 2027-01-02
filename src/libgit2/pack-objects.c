@@ -220,6 +220,8 @@ int git_packbuilder_insert(git_packbuilder *pb, const git_oid *oid,
 		return 0;
 
 	if (pb->nr_objects >= pb->nr_alloc) {
+		git_pobject *new_list;
+
 		GIT_ERROR_CHECK_ALLOC_ADD(&newsize, pb->nr_alloc, 1024);
 		GIT_ERROR_CHECK_ALLOC_MULTIPLY(&newsize, newsize / 2, 3);
 
@@ -228,11 +230,12 @@ int git_packbuilder_insert(git_packbuilder *pb, const git_oid *oid,
 			return -1;
 		}
 
-		pb->nr_alloc = newsize;
+		new_list = git__reallocarray(pb->object_list,
+			newsize, sizeof(*po));
+		GIT_ERROR_CHECK_ALLOC(new_list);
 
-		pb->object_list = git__reallocarray(pb->object_list,
-			pb->nr_alloc, sizeof(*po));
-		GIT_ERROR_CHECK_ALLOC(pb->object_list);
+		pb->object_list = new_list;
+		pb->nr_alloc = newsize;
 
 		if (rehash(pb) < 0)
 			return -1;
