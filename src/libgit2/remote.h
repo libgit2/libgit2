@@ -48,6 +48,10 @@ git_refspec *git_remote__matching_refspec(git_remote *remote, const char *refnam
 git_refspec *git_remote__matching_dst_refspec(git_remote *remote, const char *refname);
 
 int git_remote__default_branch(git_str *out, git_remote *remote);
+int git_remote__set_head(
+	git_remote *remote,
+	const char *target,
+	const char *reflog_message);
 
 int git_remote_connect_options_dup(
 	git_remote_connect_options *dst,

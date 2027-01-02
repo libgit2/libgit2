@@ -334,6 +334,7 @@ void test_clone_nonetwork__clone_updates_reflog_properly(void)
 	cl_git_pass(git_clone(&g_repo, cl_git_fixture_url("testrepo.git"), "./foo", &g_options));
 	assert_correct_reflog("HEAD");
 	assert_correct_reflog("refs/heads/master");
+	assert_correct_reflog("refs/remotes/origin/HEAD");
 }
 
 static void cleanup_repository(void *path)

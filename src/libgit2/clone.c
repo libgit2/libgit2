@@ -162,55 +162,6 @@ done:
 	return error;
 }
 
-static int update_remote_head(
-	git_repository *repo,
-	git_remote *remote,
-	git_str *target,
-	const char *reflog_message)
-{
-	git_refspec *refspec;
-	git_reference *remote_head = NULL;
-	git_str remote_head_name = GIT_STR_INIT;
-	git_str remote_branch_name = GIT_STR_INIT;
-	int error;
-
-	/* Determine the remote tracking ref name from the local branch */
-	refspec = git_remote__matching_refspec(remote, git_str_cstr(target));
-
-	if (refspec == NULL) {
-		git_error_set(GIT_ERROR_NET, "the remote's default branch does not fit the refspec configuration");
-		error = GIT_EINVALIDSPEC;
-		goto cleanup;
-	}
-
-	if ((error = git_refspec__transform(
-		&remote_branch_name,
-		refspec,
-		git_str_cstr(target))) < 0)
-		goto cleanup;
-
-	if ((error = git_str_printf(&remote_head_name,
-		"%s%s/%s",
-		GIT_REFS_REMOTES_DIR,
-		git_remote_name(remote),
-		GIT_HEAD_REF)) < 0)
-		goto cleanup;
-
-	error = git_reference_symbolic_create(
-		&remote_head,
-		repo,
-		git_str_cstr(&remote_head_name),
-		git_str_cstr(&remote_branch_name),
-		true,
-		reflog_message);
-
-cleanup:
-	git_reference_free(remote_head);
-	git_str_dispose(&remote_branch_name);
-	git_str_dispose(&remote_head_name);
-	return error;
-}
-
 static int update_head_to_remote(
 		git_repository *repo,
 		git_remote *remote,
@@ -242,7 +193,8 @@ static int update_head_to_remote(
 		goto cleanup;
 	}
 
-	if ((error = update_remote_head(repo, remote, &branch, reflog_message)) < 0)
+	if (error < 0 ||
+	    (error = git_remote__set_head(remote, branch.ptr, reflog_message)) < 0)
 		goto cleanup;
 
 	error = update_head_to_new_branch(
@@ -292,7 +244,7 @@ static int update_head_to_branch(
 	if (!git_remote__matching_refspec(remote, git_str_cstr(&default_branch)))
 		goto cleanup;
 
-	retcode = update_remote_head(repo, remote, &default_branch, reflog_message);
+	retcode = git_remote__set_head(remote, default_branch.ptr, reflog_message);
 
 cleanup:
 	git_reference_free(remote_ref);

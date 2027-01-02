@@ -19,6 +19,7 @@
 #include "proxy.h"
 #include "strarray.h"
 
+#include "git2/branch.h"
 #include "git2/config.h"
 #include "git2/types.h"
 #include "git2/oid.h"
@@ -2991,6 +2992,92 @@ int git_remote__default_branch(git_str *out, git_remote *remote)
 
 done:
 	git_str_dispose(&local_default);
+	return error;
+}
+
+int git_remote__set_head(
+	git_remote *remote,
+	const char *target,
+	const char *reflog_message)
+{
+	git_refspec *refspec;
+	git_reference *remote_head = NULL, *branch = NULL;
+	git_str remote_head_name = GIT_STR_INIT;
+	git_str remote_branch_name = GIT_STR_INIT;
+	int error;
+
+	refspec = git_remote__matching_refspec(remote, target);
+	if (!refspec || !refspec->dst || !*refspec->dst) {
+		git_error_set(GIT_ERROR_NET, "the remote branch does not fit the refspec configuration");
+		return GIT_EINVALIDSPEC;
+	}
+
+	if ((error = git_refspec__transform(&remote_branch_name, refspec, target)) < 0 ||
+	    (error = git_str_printf(&remote_head_name,
+		    GIT_REFS_REMOTES_DIR "%s/" GIT_HEAD_REF, git_remote_name(remote))) < 0)
+		goto cleanup;
+
+	/* Do not leave a dangling HEAD or create a symbolic reference cycle. */
+	if ((error = git_reference_lookup(&branch, remote->repo, remote_branch_name.ptr)) < 0)
+		goto cleanup;
+
+	if (!git__strcmp(remote_head_name.ptr, remote_branch_name.ptr) ||
+	    git_reference_type(branch) != GIT_REFERENCE_DIRECT) {
+		git_error_set(GIT_ERROR_REFERENCE, "invalid target for remote HEAD");
+		error = GIT_EINVALIDSPEC;
+		goto cleanup;
+	}
+
+	error = git_reference_symbolic_create(
+		&remote_head,
+		remote->repo,
+		remote_head_name.ptr,
+		remote_branch_name.ptr,
+		true,
+		reflog_message);
+
+cleanup:
+	git_reference_free(branch);
+	git_reference_free(remote_head);
+	git_str_dispose(&remote_branch_name);
+	git_str_dispose(&remote_head_name);
+	return error;
+}
+
+int git_remote_set_head(git_remote *remote, const char *branch)
+{
+	git_str target = GIT_STR_INIT;
+	int error, valid;
+
+	GIT_ASSERT_ARG(remote);
+
+	if (!remote->repo || !remote->name) {
+		git_error_set(GIT_ERROR_INVALID, "setting remote HEAD requires a named remote");
+		return GIT_EINVALID;
+	}
+
+	if (branch) {
+		if ((error = git_branch_name_is_valid(&valid, branch)) < 0)
+			goto done;
+
+		if (!valid) {
+			git_error_set(GIT_ERROR_REFERENCE, "invalid branch name '%s'", branch);
+			error = GIT_EINVALIDSPEC;
+			goto done;
+		}
+
+		if ((error = git_str_printf(&target, GIT_REFS_HEADS_DIR "%s", branch)) < 0)
+			goto done;
+	} else if ((error = git_remote__default_branch(&target, remote)) < 0) {
+		if (error == GIT_ENOTFOUND)
+			git_error_set(GIT_ERROR_NET, "could not determine the remote's default branch");
+		goto done;
+	}
+
+	error = git_remote__set_head(remote, target.ptr, "remote set-head");
+
+done:
+	git_str_dispose(&target);
 	return error;
 }
 

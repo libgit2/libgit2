@@ -110,6 +110,9 @@ int git_refdb_reflog_write(git_reflog *reflog);
  */
 int git_refdb_should_write_reflog(int *out, git_refdb *db, const git_reference *ref);
 
+/* Only HEAD and remote-tracking HEADs log symbolic target changes. */
+bool git_refdb_should_log_symbolic(const git_reference *ref);
+
 /**
  * Determine whether a reflog entry should be created for HEAD if creating one
  * for the given reference
