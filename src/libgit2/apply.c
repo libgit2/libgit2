@@ -859,6 +859,39 @@ static int apply_one(
 		}
 	}
 
+	/* A gitlink records a commit, not a blob in the superproject. */
+	if (delta->status != GIT_DELTA_ADDED &&
+	    (pre_filemode == GIT_FILEMODE_COMMIT ||
+	     delta->old_file.mode == GIT_FILEMODE_COMMIT)) {
+		const git_diff_file *old = &delta->old_file;
+		char hex[GIT_OID_MAX_HEXSIZE + 1];
+
+		if (delta->status != GIT_DELTA_DELETED || old->mode != pre_filemode ||
+		    (old->id_abbrev && git_oid_ncmp(&pre_id, &old->id, old->id_abbrev))) {
+			error = apply_err("gitlink '%s' does not match preimage", old->path);
+			goto done;
+		}
+
+		/* The index line may abbreviate the id. Check the full hunk too. */
+		if (git_patch_num_hunks(patch)) {
+			git_oid_tostr(hex, sizeof(hex), &pre_id);
+			if ((error = git_str_printf(&pre_contents,
+					"Subproject commit %s\n", hex)) < 0 ||
+			    (error = git_apply__patch(&post_contents, &filename, &mode,
+					pre_contents.ptr, pre_contents.size, patch, opts)) != 0)
+				goto done;
+		}
+
+		/*
+		 * Tree application starts with a populated index. The delta
+		 * callback may skip deletion, so remove the gitlink here. An
+		 * earlier addition below this path may already have displaced it.
+		 */
+		if (!preimage && git_index_get_bypath(postimage, old->path, 0) &&
+		    (error = git_index_remove(postimage, old->path, 0)) < 0)
+			goto done;
+	}
+
 	if (delta->status != GIT_DELTA_DELETED) {
 		if ((error = git_apply__patch(&post_contents, &filename, &mode,
 				pre_contents.ptr, pre_contents.size, patch, opts)) < 0 ||
@@ -976,6 +1009,11 @@ int git_apply_to_tree(
 	for (i = 0; i < git_diff_num_deltas(diff); i++) {
 		delta = git_diff_get_delta(diff, i);
 
+		/* Gitlinks are removed in apply_one after the delta callback. */
+		if (delta->old_file.mode == GIT_FILEMODE_COMMIT &&
+		    delta->status == GIT_DELTA_DELETED)
+			continue;
+
 		if (delta->status == GIT_DELTA_DELETED ||
 			delta->status == GIT_DELTA_RENAMED) {
 			if ((error = git_index_remove(postimage,
@@ -1005,16 +1043,13 @@ static int git_apply__to_workdir(
 	git_diff *diff,
 	git_index *preimage,
 	git_index *postimage,
-	git_apply_location_t location,
-	git_apply_options *opts)
+	git_index *index)
 {
 	git_vector paths = GIT_VECTOR_INIT;
 	git_checkout_options checkout_opts = GIT_CHECKOUT_OPTIONS_INIT;
 	const git_diff_delta *delta;
 	size_t i;
 	int error;
-
-	GIT_UNUSED(opts);
 
 	/*
 	 * Limit checkout to the paths affected by the diff; this ensures
@@ -1025,6 +1060,11 @@ static int git_apply__to_workdir(
 
 	for (i = 0; i < git_diff_num_deltas(diff); i++) {
 		delta = git_diff_get_delta(diff, i);
+
+		/* A submodule checkout belongs to the user, not the patch. */
+		if (delta->status == GIT_DELTA_DELETED &&
+		    delta->old_file.mode == GIT_FILEMODE_COMMIT)
+			continue;
 
 		if ((error = git_vector_insert(&paths, (void *)delta->old_file.path)) < 0)
 			goto done;
@@ -1037,7 +1077,7 @@ static int git_apply__to_workdir(
 	checkout_opts.checkout_strategy |= GIT_CHECKOUT_DISABLE_PATHSPEC_MATCH;
 	checkout_opts.checkout_strategy |= GIT_CHECKOUT_DONT_WRITE_INDEX;
 
-	if (location == GIT_APPLY_LOCATION_WORKDIR)
+	if (!index)
 		checkout_opts.checkout_strategy |= GIT_CHECKOUT_DONT_UPDATE_INDEX;
 
 	checkout_opts.paths.strings = (char **)paths.contents;
@@ -1045,7 +1085,23 @@ static int git_apply__to_workdir(
 
 	checkout_opts.baseline_index = preimage;
 
-	error = git_checkout_index(repo, postimage, &checkout_opts);
+	if (paths.length &&
+	    (error = git_checkout_index(repo, postimage, &checkout_opts)) < 0)
+		goto done;
+
+	/* Checkout did not see the gitlinks. Only remove entries we applied. */
+	if (index) {
+		for (i = 0; i < git_index_entrycount(preimage); i++) {
+			const git_index_entry *entry = git_index_get_byindex(preimage, i);
+
+			if (entry->mode == GIT_FILEMODE_COMMIT &&
+			    !git_index_get_bypath(postimage, entry->path, 0) &&
+			    (error = git_index_remove(index, entry->path, 0)) < 0)
+				goto done;
+		}
+	}
+
+	error = 0;
 
 done:
 	git_vector_dispose(&paths);
@@ -1057,7 +1113,7 @@ static int git_apply__to_index(
 	git_diff *diff,
 	git_index *preimage,
 	git_index *postimage,
-	git_apply_options *opts)
+	const bool *skipped)
 {
 	git_index *index = NULL;
 	const git_diff_delta *delta;
@@ -1066,7 +1122,6 @@ static int git_apply__to_index(
 	int error;
 
 	GIT_UNUSED(preimage);
-	GIT_UNUSED(opts);
 
 	if ((error = git_repository_index(&index, repo)) < 0)
 		goto done;
@@ -1074,6 +1129,9 @@ static int git_apply__to_index(
 	/* Remove deleted (or renamed) paths from the index. */
 	for (i = 0; i < git_diff_num_deltas(diff); i++) {
 		delta = git_diff_get_delta(diff, i);
+
+		if (skipped[i])
+			continue;
 
 		if (delta->status == GIT_DELTA_DELETED ||
 		    delta->status == GIT_DELTA_RENAMED) {
@@ -1195,13 +1253,13 @@ int git_apply(
 
 	switch (location) {
 	case GIT_APPLY_LOCATION_BOTH:
-		error = git_apply__to_workdir(repo, diff, preimage, postimage, location, &opts);
+		error = git_apply__to_workdir(repo, diff, preimage, postimage, index);
 		break;
 	case GIT_APPLY_LOCATION_INDEX:
-		error = git_apply__to_index(repo, diff, preimage, postimage, &opts);
+		error = git_apply__to_index(repo, diff, preimage, postimage, ctx.skipped);
 		break;
 	case GIT_APPLY_LOCATION_WORKDIR:
-		error = git_apply__to_workdir(repo, diff, preimage, postimage, location, &opts);
+		error = git_apply__to_workdir(repo, diff, preimage, postimage, NULL);
 		break;
 	default:
 		GIT_ASSERT(false);
