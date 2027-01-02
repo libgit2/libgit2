@@ -116,6 +116,10 @@ passing_signature_test_case passing_signature_cases[] = {
 	{"committer Vicent Marti <tanoku@gmail.com> 123456 -1500 \n", "committer ", "Vicent Marti", "tanoku@gmail.com", 123456, 0},
 	{"committer Vicent Marti <tanoku@gmail.com> 123456 +0163 \n", "committer ", "Vicent Marti", "tanoku@gmail.com", 123456, 0},
 	{"author Vicent Marti <tanoku@gmail.com>\n", "author ", "Vicent Marti", "tanoku@gmail.com", 0, 0},
+	/* Parse a signature with two people */
+	{"author A <a@example.com>, B <b@example.com> 123456 -0100 \n", "author ", "A", "a@example.com", 123456, -60},
+	/* Parse a signature with the name in angle brackets */
+	{"author <A> <a@example.com> 123456 -0100 \n", "author ", "A", "a@example.com", 123456, -60},
 	/* a variety of dates */
 	{"author Vicent Marti <tanoku@gmail.com> 0 \n", "author ", "Vicent Marti", "tanoku@gmail.com", 0, 0},
 	{"author Vicent Marti <tanoku@gmail.com> 1234567890 \n", "author ", "Vicent Marti", "tanoku@gmail.com", 1234567890, 0},
