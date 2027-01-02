@@ -8,7 +8,6 @@
 #include <git2.h>
 #include "common.h"
 #include "cmd.h"
-#include "encoding.h"
 #include "futils.h"
 #include "process.h"
 
@@ -90,8 +89,6 @@ static int prepare_amend_message(
 	git_reference *head_ref)
 {
 	git_commit *head_commit = NULL;
-	git_encoding_converter converter = GIT_ENCODING_CONVERTER_INIT;
-	const char *text, *encoding;
 	int ret = 0;
 
 	if (git_reference_peel((git_object **)&head_commit, head_ref, GIT_OBJECT_COMMIT) < 0) {
@@ -99,19 +96,9 @@ static int prepare_amend_message(
 		goto done;
 	}
 
-	text = git_commit_message(head_commit);
-	encoding = git_commit_message_encoding(head_commit);
-
-	/* The new message will be UTF-8; use the original if we can't convert */
-	if (!encoding || git_encoding_equal(encoding, "UTF-8") ||
-	    git_encoding_convert(message, &converter,
-			text, strlen(text), "UTF-8", encoding) < 0) {
-		git_error_clear();
-		git_str_puts(message, text);
-	}
+	git_str_puts(message, git_commit_message(head_commit));
 
 done:
-	git_encoding_converter_dispose(&converter);
 	git_commit_free(head_commit);
 	return ret;
 }

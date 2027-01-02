@@ -23,6 +23,10 @@ typedef struct {
 	char *from;
 #ifdef GIT_I18N_ICONV
 	iconv_t conv;
+
+	/* The opposite conversion, if we have needed it */
+	iconv_t back;
+	bool has_back;
 #endif
 } git_encoding_converter;
 
@@ -47,10 +51,22 @@ extern bool git_encoding_equal(const char *a, const char *b);
  * @return 0 if successful; GIT_ENOTSUPPORTED if an encoding is unknown, or
  *         libgit2 was built without support for encodings; GIT_EINVALID if
  *         the text is not valid, or has characters that do not exist in the
- *         other encoding (but some versions of iconv replace those
- *         characters, instead of failing); -1 on other errors
+ *         other encoding; -1 on other errors
  */
 extern int git_encoding_convert(
+	git_str *out,
+	git_encoding_converter *converter,
+	const char *text,
+	size_t text_len,
+	const char *to,
+	const char *from);
+
+/*
+ * Convert text like `git_encoding_convert`, but only to show it: characters
+ * that do not exist in the other encoding can be replaced, if the platform
+ * does that, instead of failing. Don't use this for text that we'll store.
+ */
+extern int git_encoding_convert_for_display(
 	git_str *out,
 	git_encoding_converter *converter,
 	const char *text,

@@ -481,25 +481,21 @@ int git_email__create_from_commit_diff(
 	const git_commit *commit,
 	const git_email_create_options *opts)
 {
-	git_encoding_converter converter = GIT_ENCODING_CONVERTER_INIT;
-	git_commit_text text = { NULL };
+	const char *message = git_commit_message(commit);
 	git_str summary = GIT_STR_INIT, body = GIT_STR_INIT;
 	int error;
 
-	if ((error = git_commit__text(&text, commit, NULL, &converter)) < 0 ||
-	    (error = git_commit__message_summary(&summary, text.message)) < 0 ||
-	    (error = git_commit__message_body(&body, text.message)) < 0)
+	if ((error = git_commit__message_summary(&summary, message)) < 0 ||
+	    (error = git_commit__message_body(&body, message)) < 0)
 		goto done;
 
 	error = git_email_create_from_diff(out, diff, patch_idx, patch_count,
 		git_commit_id(commit), git_str_cstr(&summary),
-		body.size ? git_str_cstr(&body) : NULL, text.author, opts);
+		body.size ? git_str_cstr(&body) : NULL, git_commit_author(commit), opts);
 
 done:
 	git_str_dispose(&summary);
 	git_str_dispose(&body);
-	git_commit_text_dispose(&text);
-	git_encoding_converter_dispose(&converter);
 	return error;
 }
 

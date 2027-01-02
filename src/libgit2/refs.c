@@ -1210,7 +1210,7 @@ int git_reference__update_for_commit(
 		(error = git_str_printf(&reflog_msg, "%s%s: ",
 			operation ? operation : "commit",
 			commit_type(commit))) < 0 ||
-		(error = git_commit__utf8_summary(&reflog_msg, commit)) < 0)
+		(error = git_commit__message_summary(&reflog_msg, git_commit_message(commit))) < 0)
 		goto done;
 
 	who = git_commit_committer(commit);

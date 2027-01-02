@@ -26,10 +26,17 @@ struct git_commit {
 	git_array_t(git_oid) parent_ids;
 	git_oid tree_id;
 
+	/* These are UTF-8, unless there's a `message_encoding`. */
 	git_signature *author;
 	git_signature *committer;
 
+	/* The message in UTF-8, or NULL if we did not convert it. */
+	char *message;
+
+	/* The encoding of the text that we couldn't convert, NULL for UTF-8. */
 	char *message_encoding;
+
+	/* These are always as they were written. */
 	char *raw_message;
 	char *raw_header;
 
@@ -99,24 +106,13 @@ int git_commit__parse_ext(
 	git_commit__parse_options *parse_opts);
 
 /*
- * Copy a commit's text, and convert it to the given encoding, or to UTF-8
- * if that's NULL. A commit that does not name its encoding is expected to
- * be UTF-8. Like core git, when any of the text cannot be converted, all of
- * it is left as it is in the commit; `out->encoding` is the encoding that
- * the text is really in. The commit and the name of the encoding must
- * outlive the text.
- */
-int git_commit__text(
-	git_commit_text *out,
-	const git_commit *commit,
-	const char *encoding,
-	git_encoding_converter *converter);
-
-/*
- * Get a commit's text to write it in a new commit, in the given encoding,
- * or in UTF-8 if that's NULL. This is like `git_commit__text`, but when the
- * text cannot be converted to UTF-8, its original encoding is forgotten:
- * creating a commit fixes (or rejects) any text that is not valid UTF-8.
+ * Copy a commit's text to write it in a new commit, in the given encoding,
+ * or in UTF-8 if that's NULL. When any of the text cannot be converted, all
+ * of it is left as it is, and `out->encoding` is the encoding that it's
+ * really in. But when it cannot be converted to UTF-8, its encoding is
+ * forgotten: creating a commit fixes (or rejects) any text that is not
+ * valid UTF-8. The commit and the name of the encoding must outlive the
+ * text.
  */
 int git_commit__text_for_rewrite(
 	git_commit_text *out,
@@ -131,12 +127,6 @@ int git_commit__message_summary(git_str *out, const char *message);
 
 /* Get the body (everything after the first paragraph) of a message. */
 int git_commit__message_body(git_str *out, const char *message);
-
-/*
- * Append a commit's summary, converted to UTF-8, to use it in some other
- * text. Like core git, this is the original text if it can't be converted.
- */
-int git_commit__utf8_summary(git_str *out, const git_commit *commit);
 
 void git_commit__free(void *commit);
 

@@ -188,7 +188,7 @@ int git_revert(
 
 	git_oid_tostr(commit_id, GIT_OID_MAX_HEXSIZE + 1, git_commit_id(commit));
 
-	if ((error = git_commit__utf8_summary(&summary, commit)) < 0 ||
+	if ((error = git_commit__message_summary(&summary, git_commit_message(commit))) < 0 ||
 		(error = git_str_printf(&their_label, "parent of %.7s... %s", commit_id, git_str_cstr(&summary))) < 0 ||
 		(error = revert_normalize_opts(repo, &opts, given_opts, git_str_cstr(&their_label))) < 0 ||
 		(error = git_indexwriter_init_for_operation(&indexwriter, repo, &opts.checkout_opts.checkout_strategy)) < 0 ||
