@@ -116,6 +116,12 @@ else()
 
 	set(CMAKE_C_FLAGS "-D_GNU_SOURCE ${CMAKE_C_FLAGS}")
 
+	# Respect a stack protection policy specified by the toolchain.
+	if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ENABLE_STACK_PROTECTOR AND
+	   NOT CMAKE_C_FLAGS MATCHES "(^|[ \t])-f(no-)?stack-protector(-[a-z-]+)?($|[ \t])")
+		add_c_flag_if_supported(-fstack-protector-strong)
+	endif()
+
 	enable_warnings(all)
 	enable_warnings(extra)
 

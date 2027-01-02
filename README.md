@@ -258,6 +258,10 @@ Build options:
   dependencies)
 * `ENABLE_RELRO=OFF`: disable libgit2's default full RELRO linker flags for
   Linux shared builds. Use this if your toolchain requires different flags.
+* `ENABLE_STACK_PROTECTOR=OFF`: disable libgit2's default
+  `-fstack-protector-strong` compiler flag on Linux. By default, the flag is
+  added when supported, unless the toolchain specifies its own stack
+  protection flag. This option does not change the toolchain's own settings.
 
 Dependency options:
 
