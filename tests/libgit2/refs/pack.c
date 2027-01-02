@@ -109,3 +109,184 @@ void test_refs_pack__symbolic(void)
 
 	packall();
 }
+
+#if defined(GIT_THREADS) && !defined(GIT_WIN32)
+#define CONCURRENT_THREADS 4
+#define CONCURRENT_NREFS   50
+
+struct compress_th_data {
+	cl_git_thread_err error;
+	int id;
+	const char *path;
+	git_oid oid;
+};
+
+static void *compress_worker(void *arg)
+{
+	struct compress_th_data *data = (struct compress_th_data *)arg;
+	git_repository *repo = NULL;
+	git_refdb *refdb = NULL;
+	git_reference *ref = NULL;
+	char name[64];
+	int i, error;
+
+	cl_git_thread_pass(data, git_repository_open(&repo, data->path));
+	cl_git_thread_pass(data, git_repository_refdb(&refdb, repo));
+
+	for (i = 0; i < CONCURRENT_NREFS; ++i) {
+		p_snprintf(name, sizeof(name), "refs/heads/t%d-%02d", data->id, i);
+
+		do {
+			error = git_reference_create(&ref, repo, name, &data->oid, 0, NULL);
+		} while (error == GIT_ELOCKED);
+		cl_git_thread_pass(data, error);
+		git_reference_free(ref);
+		ref = NULL;
+
+		do {
+			error = git_refdb_compress(refdb);
+		} while (error == GIT_ELOCKED || error == GIT_EMODIFIED);
+		cl_git_thread_pass(data, error);
+	}
+
+	git_refdb_free(refdb);
+	git_repository_free(repo);
+	git_error_clear();
+	return arg;
+}
+
+static void *delete_worker(void *arg)
+{
+	struct compress_th_data *data = (struct compress_th_data *)arg;
+	git_repository *repo = NULL;
+	git_reference *ref = NULL;
+	char name[64];
+	int i, error;
+
+	cl_git_thread_pass(data, git_repository_open(&repo, data->path));
+
+	for (i = data->id; i < CONCURRENT_NREFS; i += 2) {
+		p_snprintf(name, sizeof(name), "refs/heads/del-%02d", i);
+		cl_git_thread_pass(data, git_reference_lookup(&ref, repo, name));
+
+		do {
+			error = git_reference_delete(ref);
+		} while (error == GIT_ELOCKED);
+		cl_git_thread_pass(data, error);
+
+		git_reference_free(ref);
+		ref = NULL;
+	}
+
+	git_repository_free(repo);
+	git_error_clear();
+	return arg;
+}
+#endif
+
+void test_refs_pack__concurrent_compress(void)
+{
+#if defined(GIT_THREADS) && !defined(GIT_WIN32)
+	struct compress_th_data th_data[CONCURRENT_THREADS];
+	git_thread th[CONCURRENT_THREADS];
+	git_oid head;
+	git_reference *ref;
+	char name[64];
+	int t, i;
+
+	if (!cl_repo_has_ref_format(g_repo, "files"))
+		cl_skip();
+
+	cl_git_pass(git_reference_name_to_id(&head, g_repo, "HEAD"));
+	memset(th_data, 0, sizeof(th_data));
+
+	for (t = 0; t < CONCURRENT_THREADS; ++t) {
+		th_data[t].id = t;
+		th_data[t].path = git_repository_path(g_repo);
+		git_oid_cpy(&th_data[t].oid, &head);
+		cl_git_pass(git_thread_create(&th[t], compress_worker, &th_data[t]));
+	}
+
+	for (t = 0; t < CONCURRENT_THREADS; ++t) {
+		cl_git_pass(git_thread_join(&th[t], NULL));
+		cl_git_thread_check(&th_data[t]);
+	}
+
+	for (t = 0; t < CONCURRENT_THREADS; ++t) {
+		for (i = 0; i < CONCURRENT_NREFS; ++i) {
+			p_snprintf(name, sizeof(name), "refs/heads/t%d-%02d", t, i);
+			cl_git_pass(git_reference_lookup(&ref, g_repo, name));
+			cl_assert_equal_oid(&head, git_reference_target(ref));
+			git_reference_free(ref);
+		}
+	}
+#else
+	cl_skip();
+#endif
+}
+
+void test_refs_pack__concurrent_delete_and_compress(void)
+{
+#if defined(GIT_THREADS) && !defined(GIT_WIN32)
+	struct compress_th_data th_data[CONCURRENT_THREADS];
+	git_thread th[CONCURRENT_THREADS];
+	git_oid head;
+	git_reference *ref;
+	char name[64];
+	int t, i;
+
+	if (!cl_repo_has_ref_format(g_repo, "files"))
+		cl_skip();
+
+	cl_git_pass(git_reference_name_to_id(&head, g_repo, "HEAD"));
+
+	for (i = 0; i < CONCURRENT_NREFS; ++i) {
+		p_snprintf(name, sizeof(name), "refs/heads/keep-%02d", i);
+		cl_git_pass(git_reference_create(&ref, g_repo, name, &head, 0, NULL));
+		git_reference_free(ref);
+	}
+	packall();
+
+	for (i = 0; i < CONCURRENT_NREFS; ++i) {
+		p_snprintf(name, sizeof(name), "refs/heads/del-%02d", i);
+		cl_git_pass(git_reference_create(&ref, g_repo, name, &head, 0, NULL));
+		git_reference_free(ref);
+	}
+
+	memset(th_data, 0, sizeof(th_data));
+
+	for (t = 0; t < CONCURRENT_THREADS; ++t) {
+		void *(*fn)(void *) = (t < 2) ? delete_worker : compress_worker;
+		th_data[t].id = t;
+		th_data[t].path = git_repository_path(g_repo);
+		git_oid_cpy(&th_data[t].oid, &head);
+		cl_git_pass(git_thread_create(&th[t], fn, &th_data[t]));
+	}
+
+	for (t = 0; t < CONCURRENT_THREADS; ++t) {
+		cl_git_pass(git_thread_join(&th[t], NULL));
+		cl_git_thread_check(&th_data[t]);
+	}
+
+	for (i = 0; i < CONCURRENT_NREFS; ++i) {
+		p_snprintf(name, sizeof(name), "refs/heads/del-%02d", i);
+		cl_git_fail_with(GIT_ENOTFOUND, git_reference_lookup(&ref, g_repo, name));
+
+		p_snprintf(name, sizeof(name), "refs/heads/keep-%02d", i);
+		cl_git_pass(git_reference_lookup(&ref, g_repo, name));
+		cl_assert_equal_oid(&head, git_reference_target(ref));
+		git_reference_free(ref);
+	}
+
+	for (t = 2; t < CONCURRENT_THREADS; ++t) {
+		for (i = 0; i < CONCURRENT_NREFS; ++i) {
+			p_snprintf(name, sizeof(name), "refs/heads/t%d-%02d", t, i);
+			cl_git_pass(git_reference_lookup(&ref, g_repo, name));
+			cl_assert_equal_oid(&head, git_reference_target(ref));
+			git_reference_free(ref);
+		}
+	}
+#else
+	cl_skip();
+#endif
+}
