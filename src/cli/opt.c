@@ -19,10 +19,6 @@
 #include <limits.h>
 #include <assert.h>
 
-#if defined(__sun) || defined(__illumos__) || defined(__CYGWIN__)
-# include <alloca.h>
-#endif
-
 #include "common.h"
 #include "opt.h"
 
@@ -31,10 +27,6 @@
 #else
 # include <fcntl.h>
 # include <sys/ioctl.h>
-#endif
-
-#ifdef _MSC_VER
-# define alloca _alloca
 #endif
 
 #define spec_is_option_type(x) \
@@ -81,7 +73,11 @@ GIT_INLINE(const cli_opt_spec *) spec_for_long(
 		    strncmp(arg, spec->name, eql_pos) == 0 &&
 		    spec->name[eql_pos] == '\0') {
 			*has_value = 1;
-			*value = arg[eql_pos + 1] ? &arg[eql_pos + 1] : NULL;
+			*value = &arg[eql_pos + 1];
+
+			if (!**value && !(spec->usage & CLI_OPT_USAGE_VALUE_EMPTY))
+				*value = NULL;
+
 			return spec;
 		}
 	}
@@ -144,11 +140,120 @@ GIT_INLINE(int) spec_is_choice(const cli_opt_spec *spec)
 }
 
 /*
+ * Required arguments are validated in groups: a required argument, or
+ * a required argument and the choices that follow it, one of which
+ * must be given.  Whether each group was given is a bit in a
+ * `uint64_t`, so there can be up to 64 groups.
+ */
+#define REQUIRED_GROUPS_MAX 64
+
+/*
+ * The position of the required group that `target` is in, among the
+ * required groups in `specs`, or -1 if `target` is in none.
+ */
+static int required_group(const cli_opt_spec specs[], const cli_opt_spec *target)
+{
+	const cli_opt_spec *spec;
+	int group = -1, in_group = 0;
+
+	/* Only a required argument or a choice can be in a group */
+	if (!(target->usage & (CLI_OPT_USAGE_REQUIRED | CLI_OPT_USAGE_CHOICE)))
+		return -1;
+
+	for (spec = specs; spec->type; ++spec) {
+		if (!in_group && (spec->usage & CLI_OPT_USAGE_REQUIRED)) {
+			in_group = 1;
+			group++;
+		}
+
+		if (spec == target)
+			return in_group ? group : -1;
+
+		if (!spec_is_choice(spec))
+			in_group = 0;
+	}
+
+	return -1;
+}
+
+/* Record that the required group that `spec` is in, if any, was given. */
+GIT_INLINE(void) mark_given(
+	uint64_t *given,
+	const cli_opt_spec specs[],
+	const cli_opt_spec *spec)
+{
+	int group = required_group(specs, spec);
+
+	if (group >= 0 && group < REQUIRED_GROUPS_MAX)
+		*given |= ((uint64_t)1 << group);
+}
+
+/*
+ * The next argument to fill after the argument list `args_spec`: one
+ * that is required, and whose group is not in `given`.  Adds its group
+ * to `given`.
+ */
+static const cli_opt_spec *next_trailing_arg(
+	uint64_t *given,
+	const cli_opt_spec specs[],
+	const cli_opt_spec *args_spec)
+{
+	const cli_opt_spec *spec;
+	int group;
+
+	for (spec = args_spec + 1; spec->type; ++spec) {
+		if (spec->type != CLI_OPT_TYPE_ARG)
+			continue;
+
+		group = required_group(specs, spec);
+
+		if (group < 0 || group >= REQUIRED_GROUPS_MAX ||
+		    (*given & ((uint64_t)1 << group)))
+			continue;
+
+		*given |= ((uint64_t)1 << group);
+		return spec;
+	}
+
+	return NULL;
+}
+
+/* Whether `target` is after an argument list in `specs`. */
+GIT_INLINE(int) follows_args(const cli_opt_spec specs[], const cli_opt_spec *target)
+{
+	const cli_opt_spec *spec;
+
+	for (spec = specs; spec != target; ++spec) {
+		if (spec->type == CLI_OPT_TYPE_ARGS)
+			return 1;
+	}
+
+	return 0;
+}
+
+/*
+ * Whether `spec` is a "--" that separates an argument list from required
+ * arguments that follow it, so that giving it ends the list.
+ */
+GIT_INLINE(int) is_args_separator(
+	const cli_opt_spec specs[],
+	const cli_opt_spec *spec)
+{
+	uint64_t given = 0;
+
+	return spec->type == CLI_OPT_TYPE_LITERAL &&
+	       follows_args(specs, spec) &&
+	       next_trailing_arg(&given, specs, spec) != NULL;
+}
+
+/*
  * If we have a choice with switches and bare arguments, and we see
  * the switch, then we no longer expect the bare argument.
  */
 GIT_INLINE(void) consume_choices(const cli_opt_spec *spec, cli_opt_parser *parser)
 {
+	mark_given(&parser->given, parser->specs, spec);
+
 	/* back up to the beginning of the choices */
 	while (spec->type && (spec->usage & CLI_OPT_USAGE_CHOICE))
 		--spec;
@@ -157,10 +262,59 @@ GIT_INLINE(void) consume_choices(const cli_opt_spec *spec, cli_opt_parser *parse
 		return;
 
 	do {
-		if (spec->type == CLI_OPT_TYPE_ARG)
+		/* Those after an argument list are not found by index */
+		if (spec->type == CLI_OPT_TYPE_ARG &&
+		    !follows_args(parser->specs, spec))
 			parser->arg_idx++;
 		++spec;
 	} while(spec->type && (spec->usage & CLI_OPT_USAGE_CHOICE));
+}
+
+/*
+ * Keep the value given for a value option: set it or, for a repeatable
+ * option, add it to the values given so far.
+ */
+static cli_opt_status_t store_value(cli_opt *opt)
+{
+	const cli_opt_spec *spec = opt->spec;
+	char **values;
+	size_t i;
+
+	if (!spec->value)
+		return CLI_OPT_STATUS_OK;
+
+	if (!(spec->usage & CLI_OPT_USAGE_REPEATABLE)) {
+		*((char **)spec->value) = opt->value;
+		return CLI_OPT_STATUS_OK;
+	}
+
+	values = (char **)spec->value;
+
+	for (i = 0; values[i]; i++)
+		;
+
+	/* Keep the last entry for the NULL terminator */
+	if (i >= CLI_OPT_REPEATABLE_SIZE - 1)
+		return CLI_OPT_STATUS_TOO_MANY_VALUES;
+
+	/*
+	 * NULL ends the values: keep an optional value that is not given
+	 * as an empty string, the end of the option's own argument.
+	 */
+	values[i] = opt->value ? opt->value : opt->arg + strlen(opt->arg);
+	values[i + 1] = NULL;
+
+	return CLI_OPT_STATUS_OK;
+}
+
+/*
+ * Whether a value option takes the next argument as its value when it
+ * has none attached: an optional value must be attached.
+ */
+GIT_INLINE(int) takes_next_arg(const cli_opt_spec *spec)
+{
+	return spec->type == CLI_OPT_TYPE_VALUE &&
+	       !(spec->usage & CLI_OPT_USAGE_VALUE_OPTIONAL);
 }
 
 static cli_opt_status_t parse_long(cli_opt *opt, cli_opt_parser *parser)
@@ -181,8 +335,13 @@ static cli_opt_status_t parse_long(cli_opt *opt, cli_opt_parser *parser)
 	opt->spec = spec;
 
 	/* Future options parsed as literal */
-	if (spec->type == CLI_OPT_TYPE_LITERAL)
+	if (spec->type == CLI_OPT_TYPE_LITERAL) {
 		parser->in_literal = 1;
+
+		/* The argument list ended before it started; it's empty */
+		if (is_args_separator(parser->specs, spec))
+			parser->args_spec = spec;
+	}
 
 	/* --bool or --no-bool */
 	else if (spec->type == CLI_OPT_TYPE_BOOL && spec->value)
@@ -196,15 +355,12 @@ static cli_opt_status_t parse_long(cli_opt *opt, cli_opt_parser *parser)
 	else if (spec->type == CLI_OPT_TYPE_SWITCH && spec->value)
 		*((int *)spec->value) = spec->switch_value;
 
-	/* Parse values as "--foo=bar" or "--foo bar" */
+	/* Parse values as "--foo=bar" or (unless optional) "--foo bar" */
 	else if (spec->type == CLI_OPT_TYPE_VALUE) {
 		if (has_value)
 			opt->value = (char *)value;
-		else if ((parser->idx + 1) <= parser->args_len)
+		else if (takes_next_arg(spec) && parser->idx < parser->args_len)
 			opt->value = parser->args[parser->idx++];
-
-		if (spec->value)
-			*((char **)spec->value) = opt->value;
 	}
 
 	/* Required argument was not provided */
@@ -212,6 +368,8 @@ static cli_opt_status_t parse_long(cli_opt *opt, cli_opt_parser *parser)
 	    !opt->value &&
 	    !(spec->usage & CLI_OPT_USAGE_VALUE_OPTIONAL))
 		opt->status = CLI_OPT_STATUS_MISSING_VALUE;
+	else if (spec->type == CLI_OPT_TYPE_VALUE)
+		opt->status = store_value(opt);
 	else
 		opt->status = CLI_OPT_STATUS_OK;
 
@@ -246,15 +404,12 @@ static cli_opt_status_t parse_short(cli_opt *opt, cli_opt_parser *parser)
 	else if (spec->type == CLI_OPT_TYPE_SWITCH && spec->value)
 		*((int *)spec->value) = spec->switch_value;
 
-	/* Parse values as "-ifoo" or "-i foo" */
+	/* Parse values as "-ifoo" or (unless optional) "-i foo" */
 	else if (spec->type == CLI_OPT_TYPE_VALUE) {
 		if (value)
 			opt->value = (char *)value;
-		else if ((parser->idx + 1) <= parser->args_len)
+		else if (takes_next_arg(spec) && parser->idx < parser->args_len)
 			opt->value = parser->args[parser->idx++];
-
-		if (spec->value)
-			*((char **)spec->value) = opt->value;
 	}
 
 	/*
@@ -274,6 +429,8 @@ static cli_opt_status_t parse_short(cli_opt *opt, cli_opt_parser *parser)
 	    !opt->value &&
 	    !(spec->usage & CLI_OPT_USAGE_VALUE_OPTIONAL))
 		opt->status = CLI_OPT_STATUS_MISSING_VALUE;
+	else if (spec->type == CLI_OPT_TYPE_VALUE)
+		opt->status = store_value(opt);
 	else
 		opt->status = CLI_OPT_STATUS_OK;
 
@@ -283,9 +440,73 @@ done:
 	return opt->status;
 }
 
+/*
+ * We have reached an argument list.  It takes the remainder of the given
+ * arguments, which need not be examined, except for those needed by the
+ * required arguments that follow it.  If a "--" separates the list from
+ * those arguments, and it was given, then the list ends there.  Returns
+ * the length of the list, which is 0 when there are only enough for the
+ * required arguments.
+ */
+static size_t start_args(cli_opt_parser *parser, const cli_opt_spec *args_spec)
+{
+	const cli_opt_spec *spec;
+	size_t remaining = parser->args_len - parser->idx, trailing = 0, i;
+	uint64_t given;
+
+	parser->args_spec = args_spec;
+	parser->in_literal = 1;
+
+	/* A choice between the list and an argument is made: it's the list */
+	mark_given(&parser->given, parser->specs, args_spec);
+
+	for (spec = args_spec + 1; spec->type; ++spec) {
+		if (is_args_separator(parser->specs, spec))
+			break;
+	}
+
+	for (i = 0; spec->type && i < remaining; i++) {
+		if (strcmp(parser->args[parser->idx + i], "--") == 0) {
+			parser->separator = spec;
+			remaining = i;
+		}
+	}
+
+	given = parser->given;
+
+	/* Arguments after the separator are not taken from before it */
+	while ((spec = next_trailing_arg(&given, parser->specs, args_spec)) &&
+	       (!parser->separator || spec < parser->separator))
+		trailing++;
+
+	parser->in_args = (remaining > trailing) ? remaining - trailing : 0;
+	return parser->in_args;
+}
+
 static cli_opt_status_t parse_arg(cli_opt *opt, cli_opt_parser *parser)
 {
-	const cli_opt_spec *spec = spec_for_arg(parser);
+	const cli_opt_spec *spec = NULL;
+
+	/* The "--" that ends an argument list; fill what follows it */
+	if (parser->separator &&
+	    strcmp(parser->args[parser->idx], "--") == 0) {
+		opt->spec = parser->separator;
+		opt->arg = parser->args[parser->idx++];
+		opt->status = CLI_OPT_STATUS_OK;
+
+		parser->args_spec = parser->separator;
+		parser->separator = NULL;
+
+		return opt->status;
+	}
+
+	if (!parser->args_spec)
+		spec = spec_for_arg(parser);
+
+	/* After the argument list, or if it's empty, fill what follows it */
+	if (parser->args_spec ||
+	    (spec && spec->type == CLI_OPT_TYPE_ARGS && !start_args(parser, spec)))
+		spec = next_trailing_arg(&parser->given, parser->specs, parser->args_spec);
 
 	opt->spec = spec;
 	opt->arg = parser->args[parser->idx];
@@ -297,12 +518,7 @@ static cli_opt_status_t parse_arg(cli_opt *opt, cli_opt_parser *parser)
 		if (spec->value)
 			*((char ***)spec->value) = &parser->args[parser->idx];
 
-		/*
-		 * We have started a list of arguments; the remainder of
-		 * given arguments need not be examined.
-		 */
-		parser->in_args = (parser->args_len - parser->idx);
-		parser->idx = parser->args_len;
+		parser->idx += parser->in_args;
 		opt->args_len = parser->in_args;
 		opt->status = CLI_OPT_STATUS_OK;
 	} else {
@@ -372,7 +588,7 @@ GIT_INLINE(const cli_opt_spec *) spec_for_sort(
 		*needs_value = !has_value;
 	}
 
-	else if (strncmp(arg, "-", 1) == 0) {
+	else if (strncmp(arg, "-", 1) == 0 && arg[1] != '\0') {
 		spec = spec_for_short(&value, parser, &arg[1]);
 
 		/*
@@ -417,9 +633,10 @@ static int sort_gnu_style(cli_opt_parser *parser)
 		/*
 		 * If the argument is a value type and doesn't already
 		 * have a value (eg "--foo=bar" or "-fbar") then we need
-		 * to copy the next argument as its value.
+		 * to copy the next argument as its value, unless the
+		 * value is optional: then it must be attached.
 		 */
-		if (spec->type == CLI_OPT_TYPE_VALUE && needs_value) {
+		if (takes_next_arg(spec) && needs_value) {
 			/*
 			 * A required value is not provided; set parser
 			 * index to this value so that we fail on it.
@@ -475,9 +692,13 @@ cli_opt_status_t cli_opt_parser_next(cli_opt *opt, cli_opt_parser *parser)
 	    !parser->in_literal)
 		return parse_long(opt, parser);
 
-	/* Handle options in short form, those beginning with "-" */
+	/*
+	 * Handle options in short form, those beginning with "-"; a "-"
+	 * alone is an argument (often meaning stdin), not an option.
+	 */
 	else if (parser->in_short ||
 	         (strncmp(parser->args[parser->idx], "-", 1) == 0 &&
+		  parser->args[parser->idx][1] != '\0' &&
 		  !parser->in_literal))
 		return parse_short(opt, parser);
 
@@ -486,32 +707,40 @@ cli_opt_status_t cli_opt_parser_next(cli_opt *opt, cli_opt_parser *parser)
 	 * remaining items on the command line are arguments.  In GNU
 	 * mode, there may be long or short options after this.  Sort any
 	 * options up to this position then re-parse the current position.
+	 * After a "--" there are only arguments, so keep their order.
 	 */
-	if (parser->needs_sort && sort_gnu_style(parser))
+	if (parser->needs_sort && !parser->in_literal && sort_gnu_style(parser))
 		return cli_opt_parser_next(opt, parser);
 
 	return parse_arg(opt, parser);
 }
 
-GIT_INLINE(int) spec_included(const cli_opt_spec **specs, const cli_opt_spec *spec)
+static size_t required_groups(const cli_opt_spec specs[])
 {
-	const cli_opt_spec **i;
+	const cli_opt_spec *spec;
+	size_t groups = 0;
+	int in_group = 0;
 
-	for (i = specs; *i; ++i) {
-		if (spec == *i)
-			return 1;
+	for (spec = specs; spec->type; ++spec) {
+		if (!in_group && (spec->usage & CLI_OPT_USAGE_REQUIRED)) {
+			in_group = 1;
+			groups++;
+		}
+
+		if (!spec_is_choice(spec))
+			in_group = 0;
 	}
 
-	return 0;
+	return groups;
 }
 
 static cli_opt_status_t validate_required(
 	cli_opt *opt,
 	const cli_opt_spec specs[],
-	const cli_opt_spec **given_specs)
+	uint64_t given)
 {
 	const cli_opt_spec *spec, *required;
-	int given;
+	size_t group = 0;
 
 	/*
 	 * Iterate over the possible specs to identify requirements and
@@ -519,31 +748,25 @@ static cli_opt_status_t validate_required(
 	 * Note that we can have required *choices*, where one in a
 	 * list of choices must be specified.
 	 */
-	for (spec = specs, required = NULL, given = 0; spec->type; ++spec) {
-		if (!required && (spec->usage & CLI_OPT_USAGE_REQUIRED)) {
+	for (spec = specs, required = NULL; spec->type; ++spec) {
+		if (!required && (spec->usage & CLI_OPT_USAGE_REQUIRED))
 			required = spec;
-			given = 0;
-		} else if (!required) {
+		else if (!required)
 			continue;
-		}
-
-		if (!given)
-			given = spec_included(given_specs, spec);
 
 		/*
-		 * Validate the requirement unless we're in a required
-		 * choice.  In that case, keep the required state and
-		 * validate at the end of the choice list.
+		 * Validate the requirement at the end of its group: a
+		 * required choice continues to the end of the choice list.
 		 */
 		if (!spec_is_choice(spec)) {
-			if (!given) {
+			if (!(given & ((uint64_t)1 << group))) {
 				opt->spec = required;
 				opt->status = CLI_OPT_STATUS_MISSING_ARGUMENT;
 				break;
 			}
 
 			required = NULL;
-			given = 0;
+			group++;
 		}
 	}
 
@@ -558,12 +781,18 @@ cli_opt_status_t cli_opt_parse(
 	unsigned int flags)
 {
 	cli_opt_parser parser;
-	const cli_opt_spec **given_specs;
-	size_t given_idx = 0;
+	uint64_t given = 0;
 
 	cli_opt_parser_init(&parser, specs, args, args_len, flags);
 
-	given_specs = alloca(sizeof(const cli_opt_spec *) * (args_len + 1));
+	/*
+	 * Fail on too many required groups whatever the arguments are,
+	 * so that it is found the first time that the command is run.
+	 */
+	if (required_groups(specs) > REQUIRED_GROUPS_MAX) {
+		memset(opt, 0, sizeof(cli_opt));
+		return (opt->status = CLI_OPT_STATUS_TOO_MANY_REQUIRED);
+	}
 
 	while (cli_opt_parser_next(opt, &parser)) {
 		if (opt->status != CLI_OPT_STATUS_OK &&
@@ -573,12 +802,10 @@ cli_opt_status_t cli_opt_parse(
 		if ((opt->spec->usage & CLI_OPT_USAGE_STOP_PARSING))
 			return (opt->status = CLI_OPT_STATUS_DONE);
 
-		given_specs[given_idx++] = opt->spec;
+		mark_given(&given, specs, opt->spec);
 	}
 
-	given_specs[given_idx] = NULL;
-
-	return validate_required(opt, specs, given_specs);
+	return validate_required(opt, specs, given);
 }
 
 int cli_opt_foreach(
@@ -686,6 +913,15 @@ int cli_opt_status_fprint(
 				break;
 		}
 
+		break;
+	case CLI_OPT_STATUS_TOO_MANY_VALUES:
+		if ((error = fprintf(file, "argument '")) < 0 ||
+		    (error = spec_name_fprint(file, opt->spec)) < 0 ||
+		    (error = fprintf(file, "' was given too many times.\n")) < 0)
+			break;
+		break;
+	case CLI_OPT_STATUS_TOO_MANY_REQUIRED:
+		error = fprintf(file, "too many required arguments (more than 64).\n");
 		break;
 	default:
 		error = fprintf(file, "unknown status: %d\n", opt->status);

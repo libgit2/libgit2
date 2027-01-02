@@ -175,6 +175,40 @@ GIT_INLINE(bool) should_skip_binary(git_patch_generated *patch, git_diff_file *f
 	return (file->flags & GIT_DIFF_FLAG_BINARY) != 0;
 }
 
+static bool skipped_id(const git_diff_file_content *content)
+{
+	return (content->opts_flags & GIT_DIFF_SKIP_ID_CALCULATION) != 0 &&
+		(content->flags & GIT_DIFF_FLAG__NO_DATA) == 0 &&
+		(content->file->flags & GIT_DIFF_FLAG_VALID_ID) == 0;
+}
+
+/* Binary and large files may not have had their contents loaded. */
+static bool has_contents(const git_diff_file_content *content)
+{
+	return content->map.len > 0 || content->file->size == 0;
+}
+
+/* Compare the object IDs, or the contents when an ID was not calculated. */
+static bool patch_generated_contents_equal(git_patch_generated *patch)
+{
+	const git_diff_file_content *old_content = &patch->ofile;
+	const git_diff_file_content *new_content = &patch->nfile;
+
+	if (!skipped_id(old_content) && !skipped_id(new_content))
+		return git_oid_equal(&old_content->file->id, &new_content->file->id);
+
+	/* An empty file is not the same as a missing one. */
+	if (((old_content->flags ^ new_content->flags) & GIT_DIFF_FLAG__NO_DATA) != 0)
+		return false;
+
+	if (!has_contents(old_content) || !has_contents(new_content))
+		return false;
+
+	return old_content->map.len == new_content->map.len &&
+		memcmp(old_content->map.data, new_content->map.data,
+			old_content->map.len) == 0;
+}
+
 static bool patch_generated_diffable(git_patch_generated *patch)
 {
 	size_t olen, nlen;
@@ -199,9 +233,8 @@ static bool patch_generated_diffable(git_patch_generated *patch)
 	if (!olen && !nlen)
 		return false;
 
-	/* otherwise, check the file sizes and the oid */
-	return (olen != nlen ||
-		!git_oid_equal(&patch->ofile.file->id, &patch->nfile.file->id));
+	/* otherwise, check the file sizes and the contents */
+	return (olen != nlen || !patch_generated_contents_equal(patch));
 }
 
 static int patch_generated_load(git_patch_generated *patch, git_patch_generated_output *output)
@@ -434,7 +467,7 @@ static int diff_single_generate(patch_generated_with_delta *pd, git_xdiff_output
 		(has_old ? GIT_DELTA_MODIFIED : GIT_DELTA_ADDED) :
 		(has_old ? GIT_DELTA_DELETED : GIT_DELTA_UNTRACKED);
 
-	if (git_oid_equal(&patch->nfile.file->id, &patch->ofile.file->id))
+	if (patch_generated_contents_equal(patch))
 		pd->delta.status = GIT_DELTA_UNMODIFIED;
 
 	patch->base.delta = &pd->delta;

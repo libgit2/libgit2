@@ -35,32 +35,28 @@ typedef enum {
 
 	/**
 	 * Track lines that have moved within a file (like `git blame -M`).
-	 *
-	 * This is not yet implemented and reserved for future use.
 	 */
 	GIT_BLAME_TRACK_COPIES_SAME_FILE = (1<<0),
 
 	/**
 	 * Track lines that have moved across files in the same commit
-	 * (like `git blame -C`).
-	 *
-	 * This is not yet implemented and reserved for future use.
+	 * (like `git blame -C`): lines copied from files that the commit
+	 * modified or deleted.  Implies SAME_FILE.
 	 */
 	GIT_BLAME_TRACK_COPIES_SAME_COMMIT_MOVES = (1<<1),
 
 	/**
 	 * Track lines that have been copied from another file that exists
-	 * in the same commit (like `git blame -CC`).  Implies SAME_FILE.
-	 *
-	 * This is not yet implemented and reserved for future use.
+	 * in the same commit (like `git blame -CC`): as SAME_COMMIT_MOVES,
+	 * and in the commit that created the file, lines copied from any
+	 * file.  Implies SAME_COMMIT_MOVES.
 	 */
 	GIT_BLAME_TRACK_COPIES_SAME_COMMIT_COPIES = (1<<2),
 
 	/**
 	 * Track lines that have been copied from another file that exists in
-	 * *any* commit (like `git blame -CCC`).  Implies SAME_COMMIT_COPIES.
-	 *
-	 * This is not yet implemented and reserved for future use.
+	 * *any* commit (like `git blame -CCC`): lines copied from any file,
+	 * in every commit.  Implies SAME_COMMIT_COPIES.
 	 */
 	GIT_BLAME_TRACK_COPIES_ANY_COMMIT_COPIES = (1<<3),
 
@@ -79,8 +75,40 @@ typedef enum {
 	GIT_BLAME_USE_MAILMAP = (1<<5),
 
 	/** Ignore whitespace differences */
-	GIT_BLAME_IGNORE_WHITESPACE = (1<<6)
+	GIT_BLAME_IGNORE_WHITESPACE = (1<<6),
+
+	/**
+	 * Do not treat root commits as boundaries (like `git blame --root`).
+	 * A root commit is still a boundary if it is `oldest_commit` or one
+	 * of its ancestors.
+	 */
+	GIT_BLAME_ROOT_NOT_BOUNDARY = (1<<7),
+
+	/**
+	 * Do not filter the contents given to `git_blame_file_from_buffer` or
+	 * `git_blame_file_from_disk`. By default, they are filtered as if the
+	 * file were being added to the repository, converting line endings for
+	 * example. A blame made by `git_blame_update_from_buffer` uses the
+	 * setting of its `base`.
+	 */
+	GIT_BLAME_DISABLE_FILTERS = (1<<8),
+
+	/**
+	 * Do not convert the signatures and summaries of commits to UTF-8;
+	 * leave them as they are in the commit. With `GIT_BLAME_USE_MAILMAP`,
+	 * names that are not in UTF-8 may not match the mailmap.
+	 */
+	GIT_BLAME_RAW_TEXT = (1<<9)
 } git_blame_flag_t;
+
+/** A range of lines in a file. */
+typedef struct {
+	/** The first line in the range (line numbers start with 1). */
+	size_t start;
+
+	/** The last line in the range, or 0 for the last line of the file. */
+	size_t end;
+} git_blame_line_range;
 
 /**
  * Blame options structure
@@ -100,23 +128,29 @@ typedef struct git_blame_options {
 
 	/**
 	 * The lower bound on the number of alphanumeric characters that
-	 * must be detected as moving/copying within a file for it to
-	 * associate those lines with the parent commit. The default value
-	 * is 20.
+	 * must be detected as moving within a file for it to associate
+	 * those lines with the parent commit, as `git blame -M<num>`.  The
+	 * default (0) is git's: 20.  Lines copied from other files have
+	 * their own bound, `min_copy_characters`.
 	 *
 	 * This value only takes effect if any of the `GIT_BLAME_TRACK_COPIES_*`
 	 * flags are specified.
 	 */
 	uint16_t min_match_characters;
 
-	/** The id of the newest commit to consider. The default is HEAD. */
-	git_oid newest_commit;
-
 	/**
-	 * The id of the oldest commit to consider.
-	 * The default is the first commit encountered with a NULL parent.
+	 * The id of the oldest commit to consider; this commit and its
+	 * ancestors are boundaries, where the search stops. The default
+	 * is to search back to the root. This can be a tag of a commit.
 	 */
 	git_oid oldest_commit;
+
+	/**
+	 * The id of the newest commit to consider. The default is HEAD; in
+	 * that case, `git_blame_file` also blames the uncommitted changes in
+	 * the working directory. This can be a tag of a commit.
+	 */
+	git_oid newest_commit;
 
 	/**
 	 * The first line in the file to blame.
@@ -129,6 +163,49 @@ typedef struct git_blame_options {
 	 * The default is the last line of the file.
 	 */
 	size_t max_line;
+
+	/**
+	 * The lower bound on the number of alphanumeric characters that
+	 * must be detected as copied from another file for it to associate
+	 * those lines with that file, as `git blame -C<num>`.  The default
+	 * (0) is git's: 40.
+	 *
+	 * This value only takes effect if one of the
+	 * `GIT_BLAME_TRACK_COPIES_SAME_COMMIT_*` or
+	 * `GIT_BLAME_TRACK_COPIES_ANY_COMMIT_COPIES` flags is specified.
+	 */
+	uint16_t min_copy_characters;
+
+	/**
+	 * The name of the file that the contents given to
+	 * `git_blame_file_from_buffer` were read from, or "standard input".
+	 * If this is set, uncommitted lines are described like
+	 * `git blame --contents` describes them: as from an external file,
+	 * with this name in their summary. The default (NULL) describes
+	 * them as not committed yet.
+	 */
+	const char *contents_source;
+
+	/**
+	 * The ranges of lines in the file to blame, in any order; they may
+	 * overlap. It is an error for a range to start after the end of the
+	 * file, or to use this with `min_line` or `max_line`. The default is
+	 * to blame the whole file.
+	 */
+	const git_blame_line_range *ranges;
+
+	/** The number of `ranges`. */
+	size_t ranges_len;
+
+	/**
+	 * The ids of the oldest commits to consider, when there are several;
+	 * each is like `oldest_commit`. It is an error to use this with
+	 * `oldest_commit`.
+	 */
+	const git_oid *oldest_commits;
+
+	/** The number of `oldest_commits`. */
+	size_t oldest_commits_len;
 } git_blame_options;
 
 /** Current version for the `git_blame_options` structure */
@@ -152,7 +229,27 @@ GIT_EXTERN(int) git_blame_options_init(
 	unsigned int version);
 
 /**
+ * Whether a blame hunk was found in a commit.
+ */
+typedef enum {
+	/** The hunk was blamed on the commit in `final_commit_id`. */
+	GIT_BLAME_HUNK_COMMITTED = 0,
+
+	/** The hunk is a change in the buffer that is not committed. */
+	GIT_BLAME_HUNK_UNCOMMITTED = 1,
+
+	/** The hunk was outside the range of lines that was blamed. */
+	GIT_BLAME_HUNK_UNBLAMED = 2
+} git_blame_hunk_status_t;
+
+/**
  * Structure that represents a blame hunk.
+ *
+ * The signatures and the summary are converted to UTF-8 from the encoding
+ * that the commit names. If a commit's text cannot be converted, because
+ * its encoding is unknown, it is not valid, or libgit2 was built without
+ * internationalization support, then it is left as it is in the commit.
+ * Nothing is converted if `GIT_BLAME_RAW_TEXT` is set.
  */
 typedef struct git_blame_hunk {
 	/**
@@ -161,7 +258,8 @@ typedef struct git_blame_hunk {
 	size_t lines_in_hunk;
 
 	/**
-	 * The OID of the commit where this line was last changed.
+	 * The OID of the commit where this line was last changed. This is
+	 * zero unless `status` is `GIT_BLAME_HUNK_COMMITTED`.
 	 */
 	git_oid final_commit_id;
 
@@ -185,9 +283,10 @@ typedef struct git_blame_hunk {
 	git_signature *final_committer;
 
 	/**
-	 * The OID of the commit where this hunk was found.
-	 * This will usually be the same as `final_commit_id`, except when
-	 * `GIT_BLAME_TRACK_COPIES_ANY_COMMIT_COPIES` has been specified.
+	 * The OID of the commit where this hunk was found.  This is always
+	 * the same as `final_commit_id`: lines moved or copied from another
+	 * file are blamed on the commit that last changed them there, and
+	 * `orig_path` names that file.
 	 */
 	git_oid orig_commit_id;
 
@@ -216,20 +315,39 @@ typedef struct git_blame_hunk {
 	 */
 	git_signature *orig_committer;
 
-	/*
-	 * The summary of the commit.
+	/**
+	 * The first line of the commit message that is not blank, or the
+	 * commit's id in parentheses if there is none.
 	 */
 	const char *summary;
 
 	/**
-	 * The 1 iff the hunk has been tracked to a boundary commit (the root,
-	 * or the commit specified in git_blame_options.oldest_commit)
+	 * 1 iff the hunk has been tracked to a boundary commit: a root (unless
+	 * `GIT_BLAME_ROOT_NOT_BOUNDARY` is set), or
+	 * `git_blame_options.oldest_commit` or one of its ancestors.
 	 */
 	char boundary;
+
+	/** Whether the hunk was found in a commit. */
+	git_blame_hunk_status_t status;
+
+	/**
+	 * The parent of `orig_commit_id` that has the previous version of the
+	 * file; for uncommitted lines, this is the commit that the blame
+	 * started from. Zero if there is none.
+	 */
+	git_oid previous_commit_id;
+
+	/**
+	 * The path of the file in `previous_commit_id`, or NULL if there is
+	 * no previous commit.
+	 */
+	const char *previous_path;
 } git_blame_hunk;
 
 /**
- * Structure that represents a line in a blamed file.
+ * Structure that represents a line in a blamed file. The length does not
+ * include the newline.
  */
 typedef struct git_blame_line {
 	const char *ptr;
@@ -325,6 +443,14 @@ GIT_EXTERN(const git_blame_hunk *) git_blame_get_hunk_byline(
 /**
  * Get the blame for a single file in the repository.
  *
+ * If there is no `newest_commit` in the options, this blames the file in
+ * the working directory, which must exist. Lines that have changed since
+ * HEAD have the status `GIT_BLAME_HUNK_UNCOMMITTED`. In a bare repository,
+ * this blames the file in HEAD.
+ *
+ * When `core.symlinks` is false, a regular file that is a symlink in the
+ * index is blamed as that symlink. Core git blames it as a new file.
+ *
  * @param[out] out pointer that will receive the blame object
  * @param repo repository whose history is to be walked
  * @param path path to file to consider
@@ -340,12 +466,22 @@ GIT_EXTERN(int) git_blame_file(
 /**
  * Get the blame for a single file in the repository, using the specified
  * buffer contents as the uncommitted changes of the file (the working
- * directory contents).
+ * directory contents). The contents are filtered as if the file were being
+ * added to the repository, unless `GIT_BLAME_DISABLE_FILTERS` is set.
+ *
+ * Lines that are not in the newest commit have the status
+ * `GIT_BLAME_HUNK_UNCOMMITTED`; their signatures and summary are
+ * placeholders that describe an uncommitted change.
+ *
+ * The file must be in the newest commit or in the index, which is used to
+ * find uncommitted renames and copies. During a merge, lines can also come
+ * from the commits that are being merged.
  *
  * @param[out] out pointer that will receive the blame object
  * @param repo repository whose history is to be walked
  * @param path path to file to consider
- * @param contents the uncommitted changes
+ * @param contents the uncommitted changes, or NULL to blame the file in
+ *                 the newest commit
  * @param contents_len the length of the changes buffer
  * @param options options for the blame operation or NULL
  * @return 0 on success, or an error code
@@ -359,23 +495,58 @@ GIT_EXTERN(int) git_blame_file_from_buffer(
 	git_blame_options *options);
 
 /**
- * Get blame data for a file that has been modified in memory. The `blame`
- * parameter is a pre-calculated blame for the in-odb history of the file.
- * This means that once a file blame is completed (which can be expensive),
- * updating the buffer blame is very fast.
+ * Get the blame for a single file in the repository, using the contents of
+ * a file on disk as the uncommitted changes of the file. The file on disk
+ * can be anywhere; it does not need to be in the working directory.
  *
- * Lines that differ between the buffer and the committed version are
- * marked as having a zero OID for their final_commit_id.
+ * The contents are filtered and described in the same way as in
+ * `git_blame_file_from_buffer`. If there is no `contents_source` in the
+ * options, then it is `disk_path`.
+ *
+ * @see git_blame_file_from_buffer
+ *
+ * @param[out] out pointer that will receive the blame object
+ * @param repo repository whose history is to be walked
+ * @param path path to file to consider, in the repository
+ * @param disk_path path on disk of the file to read the contents from; a
+ *                  relative path is from the current directory
+ * @param options options for the blame operation or NULL
+ * @return 0 on success, or an error code
+ */
+GIT_EXTERN(int) git_blame_file_from_disk(
+	git_blame **out,
+	git_repository *repo,
+	const char *path,
+	const char *disk_path,
+	git_blame_options *options);
+
+/**
+ * Get blame data for a file that has been modified in memory, using an
+ * existing blame of the file instead of walking its history again.
+ *
+ * This creates a new blame; `base` is not modified, and may be freed
+ * before the new blame is.
+ *
+ * The buffer is filtered, and lines that differ from `base` are described,
+ * in the same way as in `git_blame_file_from_buffer`.
+ *
+ * If `base` looked for moved or copied lines, then the buffer is blamed
+ * again, since they can only be found by walking the history.
+ *
+ * If `base` was limited to some lines, then the new blame has the lines
+ * with the same numbers, and may include unchanged lines that `base` did
+ * not blame. These have the status
+ * `GIT_BLAME_HUNK_UNBLAMED`, and their signatures and summary are NULL.
  *
  * @param[out] out pointer that will receive the resulting blame data
- * @param base cached blame from the history of the file (usually the output
- *                  from git_blame_file)
+ * @param base existing blame of the file (usually the output from
+ *             git_blame_file); set its `newest_commit` to compare the
+ *             buffer to a commit instead of the working directory
  * @param buffer the (possibly) modified contents of the file
  * @param buffer_len number of valid bytes in the buffer
- * @return 0 on success, or an error code. (use git_error_last for information
- *         about the error)
+ * @return 0 on success, or an error code
  */
-GIT_EXTERN(int) git_blame_buffer(
+GIT_EXTERN(int) git_blame_update_from_buffer(
 	git_blame **out,
 	git_blame *base,
 	const char *buffer,

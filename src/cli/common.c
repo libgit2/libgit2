@@ -136,6 +136,27 @@ int cli_resolve_path(git_str *out, git_repository *repo, const char *given_path)
 	git_str path = GIT_STR_INIT;
 	int error = 0;
 
+	if (!git_repository_workdir(repo)) {
+		if (git_fs_path_is_absolute(given_path))
+			return cli_error("path '%s' is outside the repository: there is no working directory",
+				given_path);
+
+		if (git_str_puts(&path, given_path) < 0 ||
+		    git_fs_path_resolve_relative(&path, 0) < 0) {
+			error = cli_error_git();
+			goto done;
+		}
+
+		if (!strcmp(path.ptr, "..") || !git__prefixcmp(path.ptr, "../")) {
+			error = cli_error("path '%s' is outside the repository",
+				given_path);
+			goto done;
+		}
+
+		git_str_swap(out, &path);
+		goto done;
+	}
+
 	if (!git_fs_path_is_absolute(given_path)) {
 		char cwd[GIT_PATH_MAX];
 

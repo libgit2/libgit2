@@ -32,4 +32,14 @@ typedef struct {
 
 void git_xdiff_init(git_xdiff_output *xo, const git_diff_options *opts);
 
+/* Hash each line.  Lines that are equal, given the whitespace options, have
+ * equal hashes.
+ */
+void git_xdiff_hash_lines(
+	uint64_t *hashes,
+	size_t line_count,
+	const char *contents,
+	size_t contents_len,
+	const git_diff_options *opts);
+
 #endif

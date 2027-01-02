@@ -60,4 +60,33 @@ extern int cli_resolve_path(
 	git_repository *repo,
 	const char *given_path);
 
+GIT_INLINE(git_oid_t) cli_oid_type(const git_oid *oid)
+{
+	return oid->type;
+}
+
+GIT_INLINE(size_t) cli_oid_size(git_oid_t type)
+{
+	switch (type) {
+	case GIT_OID_SHA1:
+		return GIT_OID_SHA1_SIZE;
+	case GIT_OID_SHA256:
+		return GIT_OID_SHA256_SIZE;
+	}
+
+	return 0;
+}
+
+GIT_INLINE(size_t) cli_oid_hexsize(git_oid_t type)
+{
+	switch (type) {
+	case GIT_OID_SHA1:
+		return GIT_OID_SHA1_HEXSIZE;
+	case GIT_OID_SHA256:
+		return GIT_OID_SHA256_HEXSIZE;
+	}
+
+	return 0;
+}
+
 #endif /* CLI_common_h__ */

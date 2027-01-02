@@ -111,7 +111,8 @@ GIT_EXTERN(const git_oid *) git_object_id(const git_object *obj);
 /**
  * Get a short abbreviated OID string for the object
  *
- * This starts at the "core.abbrev" length (default 7 characters) and
+ * This starts at the "core.abbrev" length (by default, at least 7
+ * characters, and more in repositories with many packed objects) and
  * iteratively extends to a longer string if that length is ambiguous.
  * The result will be unambiguous (at least until new objects are added to
  * the repository).

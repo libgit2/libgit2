@@ -106,7 +106,7 @@ void test_repo_config__read_with_no_configs_at_all(void)
 	git_repository__configmap_lookup_cache_clear(repo);
 	val = -1;
 	cl_git_pass(git_repository__configmap_lookup(&val, repo, GIT_CONFIGMAP_ABBREV));
-	cl_assert_equal_i(GIT_ABBREV_DEFAULT, val);
+	cl_assert_equal_i(GIT_ABBREV_AUTO, val);
 	git_repository_free(repo);
 
 	/* with no local config, just system */
@@ -202,7 +202,7 @@ void test_repo_config__read_with_no_configs_at_all(void)
 	git_repository__configmap_lookup_cache_clear(repo);
 	val = -1;
 	cl_git_pass(git_repository__configmap_lookup(&val, repo, GIT_CONFIGMAP_ABBREV));
-	cl_assert_equal_i(7, val);
+	cl_assert_equal_i(GIT_ABBREV_AUTO, val);
 	git_repository_free(repo);
 
 	cl_assert(!git_fs_path_exists("empty_standard_repo/.git/config"));

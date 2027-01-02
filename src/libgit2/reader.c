@@ -80,6 +80,7 @@ typedef struct {
 	git_reader reader;
 	git_repository *repo;
 	git_index *index;
+	uint32_t filter_flags;
 } workdir_reader;
 
 /*
@@ -200,7 +201,7 @@ static int workdir_reader_read(
 		 */
 		if ((error = git_filter_list_load(&filters, reader->repo,
 				NULL, filename, GIT_FILTER_TO_ODB,
-				GIT_FILTER_DEFAULT)) < 0)
+				reader->filter_flags)) < 0)
 			goto done;
 
 		if ((error = git_filter_list__apply_to_file(out,
@@ -243,7 +244,8 @@ done:
 int git_reader_for_workdir(
 	git_reader **out,
 	git_repository *repo,
-	bool validate_index)
+	bool validate_index,
+	uint32_t filter_flags)
 {
 	workdir_reader *reader;
 	int error;
@@ -256,6 +258,7 @@ int git_reader_for_workdir(
 
 	reader->reader.read = workdir_reader_read;
 	reader->repo = repo;
+	reader->filter_flags = filter_flags;
 
 	if (validate_index &&
 	    (error = git_repository_index__weakptr(&reader->index, repo)) < 0) {

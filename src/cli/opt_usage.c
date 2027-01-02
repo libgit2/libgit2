@@ -10,6 +10,8 @@
 
 #define is_switch_or_value(spec) \
 	((spec)->type == CLI_OPT_TYPE_SWITCH || \
+	 (spec)->type == CLI_OPT_TYPE_BOOL || \
+	 (spec)->type == CLI_OPT_TYPE_ACCUMULATOR || \
 	 (spec)->type == CLI_OPT_TYPE_VALUE)
 
 static int print_spec_args(git_str *out, const cli_opt_spec *spec)
@@ -35,7 +37,7 @@ GIT_INLINE(int) print_spec_alias(git_str *out, const cli_opt_spec *spec)
 	    !(spec->usage & CLI_OPT_USAGE_VALUE_OPTIONAL))
 		return git_str_printf(out, "-%c <%s>", spec->alias, spec->value_name);
 	else if (spec->type == CLI_OPT_TYPE_VALUE)
-		return git_str_printf(out, "-%c [<%s>]", spec->alias, spec->value_name);
+		return git_str_printf(out, "-%c[<%s>]", spec->alias, spec->value_name);
 	else
 		return git_str_printf(out, "-%c", spec->alias);
 }

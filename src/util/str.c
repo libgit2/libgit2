@@ -975,10 +975,7 @@ int git_str_quote(git_str *buf)
 	int error = 0;
 
 	/* walk to the first char that needs quoting */
-	if (buf->size && buf->ptr[0] == '!')
-		quote = true;
-
-	for (i = 0; !quote && i < buf->size; i++) {
+	for (i = 0; i < buf->size; i++) {
 		if (buf->ptr[i] == '"' || buf->ptr[i] == '\\' ||
 			buf->ptr[i] < ' ' || buf->ptr[i] > '~') {
 			quote = true;

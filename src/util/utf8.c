@@ -148,3 +148,81 @@ size_t git_utf8_valid_buf_length(const char *_str, size_t str_len)
 
 	return offset;
 }
+
+typedef struct {
+	uint32_t first;
+	uint32_t last;
+} codepoint_range;
+
+/* Combining marks and format characters, which take no columns. */
+static const codepoint_range zero_width[] = {
+	{ 0x0300, 0x036f }, { 0x0483, 0x0489 }, { 0x0591, 0x05bd },
+	{ 0x05bf, 0x05bf }, { 0x05c1, 0x05c2 }, { 0x05c4, 0x05c5 },
+	{ 0x05c7, 0x05c7 }, { 0x0610, 0x061a }, { 0x064b, 0x065f },
+	{ 0x0670, 0x0670 }, { 0x06d6, 0x06dc }, { 0x06df, 0x06e4 },
+	{ 0x06e7, 0x06e8 }, { 0x06ea, 0x06ed }, { 0x0900, 0x0902 },
+	{ 0x093a, 0x093a }, { 0x093c, 0x093c }, { 0x0941, 0x0948 },
+	{ 0x094d, 0x094d }, { 0x0951, 0x0957 }, { 0x0e31, 0x0e31 },
+	{ 0x0e34, 0x0e3a }, { 0x0e47, 0x0e4e }, { 0x1160, 0x11ff },
+	{ 0x1ab0, 0x1aff }, { 0x1dc0, 0x1dff }, { 0x200b, 0x200f },
+	{ 0x202a, 0x202e }, { 0x2060, 0x2064 }, { 0x20d0, 0x20ff },
+	{ 0x302a, 0x302d }, { 0x3099, 0x309a }, { 0xfe00, 0xfe0f },
+	{ 0xfe20, 0xfe2f }, { 0xfeff, 0xfeff }, { 0xe0100, 0xe01ef },
+};
+
+/* East Asian wide and fullwidth characters, which take two columns. */
+static const codepoint_range double_width[] = {
+	{ 0x1100, 0x115f }, { 0x2e80, 0x303e }, { 0x3041, 0x33ff },
+	{ 0x3400, 0x4dbf }, { 0x4e00, 0x9fff }, { 0xa000, 0xa4cf },
+	{ 0xac00, 0xd7a3 }, { 0xf900, 0xfaff }, { 0xfe30, 0xfe4f },
+	{ 0xff00, 0xff60 }, { 0xffe0, 0xffe6 }, { 0x1f300, 0x1f64f },
+	{ 0x1f900, 0x1f9ff }, { 0x20000, 0x2fffd }, { 0x30000, 0x3fffd },
+};
+
+static bool codepoint_in_ranges(
+	uint32_t codepoint,
+	const codepoint_range *ranges,
+	size_t ranges_len)
+{
+	size_t low = 0, high = ranges_len, mid;
+
+	while (low < high) {
+		mid = low + (high - low) / 2;
+
+		if (codepoint < ranges[mid].first)
+			high = mid;
+		else if (codepoint > ranges[mid].last)
+			low = mid + 1;
+		else
+			return true;
+	}
+
+	return false;
+}
+
+size_t git_utf8_width(const char *str, size_t str_len)
+{
+	size_t offset = 0, width = 0;
+	uint32_t codepoint;
+	int length;
+
+	while (offset < str_len) {
+		length = git_utf8_iterate(&codepoint, str + offset, str_len - offset);
+
+		if (length < 0) {
+			offset++;
+			width++;
+			continue;
+		}
+
+		if (codepoint_in_ranges(codepoint, double_width, ARRAY_SIZE(double_width)))
+			width += 2;
+		else if (codepoint >= 0x20 &&
+		         !codepoint_in_ranges(codepoint, zero_width, ARRAY_SIZE(zero_width)))
+			width++;
+
+		offset += (size_t)length;
+	}
+
+	return width;
+}

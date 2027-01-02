@@ -14,7 +14,7 @@ void hunk_message(size_t idx, const git_blame_hunk *hunk, const char *fmt, ...)
 	printf("\n");
 }
 
-void check_blame_hunk_index(git_repository *repo, git_blame *blame, int idx,
+void check_blame_hunk_index(git_repository *repo, git_blame *blame, size_t idx,
 		size_t start_line, size_t len, char boundary, const char *commit_id, const char *orig_path)
 {
 	char expected[GIT_OID_SHA1_HEXSIZE+1] = {0}, actual[GIT_OID_SHA1_HEXSIZE+1] = {0};
@@ -65,3 +65,82 @@ void check_blame_hunk_index(git_repository *repo, git_blame *blame, int idx,
 }
 
 
+
+void blame_commit_file(
+	git_oid *out,
+	git_repository *repo,
+	const char *content,
+	git_filemode_t mode,
+	int64_t time,
+	const git_oid *parent_ids,
+	size_t parent_count)
+{
+	blame_commit_path(out, repo, "f", content, mode, time,
+		parent_ids, parent_count);
+}
+
+void blame_commit_path(
+	git_oid *out,
+	git_repository *repo,
+	const char *path,
+	const char *content,
+	git_filemode_t mode,
+	int64_t time,
+	const git_oid *parent_ids,
+	size_t parent_count)
+{
+	blame_file file;
+
+	file.path = path;
+	file.content = content;
+	file.mode = mode;
+
+	blame_commit_files(out, repo, &file, 1, time, parent_ids, parent_count);
+}
+
+void blame_commit_files(
+	git_oid *out,
+	git_repository *repo,
+	const blame_file *files,
+	size_t file_count,
+	int64_t time,
+	const git_oid *parent_ids,
+	size_t parent_count)
+{
+	git_treebuilder *tb;
+	git_oid blob_id, tree_id;
+	git_tree *tree;
+	git_signature *sig;
+	const git_commit *parents[2] = { NULL, NULL };
+	git_commit *owned[2] = { NULL, NULL };
+	size_t i;
+
+	cl_assert(parent_count <= 2);
+
+	cl_git_pass(git_treebuilder_new(&tb, repo, NULL));
+
+	for (i = 0; i < file_count; i++) {
+		cl_git_pass(git_blob_create_from_buffer(&blob_id, repo,
+			files[i].content, strlen(files[i].content)));
+		cl_git_pass(git_treebuilder_insert(NULL, tb, files[i].path,
+			&blob_id, files[i].mode ? files[i].mode : GIT_FILEMODE_BLOB));
+	}
+
+	cl_git_pass(git_treebuilder_write(&tree_id, tb));
+	git_treebuilder_free(tb);
+	cl_git_pass(git_tree_lookup(&tree, repo, &tree_id));
+
+	for (i = 0; i < parent_count; i++) {
+		cl_git_pass(git_commit_lookup(&owned[i], repo, &parent_ids[i]));
+		parents[i] = owned[i];
+	}
+
+	cl_git_pass(git_signature_new(&sig, "t", "t@example.com", time, 0));
+	cl_git_pass(git_commit_create(out, repo, NULL, sig, sig, NULL,
+		"commit", tree, parent_count, parents));
+
+	git_signature_free(sig);
+	git_tree_free(tree);
+	for (i = 0; i < parent_count; i++)
+		git_commit_free(owned[i]);
+}

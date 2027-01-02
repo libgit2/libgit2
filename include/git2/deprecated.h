@@ -444,6 +444,41 @@ GIT_EXTERN(int) git_diff_format_email_options_init(
 
 /**@}*/
 
+/** @name Deprecate Blame Functions
+ *
+ * These functions and enumeration values are retained for backward
+ * compatibility.  The newer versions of these functions and values
+ * should be preferred in all new code.
+ *
+ * There is no plan to remove these backward compatibility values at
+ * this time.
+ */
+/**@{*/
+
+/**
+ * Get blame data for a file that has been modified in memory.
+ *
+ * Unlike `git_blame_update_from_buffer`, this does not filter the buffer.
+ *
+ * @deprecated use `git_blame_update_from_buffer`
+ * @see `git_blame_update_from_buffer`
+ *
+ * @param[out] out pointer that will receive the resulting blame data
+ * @param base cached blame from the history of the file (usually the output
+ *                  from git_blame_file)
+ * @param buffer the (possibly) modified contents of the file
+ * @param buffer_len number of valid bytes in the buffer
+ * @return 0 on success, or an error code. (use git_error_last for information
+ *         about the error)
+ */
+GIT_EXTERN(int) git_blame_buffer(
+	git_blame **out,
+	git_blame *base,
+	const char *buffer,
+	size_t buffer_len);
+
+/**@}*/
+
 /** @name Deprecated Status Functions and Constants
  *
  * These functions and enumeration values are retained for backward

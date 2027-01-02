@@ -1297,6 +1297,20 @@ static int git__memcmp4(const void *a, const void *b) {
 	return memcmp(a, b, 4);
 }
 
+int git_pack_object_count(size_t *out, struct git_pack_file *p)
+{
+	int error;
+
+	if (git_mutex_lock(&p->lock) < 0)
+		return packfile_error("failed to get lock for git_pack_object_count");
+
+	if ((error = pack_index_open_locked(p)) == 0)
+		*out = p->num_objects;
+
+	git_mutex_unlock(&p->lock);
+	return error;
+}
+
 int git_pack_foreach_entry(
 	struct git_pack_file *p,
 	git_odb_foreach_cb cb,

@@ -479,6 +479,7 @@ int git_mailmap_resolve(
 int git_mailmap_resolve_signature(
 	git_signature **out, const git_mailmap *mailmap, const git_signature *sig)
 {
+	git_signature resolved;
 	const char *name = NULL;
 	const char *email = NULL;
 	int error;
@@ -490,11 +491,10 @@ int git_mailmap_resolve_signature(
 	if (error < 0)
 		return error;
 
-	error = git_signature_new(out, name, email, sig->when.time, sig->when.offset);
-	if (error < 0)
-		return error;
+	/* Use the name and email as they are; git_signature_new changes them. */
+	resolved.name = (char *)name;
+	resolved.email = (char *)email;
+	resolved.when = sig->when;
 
-	/* Copy over the sign, as git_signature_new doesn't let you pass it. */
-	(*out)->when.sign = sig->when.sign;
-	return 0;
+	return git_signature_dup(out, &resolved);
 }

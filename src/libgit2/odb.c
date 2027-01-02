@@ -1363,6 +1363,25 @@ int git_odb_read_prefix(
 	return error;
 }
 
+int git_odb__packed_object_count(size_t *out, git_odb *db)
+{
+	backend_internal *internal;
+	size_t i;
+
+	*out = 0;
+
+	if (git_mutex_lock(&db->lock) < 0) {
+		git_error_set(GIT_ERROR_ODB, "failed to acquire the odb lock");
+		return -1;
+	}
+
+	git_vector_foreach(&db->backends, i, internal)
+		*out += git_odb__backend_pack_object_count(internal->backend);
+
+	git_mutex_unlock(&db->lock);
+	return 0;
+}
+
 int git_odb_foreach(git_odb *db, git_odb_foreach_cb cb, void *payload)
 {
 	unsigned int i;

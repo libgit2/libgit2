@@ -42,4 +42,26 @@ extern int git_date_parse(git_time_t *out, const char *date);
  */
 extern int git_date_rfc2822_fmt(git_str *out, git_time_t time, int offset);
 
+/*
+ * Format a git_time in the style of ISO 8601, like core git's `iso`
+ * date format: "2014-04-09 10:21:03 +0200"
+ *
+ * @param out buffer to append the formatted date to
+ * @param time the time to be formatted
+ * @param offset the timezone offset
+ * @return 0 if successful; -1 on error
+ */
+extern int git_date_iso8601_fmt(git_str *out, git_time_t time, int offset);
+
+/*
+ * Format a timezone offset, like "+0200"
+ *
+ * @param out buffer to append the formatted offset to
+ * @param offset the timezone offset
+ * @param sign the sign for an offset of 0: '-' for "-0000", which means
+ *             that the timezone is unknown
+ * @return 0 if successful; -1 on error
+ */
+extern int git_date_offset_fmt(git_str *out, int offset, char sign);
+
 #endif

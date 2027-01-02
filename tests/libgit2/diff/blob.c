@@ -1061,3 +1061,93 @@ void test_diff_blob__can_compare_buffer_to_buffer(void)
 		diff_file_cb, diff_binary_cb, diff_hunk_cb, diff_line_cb, &expected));
 	assert_one_modified(4, 9, 0, 5, 4, &expected);
 }
+
+static int record_delta_cb(const git_diff_delta *delta, float progress, void *payload)
+{
+	GIT_UNUSED(progress);
+
+	memcpy(payload, delta, sizeof(*delta));
+	return 0;
+}
+
+static void assert_buffer_delta(
+	git_delta_t status,
+	bool valid_ids,
+	const char *old_buffer,
+	const char *new_buffer)
+{
+	git_diff_delta delta = {0};
+	git_diff_file *files[2];
+	const char *buffers[2];
+	size_t i;
+
+	cl_git_pass(git_diff_buffers(
+		old_buffer, old_buffer ? strlen(old_buffer) : 0, NULL,
+		new_buffer, new_buffer ? strlen(new_buffer) : 0, NULL,
+		&opts, record_delta_cb, NULL, NULL, NULL, &delta));
+
+	cl_assert_equal_i(status, delta.status);
+
+	files[0] = &delta.old_file;
+	files[1] = &delta.new_file;
+	buffers[0] = old_buffer;
+	buffers[1] = new_buffer;
+
+	for (i = 0; i < 2; i++) {
+		bool has_id = valid_ids && buffers[i];
+
+		cl_assert_equal_b(has_id,
+			(files[i]->flags & GIT_DIFF_FLAG_VALID_ID) != 0);
+		cl_assert_equal_b(has_id, !git_oid_is_zero(&files[i]->id));
+	}
+}
+
+static void assert_buffer_deltas(bool valid_ids)
+{
+	assert_buffer_delta(GIT_DELTA_MODIFIED, valid_ids, "a\nb\n", "a\nc\n");
+	assert_buffer_delta(GIT_DELTA_MODIFIED, valid_ids, "a\nb\n", "a\n");
+	assert_buffer_delta(GIT_DELTA_UNMODIFIED, valid_ids, "a\nb\n", "a\nb\n");
+	assert_buffer_delta(GIT_DELTA_ADDED, valid_ids, NULL, "a\n");
+	assert_buffer_delta(GIT_DELTA_ADDED, valid_ids, NULL, "");
+	assert_buffer_delta(GIT_DELTA_DELETED, valid_ids, "a\n", NULL);
+}
+
+void test_diff_blob__can_skip_id_calculation(void)
+{
+	const char *a = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n";
+	const char *b = "a\nB\nc\nd\nE\nF\nh\nj\nk\n";
+
+	/* Report the deltas for unmodified buffers. */
+	opts.flags |= GIT_DIFF_INCLUDE_UNMODIFIED;
+	assert_buffer_deltas(true);
+
+	opts.flags |= GIT_DIFF_SKIP_ID_CALCULATION;
+	assert_buffer_deltas(false);
+
+	opts.interhunk_lines = 0;
+	opts.context_lines = 0;
+
+	memset(&expected, 0, sizeof(expected));
+	cl_git_pass(git_diff_buffers(
+		a, strlen(a), NULL, b, strlen(b), NULL, &opts,
+		diff_file_cb, diff_binary_cb, diff_hunk_cb, diff_line_cb, &expected));
+	assert_one_modified(4, 9, 0, 4, 5, &expected);
+}
+
+void test_diff_blob__skip_id_calculation_keeps_blob_ids(void)
+{
+	git_diff_delta delta = {0};
+
+	opts.flags |= GIT_DIFF_SKIP_ID_CALCULATION | GIT_DIFF_INCLUDE_UNMODIFIED;
+
+	cl_git_pass(git_diff_blob_to_buffer(
+		d, NULL,
+		git_blob_rawcontent(d), (size_t)git_blob_rawsize(d), NULL,
+		&opts, record_delta_cb, NULL, NULL, NULL, &delta));
+
+	cl_assert_equal_i(GIT_DELTA_UNMODIFIED, delta.status);
+	cl_assert((delta.old_file.flags & GIT_DIFF_FLAG_VALID_ID) != 0);
+	cl_assert_equal_oid(git_blob_id(d), &delta.old_file.id);
+	cl_assert((delta.new_file.flags & GIT_DIFF_FLAG_VALID_ID) == 0);
+	cl_assert(git_oid_is_zero(&delta.new_file.id));
+}

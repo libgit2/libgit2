@@ -7,6 +7,7 @@
 
 #include "common.h"
 
+#include "oidarray.h"
 #include "str.h"
 #include "tree.h"
 #include "refdb.h"
@@ -970,4 +971,133 @@ int git_revparse(
 	}
 
 	return error;
+}
+
+static int add_commit(git_array_oid_t *ids, const git_object *object)
+{
+	git_object *commit;
+	git_oid *id;
+	int error;
+
+	if ((error = git_object_peel(&commit, object, GIT_OBJECT_COMMIT)) < 0)
+		return error;
+
+	if ((id = git_array_alloc(*ids)) == NULL)
+		error = -1;
+	else
+		git_oid_cpy(id, git_object_id(commit));
+
+	git_object_free(commit);
+	return error;
+}
+
+static int add_merge_bases(
+	git_array_oid_t *ids,
+	git_repository *repo,
+	const git_oid *one,
+	const git_oid *two)
+{
+	git_oidarray bases = {0};
+	git_oid *id;
+	size_t i;
+	int error;
+
+	if ((error = git_merge_bases(&bases, repo, one, two)) == GIT_ENOTFOUND) {
+		git_error_clear();
+		return 0;
+	}
+
+	for (i = 0; !error && i < bases.count; i++) {
+		if ((id = git_array_alloc(*ids)) == NULL)
+			error = -1;
+		else
+			git_oid_cpy(id, &bases.ids[i]);
+	}
+
+	git_oidarray_dispose(&bases);
+	return error;
+}
+
+static int parse_range_revision(
+	git_array_oid_t *include,
+	git_array_oid_t *exclude,
+	git_repository *repo,
+	const char *str)
+{
+	git_revspec spec = {0};
+	size_t count = include->size;
+	int error;
+
+	if (*str == '^') {
+		if ((error = git_revparse_single(&spec.from, repo, str + 1)) == 0)
+			error = add_commit(exclude, spec.from);
+
+		goto done;
+	}
+
+	if ((error = git_revparse(&spec, repo, str)) < 0)
+		goto done;
+
+	if (spec.flags & GIT_REVSPEC_SINGLE) {
+		error = add_commit(include, spec.from);
+	} else if (spec.flags & GIT_REVSPEC_MERGE_BASE) {
+		if ((error = add_commit(include, spec.from)) == 0 &&
+		    (error = add_commit(include, spec.to)) == 0)
+			error = add_merge_bases(exclude, repo,
+				&include->ptr[count], &include->ptr[count + 1]);
+	} else {
+		if ((error = add_commit(exclude, spec.from)) == 0)
+			error = add_commit(include, spec.to);
+	}
+
+done:
+	git_object_free(spec.from);
+	git_object_free(spec.to);
+	return error;
+}
+
+int git_revparse_many(
+	git_revision_range *out,
+	git_repository *repo,
+	const char **specs,
+	size_t specs_len)
+{
+	git_array_oid_t include = GIT_ARRAY_INIT, exclude = GIT_ARRAY_INIT;
+	git_oid *id;
+	size_t i;
+	int error;
+
+	GIT_ASSERT_ARG(out);
+	GIT_ASSERT_ARG(repo);
+	GIT_ASSERT_ARG(specs || !specs_len);
+
+	memset(out, 0, sizeof(*out));
+
+	for (i = 0; i < specs_len; i++) {
+		if ((error = parse_range_revision(&include, &exclude, repo,
+				specs[i])) < 0) {
+			git_array_clear(include);
+			git_array_clear(exclude);
+			return error;
+		}
+	}
+
+	git_array_foreach(exclude, i, id) {
+		while (git_oidarray__remove(&include, id))
+			/* it may be repeated */;
+	}
+
+	git_oidarray__from_array(&out->include, &include);
+	git_oidarray__from_array(&out->exclude, &exclude);
+	return 0;
+}
+
+void git_revision_range_dispose(git_revision_range *range)
+{
+	if (!range)
+		return;
+
+	git_oidarray_dispose(&range->include);
+	git_oidarray_dispose(&range->exclude);
+	memset(range, 0, sizeof(*range));
 }

@@ -3,6 +3,7 @@
 #include "repository.h"
 #include "index.h"
 #include "git2/sys/diff.h"
+#include "patch_generate.h"
 #include "../checkout/checkout_helpers.h"
 
 static git_repository *g_repo = NULL;
@@ -2327,6 +2328,72 @@ void test_diff_workdir__to_index_reversed_content_loads(void)
 	git_diff_free(diff);
 }
 
+void test_diff_workdir__reversed_ids_are_calculated(void)
+{
+	git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
+	git_diff *diff;
+	git_index *index;
+	git_patch *patch;
+	git_buf buf = GIT_BUF_INIT;
+	const git_diff_delta *delta;
+	size_t i;
+
+	const char *expected[] = {
+		"diff --git b/modified a/modified\n"
+		"index 422c2b7..7898192 100644\n"
+		"--- b/modified\n"
+		"+++ a/modified\n"
+		"@@ -1,2 +1 @@\n"
+		" a\n"
+		"-b\n",
+
+		"diff --git b/untracked a/untracked\n"
+		"deleted file mode 100644\n"
+		"index 7898192..0000000\n"
+		"--- b/untracked\n"
+		"+++ /dev/null\n"
+		"@@ -1 +0,0 @@\n"
+		"-a\n"
+	};
+
+	g_repo = cl_git_sandbox_init("empty_standard_repo");
+
+	cl_git_mkfile("empty_standard_repo/modified", "a\n");
+
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_add_bypath(index, "modified"));
+	cl_git_pass(git_index_write(index));
+
+	cl_git_rewritefile("empty_standard_repo/modified", "a\nb\n");
+	cl_git_mkfile("empty_standard_repo/untracked", "a\n");
+
+	opts.flags = GIT_DIFF_REVERSE | GIT_DIFF_SHOW_UNTRACKED_CONTENT;
+
+	cl_git_pass(git_diff_index_to_workdir(&diff, g_repo, NULL, &opts));
+	cl_assert_equal_sz(ARRAY_SIZE(expected), git_diff_num_deltas(diff));
+
+	for (i = 0; i < ARRAY_SIZE(expected); i++) {
+		/* The working directory is the old side. */
+		delta = git_diff_get_delta(diff, i);
+		cl_assert(git_oid_is_zero(&delta->old_file.id));
+		cl_assert((delta->old_file.flags & GIT_DIFF_FLAG_VALID_ID) == 0);
+		cl_assert((delta->new_file.flags & GIT_DIFF_FLAG_VALID_ID) != 0);
+
+		cl_git_pass(git_patch_from_diff(&patch, diff, i));
+		cl_git_pass(git_patch_to_buf(&buf, patch));
+		cl_assert_equal_s(expected[i], buf.ptr);
+
+		delta = git_patch_get_delta(patch);
+		cl_assert((delta->old_file.flags & GIT_DIFF_FLAG_VALID_ID) != 0);
+
+		git_buf_dispose(&buf);
+		git_patch_free(patch);
+	}
+
+	git_diff_free(diff);
+	git_index_free(index);
+}
+
 void test_diff_workdir__completely_ignored_shows_empty_diff(void)
 {
 	git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
@@ -2364,4 +2431,170 @@ void test_diff_workdir__completely_ignored_shows_empty_diff(void)
 	git_buf_dispose(&buf);
 	git_patch_free(patch);
 	git_diff_free(diff);
+}
+
+static void add_skip_id_files(void)
+{
+	git_index *index;
+
+	cl_repo_set_bool(g_repo, "core.autocrlf", true);
+
+	cl_git_mkfile("empty_standard_repo/text", "a\nb\n");
+	cl_git_mkfile("empty_standard_repo/crlf", "a\nb\n");
+	cl_git_mkfile("empty_standard_repo/emptied", "a\nb\n");
+	cl_git_mkfile("empty_standard_repo/filled", "");
+	cl_git_mkfile("empty_standard_repo/large", "a\nb\n");
+	cl_git_mkfile("empty_standard_repo/mode", "a\nb\n");
+	cl_git_mkfile("empty_standard_repo/mode.bin", "a\nb\n");
+	cl_git_mkfile("empty_standard_repo/data.bin", "a\nb\n");
+	cl_git_mkfile("empty_standard_repo/.gitattributes", "*.bin binary\n");
+	cl_git_write2file("empty_standard_repo/with_nul", "a\0b", 3,
+		O_WRONLY|O_CREAT|O_TRUNC, 0644);
+
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_add_all(index, NULL, 0, NULL, NULL));
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+}
+
+static void change_skip_id_files(void)
+{
+	cl_git_rewritefile("empty_standard_repo/text", "a\nb\nc\n");
+	cl_git_rewritefile("empty_standard_repo/crlf", "a\r\nb\r\n");
+	cl_git_rewritefile("empty_standard_repo/emptied", "");
+	cl_git_rewritefile("empty_standard_repo/filled", "a\n");
+	cl_git_rewritefile("empty_standard_repo/large",
+		"0123456789012345678901234567890123456789\n");
+	cl_git_rewritefile("empty_standard_repo/data.bin", "a\nb\nc\n");
+	cl_git_write2file("empty_standard_repo/with_nul", "a\0bc", 4,
+		O_WRONLY|O_CREAT|O_TRUNC, 0644);
+
+	if (cl_is_chmod_supported()) {
+		cl_must_pass(p_chmod("empty_standard_repo/mode", 0755));
+		cl_must_pass(p_chmod("empty_standard_repo/mode.bin", 0755));
+	}
+}
+
+static void assert_skip_id_matches(uint32_t flags)
+{
+	git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
+	git_diff *diffs[2];
+	git_patch *patches[2];
+	const git_diff_delta *deltas[2];
+	const git_diff_file *workdir_files[2], *index_files[2];
+	bool reversed = (flags & GIT_DIFF_REVERSE) != 0;
+	size_t i, j, count, skipped = 0;
+
+	/* Don't let the first diff refresh the index for the next one. */
+	opts.update_index = GIT_INDEX_UPDATE_NONE;
+	opts.max_size = 32;
+	opts.flags = flags;
+	cl_git_pass(git_diff_index_to_workdir(&diffs[0], g_repo, NULL, &opts));
+
+	opts.flags |= GIT_DIFF_SKIP_ID_CALCULATION;
+	cl_git_pass(git_diff_index_to_workdir(&diffs[1], g_repo, NULL, &opts));
+
+	count = git_diff_num_deltas(diffs[0]);
+	cl_assert_equal_sz(cl_is_chmod_supported() ? 9 : 7, count);
+	cl_assert_equal_sz(count, git_diff_num_deltas(diffs[1]));
+
+	for (i = 0; i < count; i++) {
+		for (j = 0; j < 2; j++) {
+			cl_git_pass(git_patch_from_diff(&patches[j], diffs[j], i));
+			deltas[j] = git_patch_get_delta(patches[j]);
+
+			workdir_files[j] = reversed ?
+				&deltas[j]->old_file : &deltas[j]->new_file;
+			index_files[j] = reversed ?
+				&deltas[j]->new_file : &deltas[j]->old_file;
+		}
+
+		cl_assert_equal_s(deltas[0]->new_file.path, deltas[1]->new_file.path);
+		cl_assert_equal_i(deltas[0]->status, deltas[1]->status);
+		cl_assert_equal_i(deltas[0]->flags, deltas[1]->flags);
+		cl_assert_equal_i(
+			workdir_files[0]->flags & ~GIT_DIFF_FLAG_VALID_ID,
+			workdir_files[1]->flags & ~GIT_DIFF_FLAG_VALID_ID);
+		cl_assert_equal_sz(git_patch_num_hunks(patches[0]),
+			git_patch_num_hunks(patches[1]));
+		cl_assert_equal_sz(git_patch_size(patches[0], 1, 1, 0),
+			git_patch_size(patches[1], 1, 1, 0));
+		cl_assert_equal_i(
+			((git_patch_generated *)patches[0])->flags,
+			((git_patch_generated *)patches[1])->flags);
+
+		cl_assert_equal_oid(&index_files[0]->id, &index_files[1]->id);
+
+		if ((workdir_files[1]->flags & GIT_DIFF_FLAG_VALID_ID) == 0) {
+			cl_assert(git_oid_is_zero(&workdir_files[1]->id));
+			skipped++;
+		} else {
+			cl_assert_equal_oid(&workdir_files[0]->id,
+				&workdir_files[1]->id);
+		}
+
+		git_patch_free(patches[0]);
+		git_patch_free(patches[1]);
+	}
+
+	/* "filled" was empty, so its ID was needed to find that it changed. */
+	cl_assert_equal_sz(count - 1, skipped);
+
+	git_diff_free(diffs[0]);
+	git_diff_free(diffs[1]);
+}
+
+void test_diff_workdir__can_skip_id_calculation(void)
+{
+	g_repo = cl_git_sandbox_init("empty_standard_repo");
+
+	add_skip_id_files();
+	change_skip_id_files();
+
+	assert_skip_id_matches(0);
+	assert_skip_id_matches(GIT_DIFF_SHOW_BINARY);
+	assert_skip_id_matches(GIT_DIFF_FORCE_TEXT);
+	assert_skip_id_matches(GIT_DIFF_REVERSE);
+}
+
+void test_diff_workdir__calculated_ids_are_valid(void)
+{
+	git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
+	git_diff *diff;
+	git_index *index;
+	const git_diff_delta *delta;
+	git_oid id;
+
+	g_repo = cl_git_sandbox_init("empty_standard_repo");
+
+	cl_git_mkfile("empty_standard_repo/calculated", "");
+	cl_git_mkfile("empty_standard_repo/unknown", "a\n");
+
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_add_bypath(index, "calculated"));
+	cl_git_pass(git_index_add_bypath(index, "unknown"));
+	cl_git_pass(git_index_write(index));
+
+	cl_git_rewritefile("empty_standard_repo/calculated", "a\n");
+	cl_git_rewritefile("empty_standard_repo/unknown", "a\nb\n");
+
+	cl_git_pass(git_diff_index_to_workdir(&diff, g_repo, NULL, &opts));
+	cl_assert_equal_sz(2, git_diff_num_deltas(diff));
+
+	/* An empty index entry is always compared by ID. */
+	cl_git_pass(git_oid_from_string(&id,
+		"78981922613b2afb6025042ff6bd878ac1994e85", GIT_OID_SHA1));
+	delta = git_diff_get_delta(diff, 0);
+	cl_assert_equal_i(GIT_DELTA_MODIFIED, delta->status);
+	cl_assert_equal_oid(&id, &delta->new_file.id);
+	cl_assert((delta->new_file.flags & GIT_DIFF_FLAG_VALID_ID) != 0);
+
+	/* A different size is enough to know that a file changed. */
+	delta = git_diff_get_delta(diff, 1);
+	cl_assert_equal_i(GIT_DELTA_MODIFIED, delta->status);
+	cl_assert(git_oid_is_zero(&delta->new_file.id));
+	cl_assert((delta->new_file.flags & GIT_DIFF_FLAG_VALID_ID) == 0);
+
+	git_diff_free(diff);
+	git_index_free(index);
 }

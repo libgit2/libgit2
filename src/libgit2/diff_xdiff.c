@@ -12,6 +12,8 @@
 #include "diff_driver.h"
 #include "patch_generate.h"
 #include "utf8.h"
+#include "xtypes.h"
+#include "xutils.h"
 
 static int git_xdiff_scan_int(const char **str, int *value)
 {
@@ -223,8 +225,12 @@ static int git_xdiff(git_patch_generated_output *output, git_patch_generated *pa
 	    git_patch_generated_new_data(&info.xd_new_data.ptr, &info.xd_new_data.size, patch) < 0)
 		return -1;
 
-	xdl_diff(&info.xd_old_data, &info.xd_new_data,
-		&xo->params, &xo->config, &xo->callback);
+	if (xdl_diff(&info.xd_old_data, &info.xd_new_data,
+			&xo->params, &xo->config, &xo->callback) < 0 &&
+	    !xo->output.error) {
+		git_error_set(GIT_ERROR_NOMEMORY, "failed to diff");
+		xo->output.error = -1;
+	}
 
 	git_diff_find_context_clear(&findctxt);
 
@@ -258,4 +264,23 @@ void git_xdiff_init(git_xdiff_output *xo, const git_diff_options *opts)
 		xo->params.flags |= XDF_IGNORE_BLANK_LINES;
 
 	xo->callback.out_line = git_xdiff_cb;
+}
+
+void git_xdiff_hash_lines(
+	uint64_t *hashes,
+	size_t line_count,
+	const char *contents,
+	size_t contents_len,
+	const git_diff_options *opts)
+{
+	const uint8_t *line = (const uint8_t *)contents;
+	const uint8_t *end = line + contents_len;
+	git_xdiff_output xo;
+	size_t i;
+
+	memset(&xo, 0, sizeof(xo));
+	git_xdiff_init(&xo, opts);
+
+	for (i = 0; i < line_count && line < end; i++)
+		hashes[i] = xdl_hash_record(&line, end, xo.params.flags);
 }

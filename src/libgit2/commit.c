@@ -805,6 +805,79 @@ static int parse_signatures(
 }
 
 /*
+ * Get a signature from the raw header. Parsing a commit removes control
+ * characters from its signatures, but those are a part of the text in some
+ * encodings; only remove spaces.
+ */
+static int raw_signature(
+	git_signature **out,
+	const git_commit *commit,
+	const char *field,
+	const git_signature *parsed)
+{
+	const char *name, *name_end, *email, *email_end, *line_end;
+	git_signature *signature;
+
+	/* A commit that we made ourselves may not have a header */
+	if (!commit->raw_header ||
+	    (name = strstr(commit->raw_header, field)) == NULL)
+		return git_signature_dup(out, parsed);
+
+	name += strlen(field);
+	line_end = name + strcspn(name, "\n");
+
+	email = git__memrchr(name, '<', line_end - name);
+	email_end = git__memrchr(name, '>', line_end - name);
+
+	/* We have already parsed this */
+	GIT_ASSERT(email && email_end && email < email_end);
+
+	for (name_end = email; name < name_end && git__isspace(name_end[-1]); )
+		name_end--;
+
+	while (name < name_end && git__isspace(*name))
+		name++;
+
+	email++;
+
+	signature = git__calloc(1, sizeof(git_signature));
+	GIT_ERROR_CHECK_ALLOC(signature);
+
+	signature->name = git__strndup(name, name_end - name);
+	signature->email = git__strndup(email, email_end - email);
+	signature->when = parsed->when;
+
+	if (!signature->name || !signature->email) {
+		git_signature_free(signature);
+		return -1;
+	}
+
+	*out = signature;
+	return 0;
+}
+
+int git_commit__raw_signatures(
+	git_signature **author,
+	git_signature **committer,
+	const git_commit *commit)
+{
+	int error;
+
+	*author = NULL;
+	*committer = NULL;
+
+	if ((error = raw_signature(author, commit,
+			"\nauthor ", commit->author)) < 0 ||
+	    (error = raw_signature(committer, commit,
+			"\ncommitter ", commit->committer)) < 0) {
+		git_signature_free(*author);
+		*author = NULL;
+	}
+
+	return error;
+}
+
+/*
  * Find the end of the headers in a commit that was converted. Returns NULL
  * if the lines aren't the same as the original's: the encoding hid some of
  * the newlines, or it isn't a superset of ASCII.

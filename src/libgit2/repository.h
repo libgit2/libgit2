@@ -106,6 +106,7 @@ typedef enum {
 	GIT_ABBREV_FALSE = GIT_OID_MAX_HEXSIZE,
 	GIT_ABBREV_MINIMUM = 4,
 	GIT_ABBREV_DEFAULT = 7,
+	GIT_ABBREV_AUTO = INT_MIN,
 	/* core.precomposeunicode */
 	GIT_PRECOMPOSE_DEFAULT = GIT_CONFIGMAP_FALSE,
 	/* core.safecrlf */
@@ -209,7 +210,10 @@ int git_repository_shallow_grafts__weakptr(git_grafts **out, git_repository *rep
 int git_repository__configmap_lookup(int *out, git_repository *repo, git_configmap_item item);
 void git_repository__configmap_lookup_cache_clear(git_repository *repo);
 
-/** Return the length that object names will be abbreviated to. */
+/**
+ * Return the length that object names will be abbreviated to. Unless
+ * `core.abbrev` is a number, this grows with the number of packed objects.
+ */
 int git_repository__abbrev_length(int *out, git_repository *repo);
 
 int git_repository__item_path(git_str *out, const git_repository *repo, git_repository_item_t item);

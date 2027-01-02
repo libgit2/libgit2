@@ -199,3 +199,15 @@ void test_regexp__search_initializes_trailing_nonmatching_groups(void)
 	cl_assert_equal_i(matches[2].start, -1);
 	cl_assert_equal_i(matches[2].end, -1);
 }
+
+void test_regexp__word_boundaries_and_classes(void)
+{
+	cl_git_pass(git_regexp_compile(&regex, "\\bint\\b", 0));
+	cl_git_pass(git_regexp_match(&regex, "an int x"));
+	cl_git_fail_with(GIT_ENOTFOUND, git_regexp_match(&regex, "print"));
+	git_regexp_dispose(&regex);
+
+	cl_git_pass(git_regexp_compile(&regex, "^\\w+\\s\\w+$", 0));
+	cl_git_pass(git_regexp_match(&regex, "two words"));
+	cl_git_fail_with(GIT_ENOTFOUND, git_regexp_match(&regex, "two-words"));
+}

@@ -74,12 +74,14 @@ extern int git_reader_for_index(
  * @param validate_index If true, the working directory contents will
  *        be compared to the index contents during read to ensure that
  *        the working directory is unmodified.
+ * @param filter_flags `git_filter_flag_t` flags to load the filters with
  * @return 0 on success, or an error code < 0
  */
 extern int git_reader_for_workdir(
 	git_reader **out,
 	git_repository *repo,
-	bool validate_index);
+	bool validate_index,
+	uint32_t filter_flags);
 
 /**
  * Read the given filename from the reader and populate the given buffer

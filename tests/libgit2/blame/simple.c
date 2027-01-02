@@ -1,4 +1,5 @@
 #include "blame_helpers.h"
+#include "cache.h"
 
 static git_repository *g_repo;
 static git_blame *g_blame;
@@ -24,8 +25,12 @@ void test_blame_simple__cleanup(void)
  */
 void test_blame_simple__trivial_testrepo(void)
 {
+	git_blame_options opts = GIT_BLAME_OPTIONS_INIT;
+
+	/* The fixture has no working directory files: blame HEAD. */
 	cl_git_pass(git_repository_open(&g_repo, cl_fixture("testrepo/.gitted")));
-	cl_git_pass(git_blame_file(&g_blame, g_repo, "branch_file.txt", NULL));
+	cl_git_pass(git_reference_name_to_id(&opts.newest_commit, g_repo, "HEAD"));
+	cl_git_pass(git_blame_file(&g_blame, g_repo, "branch_file.txt", &opts));
 
 	cl_assert_equal_i(2, git_blame_hunkcount(g_blame));
 	check_blame_hunk_index(g_repo, g_blame, 0, 1, 1, 0, "c47800c7", "branch_file.txt");
@@ -359,4 +364,33 @@ void test_blame_simple__can_restrict_to_first_parent_commits(void)
 	check_blame_hunk_index(g_repo, g_blame, 1,  5, 1, 1, "b99f7ac0", "b.txt");
 	check_blame_hunk_index(g_repo, g_blame, 2,  6, 5, 0, "63d671eb", "b.txt");
 	check_blame_hunk_index(g_repo, g_blame, 3, 11, 5, 0, "bc7c5ac2", "b.txt");
+}
+
+static void check_line(size_t idx, const char *expected)
+{
+	const git_blame_line *line = git_blame_line_byindex(g_blame, idx);
+
+	cl_assert(line);
+	cl_assert_equal_i(strlen(expected), line->len);
+	cl_assert_equal_strn(expected, line->ptr, line->len);
+}
+
+void test_blame_simple__line_byindex(void)
+{
+	/* Lines don't include the newline, and the last one has none. */
+	const char *buffer = "first\n\nthird\nlast";
+
+	cl_git_pass(git_repository_open(&g_repo, cl_fixture("blametest.git")));
+	cl_git_pass(git_blame_file_from_buffer(&g_blame, g_repo, "b.txt",
+		buffer, strlen(buffer), NULL));
+
+	cl_assert_equal_i(4, git_blame_linecount(g_blame));
+
+	/* Lines are numbered from 1. */
+	cl_assert(git_blame_line_byindex(g_blame, 0) == NULL);
+	check_line(1, "first");
+	check_line(2, "");
+	check_line(3, "third");
+	check_line(4, "last");
+	cl_assert(git_blame_line_byindex(g_blame, 5) == NULL);
 }
