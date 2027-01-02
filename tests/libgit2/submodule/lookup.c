@@ -539,3 +539,94 @@ void test_submodule_lookup__fail_invalid_gitmodules(void)
 
 	cl_git_fail(git_submodule_foreach(g_repo, sm_lookup_cb, &data));
 }
+
+typedef struct {
+	int count;
+	int saw_valid;
+	int saw_gitlink;
+	int saw_missing_path;
+} foreach_missing_path_data;
+
+static int
+foreach_missing_path_cb(git_submodule *sm, const char *name, void *payload)
+{
+	foreach_missing_path_data *data = payload;
+
+	GIT_UNUSED(sm);
+	data->count += 1;
+
+	if (!strcmp(name, "valid"))
+		data->saw_valid = 1;
+	else if (!strcmp(name, "gitlink"))
+		data->saw_gitlink = 1;
+	else if (!strcmp(name, "missing_path"))
+		data->saw_missing_path = 1;
+
+	return 0;
+}
+
+void test_submodule_lookup__foreach_skips_missing_path(void)
+{
+	foreach_missing_path_data data = { 0 };
+	git_submodule *sm;
+	git_index *index;
+	git_index_entry entry = { { 0 } };
+	unsigned int location;
+
+	cl_git_sandbox_cleanup();
+	g_repo = cl_git_sandbox_init("empty_standard_repo");
+
+	cl_git_rewritefile(
+	        "empty_standard_repo/.gitmodules",
+	        "[submodule \"valid\"]\n"
+	        "\tpath = valid\n"
+	        "\turl = https://example.com/valid.git\n"
+	        "[submodule \"missing_path\"]\n"
+	        "\turl = https://example.com/missing.git\n"
+	        "\tbranch = main\n"
+	        "[submodule \"gitlink\"]\n"
+	        "\tpath = gitlink\n"
+	        "\turl = https://example.com/gitlink.git\n"
+	        "[submodule \"gitlink_missing_path\"]\n"
+	        "\turl = https://example.com/missing-gitlink.git\n");
+
+	cl_git_pass(git_oid_from_string(
+	        &entry.id, "1111111111111111111111111111111111111111",
+	        GIT_OID_SHA1));
+	entry.path = "gitlink";
+	entry.mode = GIT_FILEMODE_COMMIT;
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_add(index, &entry));
+	entry.path = "gitlink_missing_path";
+	cl_git_pass(git_index_add(index, &entry));
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+
+	cl_git_pass(
+	        git_submodule_foreach(g_repo, foreach_missing_path_cb, &data));
+	cl_assert_equal_i(3, data.count);
+	cl_assert_equal_i(1, data.saw_valid);
+	cl_assert_equal_i(1, data.saw_gitlink);
+	cl_assert_equal_i(0, data.saw_missing_path);
+
+	cl_git_pass(git_submodule_lookup(&sm, g_repo, "valid"));
+	cl_assert_equal_s("valid", git_submodule_path(sm));
+	git_submodule_free(sm);
+
+	cl_git_fail_with(
+	        GIT_ENOTFOUND,
+	        git_submodule_lookup(&sm, g_repo, "missing_path"));
+
+	cl_git_pass(git_submodule_lookup(&sm, g_repo, "gitlink"));
+	cl_assert_equal_s("gitlink", git_submodule_path(sm));
+	cl_git_pass(git_submodule_location(&location, sm));
+	cl_assert((location & GIT_SUBMODULE_STATUS_IN_INDEX) != 0);
+	cl_assert((location & GIT_SUBMODULE_STATUS_IN_CONFIG) != 0);
+	git_submodule_free(sm);
+
+	cl_git_pass(git_submodule_lookup(&sm, g_repo, "gitlink_missing_path"));
+	cl_assert_equal_s("gitlink_missing_path", git_submodule_path(sm));
+	cl_git_pass(git_submodule_location(&location, sm));
+	cl_assert((location & GIT_SUBMODULE_STATUS_IN_INDEX) != 0);
+	git_submodule_free(sm);
+}

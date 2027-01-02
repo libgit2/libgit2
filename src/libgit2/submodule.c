@@ -71,7 +71,8 @@ static int get_url_base(git_str *url, git_repository *repo);
 static int lookup_head_remote_key(git_str *remote_key, git_repository *repo);
 static int lookup_default_remote(git_remote **remote, git_repository *repo);
 static int submodule_load_each(const git_config_entry *entry, void *payload);
-static int submodule_read_config(git_submodule *sm, git_config *cfg);
+static int
+submodule_read_config(git_submodule *sm, git_config *cfg, bool *path_configured);
 static int submodule_load_from_wd_lite(git_submodule *);
 static void submodule_get_index_status(unsigned int *, git_submodule *);
 static void submodule_get_wd_status(unsigned int *, git_submodule *, git_repository *, git_submodule_ignore_t);
@@ -1787,6 +1788,7 @@ int git_submodule_reload(git_submodule *sm, int force)
 {
 	git_config *mods = NULL;
 	int valid, error = 0;
+	bool path_configured;
 
 	GIT_UNUSED(force);
 
@@ -1805,7 +1807,8 @@ int git_submodule_reload(git_submodule *sm, int force)
 	if ((error = gitmodules_snapshot(&mods, sm->repo)) < 0 && error != GIT_ENOTFOUND)
 		goto out;
 
-	if (mods != NULL && (error = submodule_read_config(sm, mods)) < 0)
+	if (mods != NULL &&
+	    (error = submodule_read_config(sm, mods, &path_configured)) < 0)
 		goto out;
 
 	/* refresh wd data */
@@ -2071,11 +2074,14 @@ static bool looks_like_command_line_option(const char *s)
 	return false;
 }
 
-static int submodule_read_config(git_submodule *sm, git_config *cfg)
+static int
+submodule_read_config(git_submodule *sm, git_config *cfg, bool *path_configured)
 {
 	git_str key = GIT_STR_INIT;
 	const char *value;
 	int error, in_config = 0;
+
+	*path_configured = false;
 
 	/*
 	 * TODO: Look up path in index and if it is present but not a GITLINK
@@ -2084,6 +2090,7 @@ static int submodule_read_config(git_submodule *sm, git_config *cfg)
 
 	if ((error = get_value(&value, cfg, &key, sm->name, "path")) == 0) {
 		in_config = 1;
+		*path_configured = true;
 		/* We would warn here if we had that API */
 		if (!looks_like_command_line_option(value)) {
 	/*
@@ -2099,6 +2106,11 @@ static int submodule_read_config(git_submodule *sm, git_config *cfg)
 
 		}
 	} else if (error != GIT_ENOTFOUND) {
+		goto cleanup;
+	}
+
+	if (!*path_configured) {
+		error = 0;
 		goto cleanup;
 	}
 
@@ -2165,6 +2177,7 @@ static int submodule_load_each(const git_config_entry *entry, void *payload)
 	git_submodule_cache *cache = data->cache;
 	git_str name = GIT_STR_INIT;
 	git_submodule *sm;
+	bool path_configured;
 	int error, isvalid;
 
 	if (git__prefixcmp(entry->name, "submodule.") != 0)
@@ -2201,8 +2214,15 @@ static int submodule_load_each(const git_config_entry *entry, void *payload)
 	if ((error = submodule_alloc(&sm, data->repo, name.ptr)) < 0)
 		goto done;
 
-	if ((error = submodule_read_config(sm, data->mods)) < 0) {
+	if ((error = submodule_read_config(sm, data->mods, &path_configured)) <
+	    0) {
 		git_submodule_free(sm);
+		goto done;
+	}
+
+	if (!path_configured) {
+		git_submodule_free(sm);
+		error = 0;
 		goto done;
 	}
 
