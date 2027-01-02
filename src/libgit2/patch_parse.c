@@ -1189,7 +1189,10 @@ int git_patch_parse(
 	patch->base.free_fn = patch_parsed__free;
 
 	patch->base.delta = git__calloc(1, sizeof(git_diff_delta));
-	GIT_ERROR_CHECK_ALLOC(patch->base.delta);
+	if (!patch->base.delta) {
+		error = -1;
+		goto done;
+	}
 
 	patch->base.delta->status = GIT_DELTA_MODIFIED;
 	patch->base.delta->nfiles = 2;
