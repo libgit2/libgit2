@@ -86,6 +86,7 @@ static int diff_driver_add_patterns(
 	for (scan = regex_str; scan; scan = end) {
 		/* get pattern to fill in */
 		if ((pat = git_array_alloc(drv->fn_patterns)) == NULL) {
+			git_str_dispose(&buf);
 			return -1;
 		}
 
