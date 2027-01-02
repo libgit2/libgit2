@@ -6,6 +6,7 @@
 #include "git2/sys/alloc.h"
 
 void cl_alloc_limit(size_t bytes);
+void cl_alloc_fail_at(size_t nth);
 void cl_alloc_reset(void);
 
 #endif

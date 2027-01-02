@@ -14,7 +14,7 @@
 
 extern git_allocator git__allocator;
 
-GIT_INLINE(void *) git__malloc(size_t len)
+GIT_WARN_UNUSED_RESULT GIT_INLINE(void *) git__malloc(size_t len)
 {
 	void *p = git__allocator.gmalloc(len, __FILE__, __LINE__);
 
@@ -24,7 +24,7 @@ GIT_INLINE(void *) git__malloc(size_t len)
 	return p;
 }
 
-GIT_INLINE(void *) git__realloc(void *ptr, size_t size)
+GIT_WARN_UNUSED_RESULT GIT_INLINE(void *) git__realloc(void *ptr, size_t size)
 {
 	void *p = git__allocator.grealloc(ptr, size, __FILE__, __LINE__);
 
@@ -39,13 +39,13 @@ GIT_INLINE(void) git__free(void *ptr)
 	git__allocator.gfree(ptr);
 }
 
-extern void *git__calloc(size_t nelem, size_t elsize);
-extern void *git__mallocarray(size_t nelem, size_t elsize);
-extern void *git__reallocarray(void *ptr, size_t nelem, size_t elsize);
+GIT_WARN_UNUSED_RESULT extern void *git__calloc(size_t nelem, size_t elsize);
+GIT_WARN_UNUSED_RESULT extern void *git__mallocarray(size_t nelem, size_t elsize);
+GIT_WARN_UNUSED_RESULT extern void *git__reallocarray(void *ptr, size_t nelem, size_t elsize);
 
-extern char *git__strdup(const char *str);
-extern char *git__strndup(const char *str, size_t n);
-extern char *git__substrdup(const char *str, size_t n);
+GIT_WARN_UNUSED_RESULT extern char *git__strdup(const char *str);
+GIT_WARN_UNUSED_RESULT extern char *git__strndup(const char *str, size_t n);
+GIT_WARN_UNUSED_RESULT extern char *git__substrdup(const char *str, size_t n);
 
 /**
  * This function is being called by our global setup routines to

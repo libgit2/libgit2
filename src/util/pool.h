@@ -101,22 +101,22 @@ extern void git_pool_swap(git_pool *a, git_pool *b);
 /**
  * Allocate space for one or more items from a pool.
  */
-extern void *git_pool_malloc(git_pool *pool, size_t items);
-extern void *git_pool_mallocz(git_pool *pool, size_t items);
+GIT_WARN_UNUSED_RESULT extern void *git_pool_malloc(git_pool *pool, size_t items);
+GIT_WARN_UNUSED_RESULT extern void *git_pool_mallocz(git_pool *pool, size_t items);
 
 /**
  * Allocate space and duplicate string data into it.
  *
  * This is allowed only for pools with item_size == sizeof(char)
  */
-extern char *git_pool_strndup(git_pool *pool, const char *str, size_t n);
+GIT_WARN_UNUSED_RESULT extern char *git_pool_strndup(git_pool *pool, const char *str, size_t n);
 
 /**
  * Allocate space and duplicate a string into it.
  *
  * This is allowed only for pools with item_size == sizeof(char)
  */
-extern char *git_pool_strdup(git_pool *pool, const char *str);
+GIT_WARN_UNUSED_RESULT extern char *git_pool_strdup(git_pool *pool, const char *str);
 
 /**
  * Allocate space and duplicate a string into it, NULL is no error.

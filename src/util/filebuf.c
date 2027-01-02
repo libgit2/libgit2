@@ -7,6 +7,7 @@
 
 #include "filebuf.h"
 
+#include "errors.h"
 #include "futils.h"
 
 static const size_t WRITE_BUFFER_SIZE = (4096 * 2);
@@ -204,7 +205,7 @@ static int resolve_symlink(git_str *out, const char *path)
 
 	if ((error = git_str_grow(&target, GIT_PATH_MAX + 1)) < 0 ||
 	    (error = git_str_puts(&curpath, path)) < 0)
-		return error;
+		goto cleanup;
 
 	for (i = 0; i < MAX_SYMLINK_DEPTH; i++) {
 		error = p_lstat(curpath.ptr, &st);
@@ -326,7 +327,11 @@ int git_filebuf_open_withsize(git_filebuf *file, const char *path, int flags, mo
 
 		/* Allocate the Zlib cache buffer */
 		file->z_buf = git__malloc(file->buf_size);
-		GIT_ERROR_CHECK_ALLOC(file->z_buf);
+		if (!file->z_buf) {
+			deflateEnd(&file->zs);
+			error = -1;
+			goto cleanup;
+		}
 
 		/* Never flush */
 		file->flush_mode = Z_NO_FLUSH;
@@ -352,21 +357,26 @@ int git_filebuf_open_withsize(git_filebuf *file, const char *path, int flags, mo
 		/* No original path */
 		file->path_original = NULL;
 		file->path_lock = git_str_detach(&tmp_path);
-		GIT_ERROR_CHECK_ALLOC(file->path_lock);
+		GIT_ERROR_CHECK_ALLOC_ERR_GOTO(file->path_lock, error, cleanup);
 	} else {
 		git_str resolved_path = GIT_STR_INIT;
 
-		if ((error = resolve_symlink(&resolved_path, path)) < 0)
+		if ((error = resolve_symlink(&resolved_path, path)) < 0) {
+			git_str_dispose(&resolved_path);
 			goto cleanup;
+		}
 
 		/* Save the original path of the file */
 		path_len = resolved_path.size;
 		file->path_original = git_str_detach(&resolved_path);
+		GIT_ERROR_CHECK_ALLOC_ERR_GOTO(file->path_original, error, cleanup);
 
 		/* create the locking path by appending ".lock" to the original */
-		GIT_ERROR_CHECK_ALLOC_ADD(&alloc_len, path_len, GIT_FILELOCK_EXTLENGTH);
-		file->path_lock = git__malloc(alloc_len);
-		GIT_ERROR_CHECK_ALLOC(file->path_lock);
+		if (GIT_ADD_SIZET_OVERFLOW(&alloc_len, path_len, GIT_FILELOCK_EXTLENGTH) ||
+		    (file->path_lock = git__malloc(alloc_len)) == NULL) {
+			error = git_error_oom();
+			goto cleanup;
+		}
 
 		memcpy(file->path_lock, file->path_original, path_len);
 		memcpy(file->path_lock + path_len, GIT_FILELOCK_EXTENSION, GIT_FILELOCK_EXTLENGTH);
@@ -413,7 +423,10 @@ int git_filebuf_commit_at(git_filebuf *file, const char *path)
 {
 	git__free(file->path_original);
 	file->path_original = git__strdup(path);
-	GIT_ERROR_CHECK_ALLOC(file->path_original);
+	if (!file->path_original) {
+		git_filebuf_cleanup(file);
+		return -1;
+	}
 
 	return git_filebuf_commit(file);
 }

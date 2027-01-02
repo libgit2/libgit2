@@ -6,8 +6,11 @@
  */
 
 #include "clar_libgit2_alloc.h"
+#include "alloc.h"
 
 static size_t bytes_available;
+static git_allocator countdown_default_alloc;
+static size_t countdown_remaining;
 
 /*
  * The clar allocator uses a tagging mechanism for pointers that
@@ -100,6 +103,38 @@ void cl_alloc_limit(size_t bytes)
 	git_allocator_setup(&alloc);
 
 	bytes_available = bytes;
+}
+
+static void *cl__countdown_malloc(size_t len, const char *file, int line)
+{
+	if (countdown_remaining == 0)
+		return NULL;
+
+	countdown_remaining--;
+	return countdown_default_alloc.gmalloc(len, file, line);
+}
+
+static void *cl__countdown_realloc(void *ptr, size_t size, const char *file, int line)
+{
+	if (countdown_remaining == 0)
+		return NULL;
+
+	countdown_remaining--;
+	return countdown_default_alloc.grealloc(ptr, size, file, line);
+}
+
+void cl_alloc_fail_at(size_t nth)
+{
+	git_allocator alloc;
+
+	git_allocator_setup(NULL);
+	countdown_default_alloc = git__allocator;
+	alloc = countdown_default_alloc;
+	alloc.gmalloc = cl__countdown_malloc;
+	alloc.grealloc = cl__countdown_realloc;
+
+	countdown_remaining = nth;
+	git_allocator_setup(&alloc);
 }
 
 void cl_alloc_reset(void)

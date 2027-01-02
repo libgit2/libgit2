@@ -137,6 +137,26 @@ typedef struct git_str git_str;
 #define GIT_ERROR_CHECK_ERROR(code) \
 	do { int _err = (code); if (_err) return _err; } while (0)
 
+/** Check a pointer allocation result, jumping to label if it failed. */
+#define GIT_ERROR_CHECK_ALLOC_GOTO(ptr, label) do { \
+	if ((ptr) == NULL) { goto label; } \
+	} while(0)
+
+/** Check a pointer allocation, setting err to -1 and jumping to label on failure. */
+#define GIT_ERROR_CHECK_ALLOC_ERR_GOTO(ptr, err, label) do { \
+	if ((ptr) == NULL) { (err) = -1; goto label; } \
+	} while(0)
+
+/** Check a buffer allocation, setting err to -1 and jumping to label on failure. */
+#define GIT_ERROR_CHECK_ALLOC_STR_GOTO(buf, err, label) do { \
+	if ((void *)(buf) == NULL || git_str_oom(buf)) { (err) = -1; goto label; } \
+	} while(0)
+
+/** Check a return value, storing it in err and jumping to label if negative. */
+#define GIT_ERROR_CHECK_ERROR_GOTO(err, code, label) do { \
+	(err) = (code); if ((err) < 0) { goto label; } \
+	} while(0)
+
 
 /** Check for additive overflow, setting an error if would occur. */
 #define GIT_ADD_SIZET_OVERFLOW(out, one, two) \

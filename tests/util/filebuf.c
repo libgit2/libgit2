@@ -1,4 +1,5 @@
 #include "clar_libgit2.h"
+#include "clar_libgit2_alloc.h"
 #include "filebuf.h"
 
 /* make sure git_filebuf_open doesn't delete an existing lock */
@@ -264,4 +265,20 @@ void test_filebuf__detects_directory(void)
 	cl_must_pass(p_mkdir("foo", 0777));
 	cl_git_fail_with(GIT_EDIRECTORY, git_filebuf_open(&file, "foo", 0, 0666));
 	cl_must_pass(p_rmdir("foo"));
+}
+
+void test_filebuf__commit_at_oom_cleans_up(void)
+{
+	git_filebuf file = GIT_FILEBUF_INIT;
+
+	cl_alloc_limit(1024 * 1024);
+	cl_git_pass(git_filebuf_open(&file, "oom_tmp", GIT_FILEBUF_TEMPORARY, 0666));
+	cl_git_pass(git_filebuf_write(&file, "data", 4));
+
+	cl_alloc_limit(0);
+	cl_git_fail(git_filebuf_commit_at(&file, "oom_target"));
+	cl_alloc_reset();
+
+	cl_assert_equal_i(-1, file.fd);
+	cl_assert_equal_p(NULL, file.buffer);
 }

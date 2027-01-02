@@ -66,3 +66,31 @@ void test_alloc__realloc(void)
 
 	git__free(ptr);
 }
+
+void test_alloc__fail_at_untagged(void)
+{
+	void *pre = git__malloc(16);
+	void *p0, *p1;
+
+	cl_assert(pre != NULL);
+
+	cl_alloc_fail_at(0);
+	cl_assert(git__malloc(8) == NULL);
+	cl_assert(git__realloc(NULL, 8) == NULL);
+	git__free(pre);
+
+	cl_alloc_fail_at(2);
+	p0 = git__malloc(8);
+	p1 = git__calloc(1, 8);
+	cl_assert(p0 != NULL);
+	cl_assert(p1 != NULL);
+	cl_assert(git__malloc(8) == NULL);
+	cl_assert(git__realloc(p0, 32) == NULL);
+	git__free(p0);
+	git__free(p1);
+
+	cl_alloc_reset();
+	p0 = git__malloc(8);
+	cl_assert(p0 != NULL);
+	git__free(p0);
+}
