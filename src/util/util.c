@@ -192,6 +192,9 @@ int git__strncasecmp(const char *a, const char *b, size_t sz)
 {
 	int al, bl;
 
+	if (sz == 0)
+		return 0;
+
 	do {
 		al = (unsigned char)git__tolower(*a);
 		bl = (unsigned char)git__tolower(*b);

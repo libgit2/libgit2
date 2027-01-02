@@ -173,7 +173,12 @@ GIT_INLINE(int) git_str_joinpath(git_str *str, const char *a, const char *b)
 
 GIT_INLINE(const char *) git_str_cstr(const git_str *str)
 {
-	return str->ptr;
+	return str->ptr ? str->ptr : git_str__initstr;
+}
+
+GIT_INLINE(const char *) git_str_end(const git_str *str)
+{
+	return git_str_cstr(str) + str->size;
 }
 
 GIT_INLINE(size_t) git_str_len(const git_str *str)
@@ -202,7 +207,12 @@ GIT_INLINE(ssize_t) git_str_rfind(const git_str *str, char ch)
 
 GIT_INLINE(ssize_t) git_str_find(const git_str *str, char ch)
 {
-	void *found = memchr(str->ptr, ch, str->size);
+	void *found;
+
+	if (!str->size)
+		return -1;
+
+	found = memchr(str->ptr, ch, str->size);
 	return found ? (ssize_t)((const char *)found - str->ptr) : -1;
 }
 

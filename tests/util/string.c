@@ -128,3 +128,10 @@ void test_string__strlcmp(void)
 	cl_assert(git__strlcmp("foobar", "foo", 3) > 0);
 	cl_assert(git__strlcmp("foo", "foobar", 6) < 0);
 }
+
+void test_string__strncasecmp_zero(void)
+{
+	cl_assert_equal_i(0, git__strncasecmp("abc", "xyz", 0));
+	cl_assert_equal_i(0, git__strncasecmp("abc", "abc", 0));
+	cl_assert_equal_i(0, git__strncasecmp(NULL, NULL, 0));
+}
