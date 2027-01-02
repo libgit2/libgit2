@@ -464,6 +464,36 @@ int git_attr_cache_flush(git_repository *repo)
 	return 0;
 }
 
+/*
+ * A macro outlives the attribute file that declared it: the cache drops
+ * that file - and the pool its strings live in - as soon as the file
+ * changes on disk, while the macro stays in `cache->macros`.  Copy the
+ * strings we are about to keep into the cache's own pool, which lives as
+ * long as the repository.
+ */
+static int macro_adopt_strings(git_attr_cache *cache, git_attr_rule *macro)
+{
+	git_attr_assignment *assign;
+	size_t i;
+
+	macro->match.pattern = git_pool_strdup(&cache->pool, macro->match.pattern);
+	GIT_ERROR_CHECK_ALLOC(macro->match.pattern);
+
+	git_vector_foreach(&macro->assigns, i, assign) {
+		assign->name = git_pool_strdup(&cache->pool, assign->name);
+		GIT_ERROR_CHECK_ALLOC(assign->name);
+
+		if (assign->value != git_attr__true &&
+		    assign->value != git_attr__false &&
+		    assign->value != git_attr__unset) {
+			assign->value = git_pool_strdup(&cache->pool, assign->value);
+			GIT_ERROR_CHECK_ALLOC(assign->value);
+		}
+	}
+
+	return 0;
+}
+
 int git_attr_cache__insert_macro(git_repository *repo, git_attr_rule *macro)
 {
 	git_attr_cache *cache = git_repository_attr_cache(repo);
@@ -487,6 +517,9 @@ int git_attr_cache__insert_macro(git_repository *repo, git_attr_rule *macro)
 	if ((error = attr_cache_lock(cache)) < 0)
 		goto out;
 	locked = true;
+
+	if ((error = macro_adopt_strings(cache, macro)) < 0)
+		goto out;
 
 	if (git_attr_cache_macromap_get(&preexisting, &cache->macros, macro->match.pattern) == 0)
 		git_attr_rule__free(preexisting);
