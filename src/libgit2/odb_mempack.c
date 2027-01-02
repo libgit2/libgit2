@@ -54,8 +54,10 @@ static int impl__write(git_odb_backend *_backend, const git_oid *oid, const void
 	obj->len = len;
 	obj->type = type;
 
-	if (git_odb_mempack_oidmap_put(&db->objects, &obj->oid, obj) < 0)
+	if (git_odb_mempack_oidmap_put(&db->objects, &obj->oid, obj) < 0) {
+		git__free(obj);
 		return -1;
+	}
 
 	if (type == GIT_OBJECT_COMMIT) {
 		struct memobject **store = git_array_alloc(db->commits);
