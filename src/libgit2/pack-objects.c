@@ -1190,7 +1190,7 @@ static int ll_find_deltas(git_packbuilder *pb, git_pobject **list,
 {
 	struct thread_params *p;
 	size_t i;
-	int ret, active_threads = 0;
+	int error = 0, active_threads = 0;
 
 	if (!pb->nr_threads)
 		pb->nr_threads = git__online_cpus();
@@ -1239,13 +1239,30 @@ static int ll_find_deltas(git_packbuilder *pb, git_pobject **list,
 		git_mutex_init(&p[i].mutex);
 		git_cond_init(&p[i].cond);
 
-		ret = git_thread_create(&p[i].thread,
-					threaded_find_deltas, &p[i]);
-		if (ret) {
-			git_error_set(GIT_ERROR_THREAD, "unable to create thread");
-			return -1;
+		if (git_thread_create(&p[i].thread,
+				threaded_find_deltas, &p[i]) != 0) {
+			git_cond_free(&p[i].cond);
+			git_mutex_free(&p[i].mutex);
+			break;
 		}
 		active_threads++;
+	}
+
+	/*
+	 * If a thread could not be created (for example because the
+	 * process hit its task limit), search the segments that have
+	 * no thread on this thread instead.  We must not return while
+	 * the threads that did start are still using the list.  These
+	 * segments stay marked as working and end up empty, so the
+	 * loop below neither gives them work nor steals from them.
+	 */
+	for (; i < pb->nr_threads; ++i) {
+		if (p[i].list_size && !error)
+			error = find_deltas(pb, p[i].list, &p[i].remaining,
+					window, depth);
+
+		p[i].list_size = 0;
+		p[i].remaining = 0;
 	}
 
 	/*
@@ -1329,7 +1346,7 @@ static int ll_find_deltas(git_packbuilder *pb, git_pobject **list,
 	}
 
 	git__free(p);
-	return pb->failure;
+	return error ? error : pb->failure;
 }
 
 #else
